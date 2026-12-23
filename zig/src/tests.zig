@@ -6579,3 +6579,144 @@ test "where the text cursor is" {
     try app.check();
     try expectEqual(top.x + 5, s.headless.text_spot.x);
 }
+
+const TrueType = @import("TrueType.zig");
+const Raster = @import("Raster.zig");
+const Fallback = @import("Fallback.zig");
+
+test "PostScript outlines" {
+    const gpa = testing.allocator;
+    const Expected = struct { c: u21, box: [4]f32, area: f32 };
+    // Measured with fontTools. Each letter draws in another way.
+    const all = [_]Expected{
+        .{ .c = 'A', .box = .{ 100, 0, 600, 600 }, .area = 300000 },
+        .{ .c = 'B', .box = .{ 50, 0, 750, 400 }, .area = 280000 },
+        .{ .c = 'C', .box = .{ 290, 0, 570, 460 }, .area = 93405 },
+        .{ .c = 'D', .box = .{ 100, 100, 640, 430 }, .area = 69230 },
+        .{ .c = 'E', .box = .{ 100, 0, 520, 330 }, .area = 69210 },
+        .{ .c = 'F', .box = .{ 100, 0, 460, 330 }, .area = 60750 },
+        .{ .c = 'G', .box = .{ 100, 0, 470, 330 }, .area = 62685 },
+        .{ .c = 'H', .box = .{ 100, 0, 470, 335 }, .area = 63182 },
+        .{ .c = 'I', .box = .{ 100, 100, 400, 300 }, .area = 30500 },
+        .{ .c = 'J', .box = .{ 100, 100, 300, 300 }, .area = 26450 },
+        .{ .c = 'K', .box = .{ 99.5, 0, 400, 400 }, .area = 60100 },
+        .{ .c = 'L', .box = .{ 100, 0, 350, 350 }, .area = 87500 },
+        .{ .c = 'M', .box = .{ 200, 0, 350, 250 }, .area = 37500 },
+        .{ .c = 'N', .box = .{ 100, 0, 500, 300 }, .area = 75000 },
+        .{ .c = 'O', .box = .{ 140, 0, 450, 260 }, .area = 58835 },
+    };
+    // Two fonts in one file, which only differ in the width.
+    const collection = @embedFile("testdata/outline.ttc");
+    for ([_]TrueType{ try .init(@embedFile("testdata/outline.otf"), 0), try .init(collection, 1), try .init(collection, 7) }, [_]f32{ 700, 900, 700 }) |f, width| {
+        var raster: Raster = .{};
+        defer raster.deinit(gpa);
+        for (all) |e| {
+            const glyph = f.glyphIndex(e.c);
+            try expectEqual(width, f.advance(glyph));
+            const box = (try f.bounds(glyph)).?;
+            try testing.expectEqualDeep(TrueType.Box{ .x0 = e.box[0], .y0 = e.box[1], .x1 = e.box[2], .y1 = e.box[3] }, box);
+            try raster.reset(gpa, 100, 100);
+            try f.draw(glyph, .{ .xx = 0.125, .yy = -0.125, .dy = 90 }, &raster);
+            var ink: f32 = 0;
+            for (0..100) |y| {
+                var line: [100]u8 = undefined;
+                raster.coverage(y, &line);
+                for (line) |v| ink += @as(f32, @floatFromInt(v)) / 255 * 64;
+            }
+            try testing.expectApproxEqRel(e.area, ink, 0.01);
+        }
+        try expectEqual(null, try f.bounds(f.glyphIndex('P')));
+        try expectEqual(0, f.glyphIndex('Q'));
+    }
+}
+
+test "broken PostScript outlines" {
+    const gpa = testing.allocator;
+    var random: std.Random.DefaultPrng = .init(1);
+    const r = random.random();
+    var raster: Raster = .{};
+    defer raster.deinit(gpa);
+    const good = @embedFile("testdata/outline.ttc");
+    for (0..4000) |round| {
+        var bytes = good.*;
+        for (0..1 + round % 6) |_| bytes[r.uintLessThan(usize, bytes.len)] = r.int(u8);
+        const f = TrueType.init(bytes[0 .. bytes.len - if (round % 5 == 0) r.uintLessThan(usize, 600) else 0], 1) catch continue;
+        if (TrueType.coverage(gpa, f.cmap)) |list| gpa.free(list) else |err| if (err == error.OutOfMemory) return err;
+        for (0..18) |glyph| {
+            _ = f.bounds(@intCast(glyph)) catch continue;
+            try raster.reset(gpa, 40, 40);
+            f.draw(@intCast(glyph), .{ .xx = 0.05, .yy = -0.05, .dy = 30 }, &raster) catch {};
+        }
+    }
+}
+
+test "fonts for characters that others lack" {
+    const io = testing.io;
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const base = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(base);
+    const good = @embedFile("testdata/outline.otf");
+    // The best names are broken, or no fonts at all.
+    try tmp.dir.writeFile(io, .{ .sub_path = "NotoSansCJK-Regular.ttc", .data = "ttcf and nothing" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "SourceHanSans-Regular.otf", .data = good[0 .. good.len / 2] });
+    try tmp.dir.writeFile(io, .{ .sub_path = "NotoSans-Bold.otf", .data = good });
+    try tmp.dir.writeFile(io, .{ .sub_path = "zz.TTC", .data = @embedFile("testdata/outline.ttc") });
+    try tmp.dir.writeFile(io, .{ .sub_path = "notes.txt", .data = good });
+    var f: Fallback = .{ .gpa = gpa, .io = io };
+    defer f.deinit();
+    for ([_][]const u8{ "NotoSansCJK-Regular.ttc", "SourceHanSans-Regular.otf", "NotoSans-Bold.otf", "zz.TTC", "notes.txt", "gone.otf" }) |name| {
+        const path = try std.fs.path.join(gpa, &.{ base, name });
+        defer gpa.free(path);
+        try f.add(path);
+    }
+    try expectEqual(5, f.sources.items.len);
+    f.sort(.other);
+    const found = (try f.find(0x10fff1)).?;
+    // Not the bold one, even if its name is better otherwise.
+    try expectText("zz.TTC", std.fs.path.basename(f.sources.items[f.found.get(0x10fff1).?.?].path));
+    try expectEqual(280000 / 400, (try found.face.bounds(found.glyph)).?.x1 - (try found.face.bounds(found.glyph)).?.x0);
+    try expectEqual(found.glyph, (try f.find(0x10fff1)).?.glyph);
+    try expect((try f.find(0x4e00)) != null);
+    // Blank, so it is not what was looked for.
+    try expect((try f.find(0x10fff3)) == null);
+    try expect((try f.find(0x10ffff)) == null);
+    try expect((try f.find(0x10ffff)) == null);
+
+    try expect(Fallback.languageOf("ja_JP.UTF-8") == .japanese and Fallback.languageOf("zh_CN") == .simplified and
+        Fallback.languageOf("zh_TW.UTF-8") == .traditional and Fallback.languageOf("C") == .other);
+    const rank = Fallback.rankOf;
+    try expect(rank("/a/NotoSansTC-Regular.otf", .traditional) < rank("/a/NotoSansJP-Regular.otf", .traditional));
+    try expect(rank("/a/NotoSansTC-Regular.otf", .japanese) > rank("/a/NotoSansJP-Regular.otf", .japanese));
+    for ([_]Fallback.Language{ .japanese, .korean, .simplified, .traditional }, 0..) |language, i| {
+        for ([_][4][]const u8{
+            .{ "NotoSansCJKjp-Regular.otf", "NotoSansCJKkr-Regular.otf", "NotoSansCJKsc-Regular.otf", "NotoSansCJKtc-Regular.otf" },
+            .{ "SourceHanSansJP-Regular.otf", "SourceHanSansKR-Regular.otf", "SourceHanSansCN-Regular.otf", "SourceHanSansTW-Regular.otf" },
+        }) |names| for (names, 0..) |name, j| {
+            if (i != j) try expect(rank(names[i], language) < rank(name, language));
+        };
+    }
+    // The second font in a collection for all of them is the Korean one.
+    try tmp.dir.writeFile(io, .{ .sub_path = "NotoSansCJK-Regular.ttc", .data = @embedFile("testdata/outline.ttc") });
+    const all = try std.fs.path.join(gpa, &.{ base, "NotoSansCJK-Regular.ttc" });
+    defer gpa.free(all);
+    for ([_]Fallback.Language{ .japanese, .korean }, [_]f32{ 700, 900 }) |language, width| {
+        var g: Fallback = .{ .gpa = gpa, .io = io };
+        defer g.deinit();
+        try g.add(all);
+        g.sort(language);
+        const one = (try g.find(0x4e00)).?;
+        try expectEqual(width, one.face.advance(one.glyph));
+    }
+    try expect(rank("/a/Unknown.ttf", .other) < rank("/a/NotoSansCJK-Bold.ttc", .other));
+}
+
+test "characters that only change others" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const plain = try app.fonts.width(.helvetica, 14, "ab");
+    try expectEqual(plain, try app.fonts.width(.helvetica, 14, "a\u{200d}\u{fe0f}\u{feff}b"));
+    try expectEqual(0, (try app.fonts.glyphBitmap(.helvetica, 14, 0xfe0f, 0)).width);
+}

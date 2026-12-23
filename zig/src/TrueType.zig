@@ -3,36 +3,35 @@
 // Licensed under the FLTK Library License (GNU LGPL v2 with exceptions);
 // see COPYING at the top of the repository.
 
-//! Reads glyph outlines and metrics from a TrueType font. Every access is
-//! bounds checked, so that a broken font gives an error. No hinting, and no
-//! CFF (most .otf) outlines.
+//! Reads glyph outlines and metrics from TrueType and OpenType fonts. Every access is
+//! bounds checked, so that a broken font gives an error. No hinting.
 
 const std = @import("std");
+const Cff = @import("Cff.zig");
 const Raster = @import("Raster.zig");
 const TrueType = @This();
 
 pub const Error = error{InvalidFont};
 
 data: []const u8,
-glyf: []const u8,
-loca: []const u8,
+outlines: union(enum) { glyf: Glyf, cff: Cff },
 hmtx: []const u8,
 /// The chosen cmap subtable.
 cmap: []const u8,
-long_loca: bool,
-glyph_count: u32,
 metric_count: u32,
 units_per_em: f32,
 ascent: f32,
 descent: f32,
 
-fn int(comptime T: type, data: []const u8, offset: usize) Error!T {
+const Glyf = struct { data: []const u8, loca: []const u8, long_loca: bool, count: u32 };
+
+pub fn int(comptime T: type, data: []const u8, offset: usize) Error!T {
     const size = @sizeOf(T);
     if (offset > data.len or data.len - offset < size) return error.InvalidFont;
     return std.mem.readInt(T, data[offset..][0..size], .big);
 }
 
-fn slice(data: []const u8, offset: usize, len: usize) Error![]const u8 {
+pub fn slice(data: []const u8, offset: usize, len: usize) Error![]const u8 {
     if (offset > data.len or data.len - offset < len) return error.InvalidFont;
     return data[offset..][0..len];
 }
@@ -47,21 +46,31 @@ fn table(data: []const u8, start: usize, tag: *const [4]u8) Error![]const u8 {
     return error.InvalidFont;
 }
 
-/// `data` must outlive the font.
-pub fn init(data: []const u8) Error!TrueType {
-    const start = if (std.mem.startsWith(u8, data, "ttcf")) try int(u32, data, 12) else 0;
+/// Where the font starts in the file. Some have several, and then this is the one with this
+/// number, or the first if there are not so many. 16 bytes per font and 12 more are enough.
+pub fn startOf(data: []const u8, index: u32) Error!u32 {
+    if (!std.mem.startsWith(u8, data, "ttcf")) return 0;
+    const n: usize = if (index < try int(u32, data, 8)) index else 0;
+    return int(u32, data, 12 + 4 * n);
+}
+
+/// `data` must outlive the font. See startOf() for the index.
+pub fn init(data: []const u8, index: u32) Error!TrueType {
+    const start = try startOf(data, index);
     const head = try table(data, start, "head");
     const hhea = try table(data, start, "hhea");
     const units = try int(u16, head, 18);
     if (units == 0) return error.InvalidFont;
     return .{
         .data = data,
-        .glyf = try table(data, start, "glyf"),
-        .loca = try table(data, start, "loca"),
+        .outlines = if (table(data, start, "CFF ")) |cff| .{ .cff = try .init(cff) } else |_| .{ .glyf = .{
+            .data = try table(data, start, "glyf"),
+            .loca = try table(data, start, "loca"),
+            .long_loca = try int(i16, head, 50) != 0,
+            .count = try int(u16, try table(data, start, "maxp"), 4),
+        } },
         .hmtx = try table(data, start, "hmtx"),
         .cmap = try pickCmap(try table(data, start, "cmap")),
-        .long_loca = try int(i16, head, 50) != 0,
-        .glyph_count = try int(u16, try table(data, start, "maxp"), 4),
         .metric_count = try int(u16, hhea, 34),
         .units_per_em = @floatFromInt(units),
         .ascent = @floatFromInt(try int(i16, hhea, 4)),
@@ -69,7 +78,7 @@ pub fn init(data: []const u8) Error!TrueType {
     };
 }
 
-fn pickCmap(cmap: []const u8) Error![]const u8 {
+pub fn pickCmap(cmap: []const u8) Error![]const u8 {
     var best: ?[]const u8 = null;
     for (0..try int(u16, cmap, 2)) |i| {
         const platform = try int(u16, cmap, 4 + 8 * i);
@@ -84,6 +93,50 @@ fn pickCmap(cmap: []const u8) Error![]const u8 {
         }
     }
     return best orelse error.InvalidFont;
+}
+
+pub const Range = struct { first: u21, last: u21 };
+
+/// All characters that this subtable of a cmap has a glyph for, in order.
+pub fn coverage(gpa: std.mem.Allocator, cmap: []const u8) (Error || error{OutOfMemory})![]Range {
+    var list: std.ArrayList(Range) = .empty;
+    errdefer list.deinit(gpa);
+    if (try int(u16, cmap, 0) == 12) {
+        for (0..try int(u32, cmap, 12)) |i| {
+            const group = try slice(cmap, 16 + 12 * i, 12);
+            try addRange(gpa, &list, try int(u32, group, 0), try int(u32, group, 4));
+        }
+    } else {
+        const seg2 = try int(u16, cmap, 6);
+        var i: usize = 0;
+        while (i < seg2) : (i += 2) {
+            const last = try int(u16, cmap, 14 + i);
+            const first = try int(u16, cmap, 16 + seg2 + i);
+            const range_at = 16 + 3 * @as(usize, seg2) + i;
+            const range = try int(u16, cmap, range_at);
+            if (first == 0xffff) break;
+            if (range == 0) {
+                try addRange(gpa, &list, first, last);
+            } else if (first <= last) for (first..@as(usize, last) + 1) |c| {
+                if (try int(u16, cmap, range_at + range + 2 * (c - first)) != 0) try addRange(gpa, &list, @intCast(c), @intCast(c));
+            };
+        }
+    }
+    return list.toOwnedSlice(gpa);
+}
+
+fn addRange(gpa: std.mem.Allocator, list: *std.ArrayList(Range), first: u32, last: u32) (Error || error{OutOfMemory})!void {
+    if (first > last or last > 0x10ffff) return;
+    if (list.items.len > 0) {
+        const old = &list.items[list.items.len - 1];
+        // Or else it could not be searched.
+        if (first <= old.last) return error.InvalidFont;
+        if (first == @as(u32, old.last) + 1) {
+            old.last = @intCast(last);
+            return;
+        }
+    }
+    try list.append(gpa, .{ .first = @intCast(first), .last = @intCast(last) });
 }
 
 /// Zero, the "missing" glyph, if the font does not have it.
@@ -134,22 +187,26 @@ pub fn advance(f: *const TrueType, glyph: u32) f32 {
     return @floatFromInt(v);
 }
 
-fn glyphData(f: *const TrueType, glyph: u32) Error![]const u8 {
-    if (glyph >= f.glyph_count) return error.InvalidFont;
+fn glyphData(f: *const Glyf, glyph: u32) Error![]const u8 {
+    if (glyph >= f.count) return error.InvalidFont;
     const g: usize = glyph;
     const start: usize, const end: usize = if (f.long_loca)
         .{ try int(u32, f.loca, 4 * g), try int(u32, f.loca, 4 * g + 4) }
     else
         .{ 2 * @as(usize, try int(u16, f.loca, 2 * g)), 2 * @as(usize, try int(u16, f.loca, 2 * g + 2)) };
     if (end < start) return error.InvalidFont;
-    return slice(f.glyf, start, end - start);
+    return slice(f.data, start, end - start);
 }
 
 pub const Box = struct { x0: f32, y0: f32, x1: f32, y1: f32 };
 
 /// In font units with y going up. Null for blank glyphs such as space.
 pub fn bounds(f: *const TrueType, glyph: u32) Error!?Box {
-    const g = try f.glyphData(glyph);
+    const outlines = switch (f.outlines) {
+        .cff => |*c| return c.bounds(glyph),
+        .glyf => |*g| g,
+    };
+    const g = try glyphData(outlines, glyph);
     if (g.len == 0) return null;
     return .{
         .x0 = @floatFromInt(try int(i16, g, 2)),
@@ -168,7 +225,7 @@ pub const Transform = struct {
     dx: f32 = 0,
     dy: f32 = 0,
 
-    fn apply(t: Transform, p: Raster.Point) Raster.Point {
+    pub fn apply(t: Transform, p: Raster.Point) Raster.Point {
         return .{ .x = t.xx * p.x + t.xy * p.y + t.dx, .y = t.yx * p.x + t.yy * p.y + t.dy };
     }
 
@@ -187,15 +244,18 @@ pub const Transform = struct {
 };
 
 pub fn draw(f: *const TrueType, glyph: u32, t: Transform, out: *Raster) Error!void {
-    return f.drawNested(glyph, t, out, 0);
+    switch (f.outlines) {
+        .cff => |*c| return c.draw(glyph, t, out),
+        .glyf => |*g| return drawNested(g, glyph, t, out, 0),
+    }
 }
 
-fn drawNested(f: *const TrueType, glyph: u32, t: Transform, out: *Raster, depth: u32) Error!void {
+fn drawNested(f: *const Glyf, glyph: u32, t: Transform, out: *Raster, depth: u32) Error!void {
     if (depth > 5) return error.InvalidFont;
-    const g = try f.glyphData(glyph);
+    const g = try glyphData(f, glyph);
     if (g.len == 0) return;
     const contours = try int(i16, g, 0);
-    if (contours < 0) return f.drawCompound(g, t, out, depth);
+    if (contours < 0) return drawCompound(f, g, t, out, depth);
     if (contours == 0) return;
 
     const count: usize = @intCast(contours);
@@ -334,7 +394,7 @@ fn curve(a: Raster.Point, c: Raster.Point, b: Raster.Point, out: *Raster) void {
     }
 }
 
-fn drawCompound(f: *const TrueType, g: []const u8, t: Transform, out: *Raster, depth: u32) Error!void {
+fn drawCompound(f: *const Glyf, g: []const u8, t: Transform, out: *Raster, depth: u32) Error!void {
     var pos: usize = 10;
     while (true) {
         const flags = try int(u16, g, pos);
@@ -371,7 +431,7 @@ fn drawCompound(f: *const TrueType, g: []const u8, t: Transform, out: *Raster, d
             part.yy = try fixed(g, pos + 6);
             pos += 8;
         }
-        try f.drawNested(glyph, t.compose(part), out, depth + 1);
+        try drawNested(f, glyph, t.compose(part), out, depth + 1);
         if (flags & 0x20 == 0) return;
     }
 }
@@ -381,7 +441,7 @@ fn fixed(g: []const u8, pos: usize) Error!f32 {
 }
 
 test "junk is rejected" {
-    try std.testing.expectError(error.InvalidFont, init(""));
-    try std.testing.expectError(error.InvalidFont, init("ttcf"));
-    try std.testing.expectError(error.InvalidFont, init(&@as([64]u8, @splat(0xff))));
+    try std.testing.expectError(error.InvalidFont, init("", 0));
+    try std.testing.expectError(error.InvalidFont, init("ttcf", 0));
+    try std.testing.expectError(error.InvalidFont, init(&@as([64]u8, @splat(0xff)), 0));
 }

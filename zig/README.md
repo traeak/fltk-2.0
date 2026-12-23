@@ -12,7 +12,7 @@ Windows are shown with Xlib on Linux and BSD, or with SDL 3 on any system:
     zig build -Dbackend=sdl3  # also for run-... and test
 
 Needs Zig 0.17.1, and libX11 or SDL 3.2 or newer. At run time it needs the
-Liberation or DejaVu fonts; `font_dirs` in the options of `fltk.init` adds
+Liberation or DejaVu fonts, see [Fonts](#fonts); `font_dirs` in the options of `fltk.init` adds
 places to look for them. A smallest program:
 
 ```zig
@@ -294,6 +294,19 @@ Besides timeouts and checks there are:
 
 See examples/loop.zig.
 
+## Fonts
+
+Fonts are read without other libraries: TrueType and PostScript outlines (.ttf, .otf) and collections of
+them (.ttc), as they are, without hinting. A variable font has its default look; those with
+PostScript outlines (CFF2) are not read.
+
+If a font lacks a character, it comes from another one: first DejaVu Sans, and then any other font
+that is installed for the system or the user. Well known ones such as Noto and those of Windows
+and macOS go first (src/Fallback.zig has the list). Chinese, Japanese and Korean share characters that look
+a bit different in each; the language in LC_ALL, LC_CTYPE or LANG decides, except on Windows.
+The files are only looked at when such a character is first needed. Those that are used are then
+kept in memory, and the large ones have 10 to 20 MB.
+
 ## Input methods
 
 Accents with dead keys, the compose key and input methods such as ibus and fcitx work in all text
@@ -406,7 +419,11 @@ other programs go away. Set your own handler after `fltk.init` to see them.
 - Dragging files or pictures out, and dragging to windows that only have an XdndProxy, such as
   some desktops.
 - Pictures as mouse cursors: there are only those in `platform.Cursor`.
-- Text shaping, and falling back to other fonts for missing characters.
+- Text shaping: writing from right to left (Hebrew and Arabic are in the wrong order), joined
+  letters, and marks that move or change the letters around them, as in Hindi and Thai.
+- Wrapping between Chinese and Japanese characters: lines are only divided at spaces, or anywhere if a word is
+  too long for the line in a text field.
+- Emoji in colors, and bold or italic letters from fallback fonts, which are always regular.
 
 Left out on purpose: SystemMenuBar, which only does something on macOS and is
 called a proof of concept in its own source; forms and GLUT compatibility, OpenGL, old X11 features,

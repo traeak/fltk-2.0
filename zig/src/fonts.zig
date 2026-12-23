@@ -7,6 +7,8 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const Fallback = @import("Fallback.zig");
+const files = @import("files.zig");
 const TrueType = @import("TrueType.zig");
 const Raster = @import("Raster.zig");
 
@@ -33,7 +35,7 @@ pub const Font = enum(u4) {
 };
 
 const font_count = @typeInfo(Font).@"enum".field_names.len;
-/// Has many symbols; used for characters the chosen font lacks.
+/// Has many symbols; the first choice for characters that a font lacks.
 const fallback_slot = font_count;
 
 /// Best first. Compared without regard to case.
@@ -57,6 +59,13 @@ const system_dirs: []const []const u8 = switch (builtin.os.tag) {
     .windows => &.{"C:\\Windows\\Fonts"},
     .macos => &.{ "/System/Library/Fonts", "/Library/Fonts" },
     else => &.{ "/usr/share/fonts", "/usr/local/share/fonts", "/run/current-system/sw/share/X11/fonts" },
+};
+
+/// In the home directory.
+const user_dirs: []const []const u8 = switch (builtin.os.tag) {
+    .windows => &.{"AppData\\Local\\Microsoft\\Windows\\Fonts"},
+    .macos => &.{"Library/Fonts"},
+    else => &.{ ".local/share/fonts", ".fonts" },
 };
 
 pub const Glyph = struct {
@@ -91,15 +100,22 @@ pub const Fonts = struct {
     default_slot: usize = 0,
     glyphs: std.AutoHashMapUnmanaged(Key, Glyph) = .empty,
     raster: Raster = .{},
+    /// All other fonts, for what the ones above do not have.
+    fallback: Fallback,
 
     /// `extra_dirs` are absolute, and searched along with the system's.
     pub fn init(gpa: std.mem.Allocator, io: std.Io, extra_dirs: []const []const u8) error{ OutOfMemory, NoFontFound }!Fonts {
-        var f: Fonts = .{ .gpa = gpa, .io = io };
+        var f: Fonts = .{ .gpa = gpa, .io = io, .fallback = .{ .gpa = gpa, .io = io } };
         errdefer f.deinit();
         var ranks: [font_count + 1]usize = @splat(std.math.maxInt(usize));
         for ([_][]const []const u8{ extra_dirs, system_dirs }) |dirs| {
             for (dirs) |dir| try f.search(dir, &ranks);
         }
+        if (files.home()) |home| for (user_dirs) |dir| {
+            const path = try std.fs.path.join(gpa, &.{ home, dir });
+            defer gpa.free(path);
+            try f.search(path, &ranks);
+        };
         for (0..f.paths.len) |slot| {
             if (try f.load(slot)) {
                 f.default_slot = slot;
@@ -114,6 +130,7 @@ pub const Fonts = struct {
         while (it.next()) |g| f.gpa.free(g.coverage);
         f.glyphs.deinit(f.gpa);
         f.raster.deinit(f.gpa);
+        f.fallback.deinit();
         for (f.paths) |path| if (path) |p| f.gpa.free(p);
         for (f.faces) |loaded| if (loaded) |v| f.gpa.free(v.bytes);
         f.* = undefined;
@@ -130,6 +147,12 @@ pub const Fonts = struct {
                 error.OutOfMemory => return error.OutOfMemory,
                 else => continue,
             } orelse return;
+            if (entry.kind == .directory) continue;
+            {
+                const full = try std.fs.path.join(f.gpa, &.{ path, entry.path });
+                defer f.gpa.free(full);
+                try f.fallback.add(full);
+            }
             for (candidates, &f.paths, ranks) |names, *slot, *rank| {
                 for (names, 0..) |name, i| {
                     if (i >= rank.*) break;
@@ -155,7 +178,7 @@ pub const Fonts = struct {
                 return false;
             },
         };
-        const font = TrueType.init(bytes) catch {
+        const font = TrueType.init(bytes, 0) catch {
             f.gpa.free(bytes);
             f.forget(slot);
             return false;
@@ -175,7 +198,7 @@ pub const Fonts = struct {
         return &f.faces[use].?.font;
     }
 
-    const Found = struct { face: *const TrueType, glyph: u32 };
+    const Found = Fallback.Found;
 
     fn find(f: *Fonts, font: Font, codepoint: u21) error{OutOfMemory}!Found {
         const main = try f.face(font);
@@ -185,6 +208,7 @@ pub const Fonts = struct {
             const replacement = other.glyphIndex(codepoint);
             if (replacement != 0) return .{ .face = other, .glyph = replacement };
         }
+        if (glyph == 0) if (try f.fallback.find(codepoint)) |found| return found;
         return .{ .face = main, .glyph = glyph };
     }
 
@@ -202,7 +226,7 @@ pub const Fonts = struct {
     }
 
     pub fn advance(f: *Fonts, font: Font, size: f32, codepoint: u21) error{OutOfMemory}!f32 {
-        if (codepoint < ' ') return 0;
+        if (codepoint < ' ' or isInvisible(codepoint)) return 0;
         const found = try f.find(font, codepoint);
         return found.face.advance(found.glyph) * size / found.face.units_per_em;
     }
@@ -217,7 +241,7 @@ pub const Fonts = struct {
         };
         if (f.glyphs.get(key)) |g| return g;
         const found = try f.find(font, codepoint);
-        const glyph = f.render(found, @as(f32, @floatFromInt(key.size)) / 64, phase) catch |err| switch (err) {
+        const glyph = if (isInvisible(codepoint)) Glyph{} else f.render(found, @as(f32, @floatFromInt(key.size)) / 64, phase) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.InvalidFont => Glyph{},
         };
@@ -234,6 +258,7 @@ pub const Fonts = struct {
         const right = @ceil(box.x1 * scale + shift);
         const top = @floor(-box.y1 * scale);
         const bottom = @ceil(-box.y0 * scale);
+        for ([_]f32{ left, right, top, bottom }) |v| if (!(@abs(v) < 1e6)) return error.InvalidFont;
         if (right <= left or bottom <= top) return .{};
         // The header of a broken font could claim any size.
         if (right - left > 16384 or bottom - top > 16384) return error.InvalidFont;
@@ -252,6 +277,15 @@ pub const Fonts = struct {
         };
     }
 };
+
+/// These only tell how to show the characters next to them. Few fonts have them, and a box for
+/// something missing would be wrong.
+fn isInvisible(c: u21) bool {
+    return switch (c) {
+        0x200b...0x200f, 0x2028...0x202e, 0x2060...0x206f, 0xfe00...0xfe0f, 0xfeff, 0xe0000...0xe01ef => true,
+        else => false,
+    };
+}
 
 /// Bytes that are not UTF-8 are taken to be Latin-1.
 pub const Codepoints = struct {
@@ -272,6 +306,19 @@ pub const Codepoints = struct {
         return first;
     }
 };
+
+test "glyphs that are too large or too far away" {
+    const gpa = std.testing.allocator;
+    var f: Fonts = .{ .gpa = gpa, .io = std.testing.io, .fallback = .{ .gpa = gpa, .io = std.testing.io } };
+    defer f.deinit();
+    const face: TrueType = try .init(@embedFile("testdata/outline.otf"), 0);
+    const found: Fonts.Found = .{ .face = &face, .glyph = face.glyphIndex('A') };
+    const good = try f.render(found, 10, 0);
+    defer gpa.free(good.coverage);
+    try std.testing.expectEqual(5, good.width);
+    for ([_]f32{ 1e5, 1e12, 1e30, std.math.inf(f32), std.math.nan(f32) }) |size|
+        try std.testing.expectError(error.InvalidFont, f.render(found, size, 0));
+}
 
 test "codepoints of good and bad UTF-8" {
     var it: Codepoints = .{ .bytes = "a\u{e9}\xe9b\xe2\x82" };
