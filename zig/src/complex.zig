@@ -21,6 +21,9 @@ const Category = tables.Category;
 const Position = tables.Position;
 
 pub const Script = enum(u8) {
+    latin,
+    greek,
+    cyrillic,
     hebrew,
     arabic,
     syriac,
@@ -43,6 +46,10 @@ pub const Script = enum(u8) {
             else => false,
         };
     }
+    /// Letters that stay what they are, except for ligatures and the distance between them.
+    pub fn isPlain(s: Script) bool {
+        return @backingInt(s) <= @backingInt(Script.cyrillic);
+    }
     fn joins(s: Script) bool {
         return s == .arabic or s == .syriac or s == .nko;
     }
@@ -52,6 +59,9 @@ pub const Script = enum(u8) {
     /// The newer way to write a font for it comes first.
     fn tags(s: Script) []const [4]u8 {
         return switch (s) {
+            .latin => &.{"latn".*},
+            .greek => &.{"grek".*},
+            .cyrillic => &.{"cyrl".*},
             .hebrew => &.{"hebr".*},
             .arabic => &.{"arab".*},
             .syriac => &.{"syrc".*},
@@ -132,7 +142,7 @@ fn indicOf(c: u21) tables.IndicRange {
 
 pub const Piece = struct { start: usize, end: usize, script: Script };
 
-const longest = 48;
+pub const longest = 48;
 
 /// The piece that the character at this byte belongs to. Null if it does not need one, or if there
 /// is no end to it.
@@ -178,12 +188,12 @@ pub fn endsWord(text: []const u8, at: usize) bool {
     return scriptOf(c) == null and c != zwj and c != zwnj and !(c < 128 and std.ascii.isAlphabetic(@intCast(c)));
 }
 
-fn codeAt(text: []const u8, at: usize) u21 {
+pub fn codeAt(text: []const u8, at: usize) u21 {
     var it: Codepoints = .{ .bytes = text, .pos = at };
     return it.next().?;
 }
 
-fn previous(text: []const u8, end: usize) usize {
+pub fn previous(text: []const u8, end: usize) usize {
     var p = end - 1;
     while (p > 0 and end - p < 4 and text[p] & 0xc0 == 0x80) p -= 1;
     var it: Codepoints = .{ .bytes = text, .pos = p };
@@ -282,19 +292,128 @@ pub fn shape(gpa: Allocator, font: *const TrueType, text: []const u8, script: Sc
     return try gpa.dupe(Placed, list);
 }
 
-fn run(arena: Allocator, font: *const TrueType, text: []const u8, script: Script, starts_word: bool) OpenType.Error!?[]Placed {
-    var s: Shaper = .{
-        .arena = arena,
-        .font = font,
-        .script = script,
-        .starts_word = starts_word,
-        .machine = .{ .font = &font.layout, .gpa = arena, .glyphs = undefined, .rtl = script.isRtl() },
-        .gsub = OpenType.script(font.layout.gsub, script.tags()),
-        .gpos = OpenType.script(font.layout.gpos, script.tags()),
+// Latin, Greek and Cyrillic
+
+const common_features = [_]Shaper.Asked{ .{ .tag = "ccmp" }, .{ .tag = "locl" }, .{ .tag = "rlig" }, .{ .tag = "calt" }, .{ .tag = "clig" }, .{ .tag = "liga" }, .{ .tag = "rclt" } };
+
+/// If the character can be part of a ligature, or be closer to its neighbors than others.
+pub fn isSpaced(c: u21) bool {
+    return switch (c) {
+        0x21...0x7e, 0xa1...0xac, 0xae...0x2ff, 0x370...0x482, 0x48a...0x58f, 0x1e00...0x1fff, 0x2010...0x2027, 0x2030...0x205e, 0x20a0...0x20bf => true,
+        else => false,
     };
+}
+
+/// What a letter belongs to. Null for digits, punctuation and the like.
+fn alphabetOf(c: u21) ?Script {
+    return switch (c) {
+        'A'...'Z', 'a'...'z', 0xaa, 0xba, 0xc0...0xd6, 0xd8...0xf6, 0xf8...0x2ff, 0x1e00...0x1eff => .latin,
+        0x370...0x37d, 0x37f...0x386, 0x388...0x3ff, 0x1f00...0x1fff => .greek,
+        0x400...0x58f => .cyrillic,
+        else => null,
+    };
+}
+
+/// Null if they have nothing to do with each other.
+pub fn scriptOfPair(a: u21, b: u21) ?Script {
+    // Numbers keep their width when they change, and are below each other in tables.
+    const digits = .{ isNumeric(a), isNumeric(b) };
+    if (digits[0] and digits[1]) return null;
+    const first = alphabetOf(a) orelse return alphabetOf(b) orelse .latin;
+    const second = alphabetOf(b) orelse return first;
+    return if (first == second) first else null;
+}
+
+fn isNumeric(c: u21) bool {
+    return switch (c) {
+        '0'...'9', '.', ',', ':', '+', '-', '%', 0x2212 => true,
+        else => false,
+    };
+}
+
+/// If the font has something else for two characters than their two glyphs, or may have it when there
+/// are more of them, such as a ligature of three.
+pub fn isExchanged(gpa: Allocator, font: *const TrueType, a: u21, b: u21, script: Script) Allocator.Error!bool {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const ids = [2]u32{ font.glyphIndex(a), font.glyphIndex(b) };
+    return exchanges(arena.allocator(), font, ids, script) catch |err| switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.InvalidFont => false,
+    };
+}
+
+fn exchanges(arena: Allocator, font: *const TrueType, ids: [2]u32, script: Script) OpenType.Error!bool {
+    var s: Shaper = .init(arena, font, script, false);
+    try s.takeGlyphs(ids);
+    try s.exchangeAll();
+    const list = s.glyphs.items;
+    var lookups: std.ArrayList(Lookup) = .empty;
+    if (s.gsub) |g| for (common_features) |t| {
+        _ = try g.find(t.tag, &lookups, arena, t.mask);
+    };
+    if (try OpenType.isInLigature(&font.layout, lookups.items, @intCast(ids[0]), @intCast(ids[1]))) return true;
+    return list.len != 2 or list[0].id != ids[0] or list[1].id != ids[1];
+}
+
+/// How much farther apart two glyphs are than their widths say, in units of the font.
+pub fn kerning(gpa: Allocator, font: *const TrueType, a: u32, b: u32, script: Script) Allocator.Error!i32 {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    return findKerning(arena.allocator(), font, .{ a, b }, script) catch |err| switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.InvalidFont => 0,
+    };
+}
+
+fn findKerning(arena: Allocator, font: *const TrueType, ids: [2]u32, script: Script) OpenType.Error!i32 {
+    var s: Shaper = .init(arena, font, script, false);
+    try s.takeGlyphs(ids);
+    try s.placeAll();
+    var total: i64 = 0;
+    for (s.glyphs.items, ids) |g, id| total += @as(i64, g.advance) - @as(i64, @intFromFloat(font.advance(id)));
+    return std.math.cast(i32, total) orelse error.InvalidFont;
+}
+
+/// The width of a ligature belongs to all of its letters, so that the cursor can go between them.
+fn share(arena: Allocator, text: []const u8, list: []const Placed) Allocator.Error![]Placed {
+    var out: std.ArrayList(Placed) = .empty;
+    var i: usize = 0;
+    while (i < list.len) {
+        const cluster = list[i].cluster;
+        var width: f32 = 0;
+        const start = i;
+        while (i < list.len and list[i].cluster == cluster) : (i += 1) width += list[i].advance;
+        const end = if (i < list.len) list[i].cluster else text.len;
+        var letters: usize = 0;
+        var it: Codepoints = .{ .bytes = text, .pos = cluster };
+        while (it.pos < end) : (letters += 1) _ = it.next();
+        if (letters < 2) {
+            try out.appendSlice(arena, list[start..i]);
+            continue;
+        }
+        const part = width / @as(f32, @floatFromInt(letters));
+        for (list[start..i], 0..) |g, k| {
+            var first = g;
+            first.advance = if (k == 0) part else 0;
+            try out.append(arena, first);
+        }
+        it.pos = cluster;
+        _ = it.next();
+        while (it.pos < end) {
+            try out.append(arena, .{ .glyph = 0xffff, .cluster = @intCast(it.pos), .advance = part, .x = 0, .y = 0 });
+            _ = it.next();
+        }
+    }
+    return out.items;
+}
+
+fn run(arena: Allocator, font: *const TrueType, text: []const u8, script: Script, starts_word: bool) OpenType.Error!?[]Placed {
+    var s: Shaper = .init(arena, font, script, starts_word);
     s.machine.glyphs = &s.glyphs;
-    s.machine.table = font.layout.gsub;
-    if (script.joins()) {
+    if (script.isPlain()) {
+        // Without tables there is nothing to do.
+    } else if (script.joins()) {
         const g = s.gsub orelse return null;
         if (!try s.hasFeature(g, "fina") or !try s.hasFeature(g, "init")) return null;
     } else if (script.isIndic()) {
@@ -309,7 +428,8 @@ fn run(arena: Allocator, font: *const TrueType, text: []const u8, script: Script
     try s.readText(text);
     if (script.joins()) try s.joinLetters() else if (script.isIndic()) try s.shapeSyllable() else try s.exchangeAll();
     try s.placeAll();
-    return try s.finish();
+    const placed = try s.finish();
+    return if (script.isPlain()) try share(arena, text, placed) else placed;
 }
 
 /// The bits of features that only apply to some glyphs.
@@ -339,9 +459,34 @@ const Shaper = struct {
     gsub: ?OpenType.Script,
     gpos: ?OpenType.Script,
 
+    /// The list of glyphs has to be set after that, as this moves.
+    fn init(arena: Allocator, font: *const TrueType, wanted: Script, starts_word: bool) Shaper {
+        return .{
+            .arena = arena,
+            .font = font,
+            .script = wanted,
+            .starts_word = starts_word,
+            .machine = .{ .font = &font.layout, .gpa = arena, .glyphs = undefined, .rtl = wanted.isRtl(), .table = font.layout.gsub },
+            .gsub = OpenType.script(font.layout.gsub, wanted.tags()),
+            .gpos = OpenType.script(font.layout.gpos, wanted.tags()),
+        };
+    }
+
+    fn takeGlyphs(s: *Shaper, ids: [2]u32) OpenType.Error!void {
+        s.machine.glyphs = &s.glyphs;
+        for (ids, 0..) |wide, i| {
+            const id = std.math.cast(u16, wide) orelse return error.InvalidFont;
+            try s.glyphs.append(s.arena, .{ .id = id, .cluster = @intCast(i), .code = 'a', .kind = if (s.font.layout.hasKinds()) s.font.layout.kindOf(id) else .base });
+        }
+    }
+
     fn hasFeature(s: *Shaper, from: OpenType.Script, tag: *const [4]u8) OpenType.Error!bool {
         var list: std.ArrayList(Lookup) = .empty;
         return from.find(tag, &list, s.arena, OpenType.everywhere);
+    }
+
+    fn isSpacedByGpos(s: *Shaper) OpenType.Error!bool {
+        return if (s.gpos) |g| try s.hasFeature(g, "kern") else false;
     }
 
     // The characters
@@ -355,7 +500,7 @@ const Shaper = struct {
         var it: Codepoints = .{ .bytes = text };
         while (true) {
             // All of a syllable is one, as its parts change places.
-            const cluster: u32 = if (s.script.joins()) @intCast(it.pos) else 0;
+            const cluster: u32 = if (s.script.joins() or s.script.isPlain()) @intCast(it.pos) else 0;
             const c = it.next() orelse break;
             try s.addParts(&chars, c, cluster);
         }
@@ -481,7 +626,7 @@ const Shaper = struct {
     }
 
     fn exchangeAll(s: *Shaper) OpenType.Error!void {
-        try s.stage(s.gsub, &.{ .{ .tag = "ccmp" }, .{ .tag = "locl" }, .{ .tag = "rlig" }, .{ .tag = "calt" }, .{ .tag = "clig" }, .{ .tag = "liga" }, .{ .tag = "rclt" } }, false);
+        try s.stage(s.gsub, &common_features, false);
     }
 
     fn joinLetters(s: *Shaper) OpenType.Error!void {
@@ -911,6 +1056,9 @@ const Shaper = struct {
             .{ .tag = "abvm" }, .{ .tag = "blwm" }, .{ .tag = "curs" }, .{ .tag = "dist" },
             .{ .tag = "kern" }, .{ .tag = "mark" }, .{ .tag = "mkmk" },
         }, false);
+        if (s.script.isPlain() and !try s.isSpacedByGpos()) for (s.glyphs.items, 1..) |*g, i| {
+            if (i < s.glyphs.items.len) g.advance += s.font.oldKerning(g.id, s.glyphs.items[i].id);
+        };
         const has_marks = if (s.gpos) |g| try s.hasFeature(g, "mark") else false;
         if (!s.script.isIndic()) for (s.glyphs.items, 0..) |*g, i| if (g.kind == .mark) {
             // Without a place from the font it goes to the middle of the letter.
@@ -1106,7 +1254,7 @@ test "shaping with a broken font" {
     const random = prng.random();
     const bytes = try gpa.dupe(u8, good);
     defer gpa.free(bytes);
-    const texts = [_][]const u8{ "\u{633}\u{64e}\u{628}\u{651}\u{64e}\u{644}\u{627}", "\u{5e9}\u{5c1}\u{5b8}", "\u{e01}\u{e34}\u{e49}\u{e33}", "\u{930}\u{94d}\u{915}\u{94d}\u{937}\u{94d}\u{930}\u{93f}\u{902}" };
+    const texts = [_][]const u8{ "\u{633}\u{64e}\u{628}\u{651}\u{64e}\u{644}\u{627}", "\u{5e9}\u{5c1}\u{5b8}", "\u{e01}\u{e34}\u{e49}\u{e33}", "\u{930}\u{94d}\u{915}\u{94d}\u{937}\u{94d}\u{930}\u{93f}\u{902}", "AVffi" };
     for (0..4000) |_| {
         @memcpy(bytes, good);
         for ([_][]const u8{ "GSUB", "GPOS", "GDEF" }) |tag| {
@@ -1118,7 +1266,11 @@ test "shaping with a broken font" {
         }
         const font = TrueType.init(bytes, 0) catch continue;
         for (texts) |text| {
-            const p = pieceAt(text, 0).?;
+            const p = pieceAt(text, 0) orelse Piece{ .start = 0, .end = text.len, .script = .latin };
+            if (p.script == .latin) for (text[0 .. text.len - 1], text[1..]) |a, b| {
+                _ = try isExchanged(gpa, &font, a, b, .latin);
+                _ = try kerning(gpa, &font, font.glyphIndex(a), font.glyphIndex(b), .latin);
+            };
             const placed = try shape(gpa, &font, text[p.start..p.end], p.script, true) orelse continue;
             defer gpa.free(placed);
             for (placed) |g| {

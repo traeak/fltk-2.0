@@ -375,12 +375,26 @@ needs no other library.
 - An Arabic font without these tables is used with the ready-made joined characters in U+FB50 to U+FEFF, if it
   has them, and its marks go to the middle of the letter.
 - Pieces do not know of each other, so a font cannot change the distance between two syllables or words.
-- Latin, Greek and Cyrillic text is drawn letter by letter as before, without ligatures and kerning.
 
 The results were compared with those of HarfBuzz for 7,000 to 53,000 words in each script, taken from the
 translations of programs, in one to seven fonts; for N'Ko only with random letters. They only differ for
 spellings that make no sense, and where a font puts several marks on a hamza that is a mark itself. src/testdata/shaping.py makes a small font with all kinds of
 tables, for the tests.
+
+Latin, Greek and Cyrillic letters are drawn closer together or farther apart where the font says so (kerning, from GPOS
+or the older table "kern"), and as ligatures such as "fi" if it has them. Liberation, the usual
+font, only has kerning. This needs nothing from a program, but:
+
+- The width of a text can be less than that of its parts. `Canvas.drawPart` and
+  `Fonts.widthAt` take the whole text, and a place in it, so that parts fit together.
+- The cursor also goes between the letters of a ligature, and a selection can end there.
+- The Courier fonts have neither, so that columns stay below each other, and neither has AnsiWidget.
+- Digits keep their distance from each other, and from points, commas and signs, so that numbers do not move when they change.
+- Nothing changes across spaces, between characters from different fonts, or because of accents that are characters of their own.
+
+The widths of 84,000 words are the same as with HarfBuzz in Liberation and DejaVu Serif, apart from such
+numbers. In fonts that treat alphabets differently a few that mix two alphabets are not, as
+punctuation between them counts for the other one.
 
 `src/unicode_tables.py` makes src/unicode_tables.zig from the files of the Unicode Character Database.
 
@@ -499,7 +513,6 @@ other programs go away. Set your own handler after `fltk.init` to see them.
 - Letters that change with their neighbors in the scripts that are not in the list above, such as Khmer, Burmese,
   Sinhala and Tibetan, whose characters are drawn one by one; forms that a font has for one language only;
   and in AnsiWidget, which draws every character by itself.
-- Kerning and ligatures in Latin text.
 - Widgets from right to left, such as menus and the columns of tables. AnsiWidget shows Hebrew and Arabic in
   the order in which they are stored.
 - Dividing lines in Thai and other languages that have no spaces and need a dictionary for that, and hyphens.

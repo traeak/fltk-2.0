@@ -28,12 +28,15 @@ letters = {
 }
 others = '''beh.init beh.medi beh.fina seen.init seen.medi seen.fina lam.init lam.medi alef.fina lamAlef lamAlef.fina dot dotless
     dotless.init dotless.medi dotless.fina tooth beh.wide kaSsa ka.half reph ra.below iSign.wide saraI.low shin.alt'''.split()
+# Latin, with ligatures and kerning. At the end, as the numbers of the others are in shaping.txt.
+latin = {'f': 0x66, 'i': 0x69, 'A': 0x41, 'V': 0x56, 'one': 0x31}
+more = ['f_i', 'f_f_i']
 marks = 'fatha kasra shadda hamza dot dagesh qamats shindot saraI saraI.low maiTho nikhahit uSign virama anusvara nukta reph ra.below'.split()
-order = ['.notdef', 'space'] + list(letters) + others
+order = ['.notdef', 'space'] + list(letters) + others + list(latin) + more
 
 fb = FontBuilder(1000, isTTF=True)
 fb.setupGlyphOrder(order)
-fb.setupCharacterMap({0x20: 'space', 0x200c: 'space', 0x200d: 'space', **{c: n for n, c in letters.items()}})
+fb.setupCharacterMap({0x20: 'space', 0x200c: 'space', 0x200d: 'space', **{c: n for n, c in (letters | latin).items()}})
 glyphs, metrics = {}, {}
 for i, name in enumerate(order):
     wide = 0 if name in marks else 400 + 10 * i
@@ -49,11 +52,11 @@ fb.setupNameTable(dict(familyName='Shaping', styleName='Regular'))
 fb.setupOS2(sTypoAscender=900, usWinAscent=900, usWinDescent=300)
 fb.setupPost()
 
-bases = [n for n in order[2:] if n not in marks and n not in ('lamAlef', 'lamAlef.fina')]
+bases = [n for n in order[2:] if n not in marks and n not in latin and n not in more and n not in ('lamAlef', 'lamAlef.fina')]
 top = [n for n in marks if n in ('fatha', 'shadda', 'hamza', 'dot', 'shindot', 'saraI', 'saraI.low', 'maiTho', 'nikhahit', 'anusvara', 'reph')]
 low = [n for n in marks if n not in top]
 features = f'''
-languagesystem DFLT dflt; languagesystem arab dflt; languagesystem hebr dflt; languagesystem thai dflt; languagesystem dev2 dflt;
+languagesystem DFLT dflt; languagesystem arab dflt; languagesystem hebr dflt; languagesystem thai dflt; languagesystem dev2 dflt; languagesystem latn dflt;
 @TOP = [{' '.join(top)}]; @LOW = [{' '.join(low)}];
 @SMALL = [hamza dot];
 markClass [{' '.join(top)}] <anchor -70 600> @ABOVE;
@@ -76,7 +79,8 @@ feature calt {{ script arab;
 }} calt;
 lookup spread {{ sub dotless.init by beh.wide; }} spread;
 feature liga {{ script hebr; sub shin' lookup alternate qamats;
-    script thai; sub koKai saraI' lookup lower maiTho; }} liga;
+    script thai; sub koKai saraI' lookup lower maiTho;
+    script latn; sub f f i by f_f_i; sub f i by f_i; }} liga;
 
 feature nukt {{ script dev2; sub ka nukta by ka.half; }} nukt;
 feature akhn {{ script dev2; sub ka virama ssa by kaSsa; }} akhn;
@@ -89,7 +93,8 @@ feature curs {{ script arab; lookupflag RightToLeft IgnoreMarks;
     pos cursive seen.init <anchor NULL> <anchor 0 40>; pos cursive seen.medi <anchor 500 0> <anchor 0 60>; pos cursive seen.fina <anchor 520 -20> <anchor NULL>; }} curs;
 feature kern {{ script arab; pos beh.wide seen.medi -30; pos [lamAlef] [seen.init dotless.init] -40;
     script thai; enum pos koKai [saraAa] -25; pos saraAa 15;
-    script dev2; pos kaSsa' -35 aaSign; }} kern;
+    script dev2; pos kaSsa' -35 aaSign;
+    script latn; pos A V -80; pos V A -90; pos V f -20; pos V f_i -50; pos f_f_i A -60; pos one one -40; }} kern;
 feature mark {{
     pos base [{' '.join(bases)}] <anchor 200 520> mark @ABOVE <anchor 210 -30> mark @BELOW;
     pos ligature [lamAlef lamAlef.fina] <anchor 500 540> mark @ABOVE <anchor 480 -40> mark @BELOW ligComponent <anchor 120 560> mark @ABOVE <anchor 110 -50> mark @BELOW; }} mark;

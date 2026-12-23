@@ -243,7 +243,11 @@ pub fn lineHeight(a: *const AnsiWidget) Error!i32 {
     return heightOf(a.currentFont(), a.textSize());
 }
 pub fn textWidth(a: *const AnsiWidget, text: []const u8) Error!f32 {
-    return app.fonts.width(a.currentFont(), a.textSize(), text);
+    // Every character is drawn by itself.
+    var total: f32 = 0;
+    var it: fonts.Codepoints = .{ .bytes = text };
+    while (it.next()) |c| total += try app.fonts.advance(a.currentFont(), a.textSize(), c);
+    return total;
 }
 fn cell(a: *const AnsiWidget) Error!f32 {
     return app.fonts.advance(a.currentFont(), a.textSize(), '0');

@@ -201,6 +201,50 @@ fn findScript(table: []const u8, tags: []const [4]u8) TrueType.Error!?Script {
     return null;
 }
 
+/// If one of the lookups makes a ligature that has these two next to each other.
+pub fn isInLigature(o: *const OpenType, lookups: []const Lookup, a: u16, b: u16) TrueType.Error!bool {
+    if (o.gsub.len == 0) return false;
+    const list = try follow(o.gsub, 8);
+    if (list.len == 0) return false;
+    // A broken font could be endless.
+    var left: usize = 200_000;
+    for (lookups) |l| {
+        if (l.index >= try u16At(list, 0)) continue;
+        const lookup = try follow(list, 2 + 2 * @as(usize, l.index));
+        if (lookup.len == 0) continue;
+        for (0..try u16At(lookup, 4)) |i| {
+            var sub = try follow(lookup, 6 + 2 * i);
+            if (sub.len == 0) continue;
+            var kind = try u16At(lookup, 0);
+            if (kind == 7) {
+                kind = try u16At(sub, 2);
+                const offset = try TrueType.int(u32, sub, 4);
+                if (offset > sub.len) return error.InvalidFont;
+                sub = sub[offset..];
+            }
+            if (kind != 4 or sub.len == 0) continue;
+            const start = try covered(try follow(sub, 2), a);
+            for (0..try u16At(sub, 4)) |s| {
+                const set = try follow(sub, 6 + 2 * s);
+                if (set.len == 0) continue;
+                for (0..try u16At(set, 0)) |k| {
+                    const ligature = try follow(set, 2 + 2 * k);
+                    if (ligature.len == 0) continue;
+                    var last: ?u16 = if (start != null and start.? == s) a else null;
+                    for (1..@max(1, try u16At(ligature, 2))) |n| {
+                        const next = try u16At(ligature, 2 + 2 * n);
+                        if (last == a and next == b) return true;
+                        last = next;
+                        left -= 1;
+                        if (left == 0) return false;
+                    }
+                }
+            }
+        }
+    }
+    return false;
+}
+
 /// Applies lookups to a list of glyphs.
 pub const Machine = struct {
     font: *const OpenType,

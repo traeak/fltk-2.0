@@ -376,8 +376,8 @@ const Walker = struct {
             break :control &w.control;
         } else w.i.buffer.items[start..w.pos];
         w.column += if (first >= 128) 1 else shown.len;
-        if (first >= 128 and w.i.kind != .secret) {
-            // Arabic letters depend on their neighbors.
+        if (first >= ' ' and first != 127 and w.i.kind != .secret) {
+            // Letters depend on their neighbors.
             var at = start;
             w.x += try app.fonts.widthAt(w.font, w.size, w.i.buffer.items, &at);
         } else w.x += try app.fonts.width(w.font, w.size, shown);
@@ -639,14 +639,26 @@ fn draw(w: *Widget, c: *Canvas) Error!void {
             c.color = selection;
             c.fillRect(.init(start, y, end - start, height));
         }
+        const t = i.buffer.items;
+        const base = @as(f32, @floatFromInt(y)) + ascent;
         var it = i.walk(l.start, l.end);
+        // Characters with the same color are drawn together.
+        var run: struct { at: usize, x: f32 } = .{ .at = l.start, .x = x0 };
         while (true) {
             const at = it.pos;
             const x = x0 + it.x;
-            const shown = try it.next() orelse break;
-            if (x > @as(f32, @floatFromInt(r.right()))) break;
+            const is_past = x > @as(f32, @floatFromInt(r.right()));
+            const shown = if (is_past) null else try it.next();
+            const stands_for_itself = shown != null and i.kind != .secret and t[at] >= ' ' and t[at] != 127;
+            if (stands_for_itself and at != from_index and at != to_index) continue;
+            c.color = if (run.at >= from_index and run.at < to_index) selected_text else text_color;
+            if (at > run.at) try c.drawPart(t, run.at, at, run.x, base, false);
+            const letter = shown orelse break;
+            run = .{ .at = at, .x = x };
+            if (stands_for_itself) continue;
             c.color = if (at >= from_index and at < to_index) selected_text else text_color;
-            try c.drawText(shown, x, @as(f32, @floatFromInt(y)) + ascent);
+            try c.drawText(letter, x, base);
+            run = .{ .at = it.pos, .x = x0 + it.x };
         }
         if (caret) |at| if (l.number == caret_line.number) {
             c.color = text_color;

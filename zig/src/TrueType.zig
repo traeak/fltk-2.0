@@ -22,6 +22,8 @@ cmap: []const u8,
 metric_count: u32,
 /// For scripts whose letters change with their neighbors.
 layout: OpenType = .{},
+/// Distances between glyphs in older fonts.
+kern: []const u8 = &.{},
 units_per_em: f32,
 ascent: f32,
 descent: f32,
@@ -80,6 +82,7 @@ pub fn init(data: []const u8, index: u32) Error!TrueType {
             .gpos = table(data, start, "GPOS") catch &.{},
             .gdef = table(data, start, "GDEF") catch &.{},
         },
+        .kern = table(data, start, "kern") catch &.{},
         .units_per_em = @floatFromInt(units),
         .ascent = @floatFromInt(try int(i16, hhea, 4)),
         .descent = @floatFromInt(-@as(i32, try int(i16, hhea, 6))),
@@ -189,6 +192,46 @@ fn lookup(f: *const TrueType, c: u21) Error!u32 {
 }
 
 /// In font units.
+/// What the table "kern" adds between two glyphs. Only used if there is nothing about it in GPOS.
+pub fn oldKerning(f: *const TrueType, left: u16, right: u16) i32 {
+    return f.findKerning(left, right) catch 0;
+}
+
+fn findKerning(f: *const TrueType, left: u16, right: u16) Error!i32 {
+    if (f.kern.len == 0) return 0;
+    // Apple has its own header.
+    const is_apple = try int(u16, f.kern, 0) == 1;
+    const count = if (is_apple) try int(u32, f.kern, 4) else try int(u16, f.kern, 2);
+    const head: usize = if (is_apple) 8 else 6;
+    var at: usize = if (is_apple) 8 else 4;
+    var total: i32 = 0;
+    for (0..@min(count, 64)) |_| {
+        const length: usize = if (is_apple) try int(u32, f.kern, at) else try int(u16, f.kern, at + 2);
+        const coverage_bits = try int(u16, f.kern, at + 4);
+        // Horizontal, only between two glyphs, and a sorted list of pairs.
+        const usable = if (is_apple) coverage_bits & 0xe0ff == 0 else coverage_bits & 0xff07 == 1;
+        if (usable) {
+            var low: usize = 0;
+            var high: usize = try int(u16, f.kern, at + head);
+            while (low < high) {
+                const half = low + (high - low) / 2;
+                const pair = at + head + 8 + 6 * half;
+                const l = try int(u16, f.kern, pair);
+                const r = try int(u16, f.kern, pair + 2);
+                if (l == left and r == right) {
+                    const v = try int(i16, f.kern, pair + 4);
+                    total = if (!is_apple and coverage_bits & 8 != 0) v else total + v;
+                    break;
+                }
+                if (l < left or (l == left and r < right)) low = half + 1 else high = half;
+            }
+        }
+        if (length == 0) break;
+        at += length;
+    }
+    return total;
+}
+
 pub fn advance(f: *const TrueType, glyph: u32) f32 {
     if (f.metric_count == 0) return 0;
     const v = int(u16, f.hmtx, 4 * @as(usize, @min(glyph, f.metric_count - 1))) catch 0;
@@ -446,6 +489,30 @@ fn drawCompound(f: *const Glyf, g: []const u8, t: Transform, out: *Raster, depth
 
 fn fixed(g: []const u8, pos: usize) Error!f32 {
     return @as(f32, @floatFromInt(try int(i16, g, pos))) / 16384;
+}
+
+test "kerning in old fonts" {
+    // One list with two pairs, in the two ways to write it.
+    const pairs = [_]u8{ 0, 2, 0, 0, 0, 0, 0, 0 } ++ [_]u8{ 0, 5, 0, 7, 0xff, 0xf6 } ++ [_]u8{ 0, 5, 0, 9, 0, 3 };
+    const usual = [_]u8{ 0, 0, 0, 1 } ++ [_]u8{ 0, 0, 0, 6 + pairs.len, 0, 1 } ++ pairs;
+    const apple = [_]u8{ 0, 1, 0, 0, 0, 0, 0, 1 } ++ [_]u8{ 0, 0, 0, 8 + pairs.len, 0, 0, 0, 0 } ++ pairs;
+    var font: TrueType = undefined;
+    for ([_][]const u8{ &usual, &apple }) |bytes| {
+        font.kern = bytes;
+        try std.testing.expectEqual(-10, font.oldKerning(5, 7));
+        try std.testing.expectEqual(3, font.oldKerning(5, 9));
+        try std.testing.expectEqual(0, font.oldKerning(7, 5));
+        // Cut off anywhere.
+        for (0..bytes.len) |n| {
+            font.kern = bytes[0..n];
+            _ = font.oldKerning(5, 9);
+        }
+    }
+    // Vertical.
+    var other = usual;
+    other[9] = 0;
+    font.kern = &other;
+    try std.testing.expectEqual(0, font.oldKerning(5, 7));
 }
 
 test "junk is rejected" {

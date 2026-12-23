@@ -7518,3 +7518,147 @@ test "text that is too wide for its column in a table" {
     try t.setColumns(&.{.{ .width = 0, .alignment = .right }});
     try app.check();
 }
+
+test "kerning and ligatures" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    try useTestFont();
+    // The units of the font.
+    const Case = struct { []const u8, f32 };
+    for ([_]Case{
+        .{ "AV", 960 + 970 - 80 },
+        .{ "VAV", 970 + 960 + 970 - 90 - 80 },
+        .{ "A V", 960 + 410 + 970 },
+        .{ "fi", 990 },
+        .{ "ff", 2 * 940 },
+        // There is no ligature of the first two alone.
+        .{ "ffi", 1000 },
+        .{ "fffi", 940 + 1000 },
+        // Next to a ligature its own distances count.
+        .{ "Vf", 970 + 940 - 20 },
+        .{ "VfiA", 970 + 990 + 960 - 50 },
+        .{ "VffiA", 970 + 1000 + 960 - 60 },
+        // Numbers do not change their width.
+        .{ "11", 2 * 980 },
+    }) |case| {
+        const text, const wanted = case;
+        try testing.expectApproxEqAbs(wanted, try app.fonts.width(.helvetica, 1000, text), 0.01);
+        // Again, as the second time takes a shorter way. From the end, too.
+        try testing.expectApproxEqAbs(wanted, try app.fonts.width(.helvetica, 1000, text), 0.01);
+        var total: f32 = 0;
+        var i = text.len;
+        while (i > 0) {
+            i -= 1;
+            var at = i;
+            const w = try app.fonts.widthAt(.helvetica, 1000, text, &at);
+            try expectEqual(i + 1, at);
+            try expect(w > 0);
+            total += w;
+        }
+        try testing.expectApproxEqAbs(wanted, total, 0.01);
+    }
+    // The cursor can go between the letters.
+    var at: usize = 1;
+    try testing.expectApproxEqAbs(495, try app.fonts.widthAt(.helvetica, 1000, "fi", &at), 0.01);
+    // Columns stay where they are.
+    const wide = try app.fonts.width(.courier, 100, "f");
+    try testing.expectApproxEqAbs(3 * wide, try app.fonts.width(.courier, 100, "ffi"), 0.01);
+}
+
+test "drawing Latin text in parts" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    try useTestFont();
+    const gpa = testing.allocator;
+    const text = "AVffiVfiAff";
+    const size = 37;
+    var whole: fltk.Surface = .{};
+    defer whole.deinit(gpa);
+    for (0..text.len + 1) |cut| {
+        var p: fltk.Surface = .{};
+        defer p.deinit(gpa);
+        try p.resize(gpa, 420, 60);
+        var c: fltk.Canvas = .init(gpa, &p, &app.fonts);
+        defer c.deinit();
+        c.color = .white;
+        c.fillRect(.init(0, 0, 420, 60));
+        c.color = .black;
+        c.font = .helvetica;
+        c.size = size;
+        var x: f32 = 10;
+        try c.drawPart(text, 0, cut, x, 45, false);
+        var at: usize = 0;
+        while (at < cut) x += try app.fonts.widthAt(.helvetica, size, text, &at);
+        try c.drawPart(text, cut, text.len, x, 45, false);
+        if (cut == 0) {
+            try whole.resize(gpa, 420, 60);
+            @memcpy(whole.pixels, p.pixels);
+        } else try testing.expectEqualSlices(u32, whole.pixels, p.pixels);
+    }
+}
+
+test "selecting does not move letters" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    try useTestFont();
+    const gpa = testing.allocator;
+    const text = "AVffi VfiA";
+    // What is selected looks the same here.
+    const style: fltk.Style = .{ .parent = &fltk.Style.default, .text_size = 24, .selection_color = .white, .selection_text_color = .black };
+    const window: *fltk.Window = try .create(400, 120, "test");
+    defer window.destroy();
+    const input: *fltk.Input = try .create(&window.group, .init(0, 0, 400, 40), "");
+    const d: *fltk.TextDisplay = try .createEditor(&window.group, .init(0, 50, 400, 60), "");
+    input.widget.style = &style;
+    d.group.widget.style = &style;
+    try input.setText(text);
+    try d.buffer.setText(text);
+    try window.show();
+    try app.check();
+    const first = try gpa.alloc(u32, window.surface.pixels.len);
+    defer gpa.free(first);
+    for ([_]*fltk.Widget{ &input.widget, &d.group.widget }) |w| {
+        _ = w.takeFocus();
+        for (1..text.len + 1) |n| {
+            if (w == &input.widget) {
+                input.mark = 0;
+                input.cursor = n;
+            } else {
+                // It shows its cursor all the time, so that one stays.
+                d.mark = n;
+                d.cursor = 0;
+            }
+            w.redraw();
+            try app.check();
+            if (n == 1) @memcpy(first, window.surface.pixels) else try testing.expectEqualSlices(u32, first, window.surface.pixels);
+        }
+    }
+    // The cursor at the end is where the text ends.
+    const wide = try app.fonts.width(.helvetica, 24, text);
+    var places: [2]u32 = undefined;
+    _ = input.widget.takeFocus();
+    for (&places, [_]usize{ 0, text.len }) |*place, n| {
+        input.cursor = n;
+        input.mark = n;
+        input.widget.redraw();
+        try app.check();
+        // Above the letters, which are low.
+        place.* = firstInk(window, 4, 390, 8, 13).?;
+    }
+    try expectEqual(@as(u32, @intFromFloat(@round(wide))), places[1] - places[0]);
+}
+
+test "the terminal does not kern" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    try useTestFont();
+    const window, const a = try ansiWindow(300, 100);
+    defer window.destroy();
+    const style: fltk.Style = .{ .parent = a.widget.style, .text_font = .helvetica, .text_size = 100 };
+    a.widget.style = &style;
+    try testing.expectApproxEqAbs(96 + 97, try a.textWidth("AV"), 0.01);
+}

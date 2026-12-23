@@ -66,9 +66,11 @@ const Look = struct {
     size: f32,
     ascii: [128]f32,
     widest: f32,
+    /// If the width of a character depends on the next one.
+    is_spaced: bool,
 
     fn init(font: Font, size: f32) Error!Look {
-        var l: Look = .{ .font = font, .size = size, .ascii = undefined, .widest = 0 };
+        var l: Look = .{ .font = font, .size = size, .ascii = undefined, .widest = 0, .is_spaced = @TypeOf(app.fonts).isSpaced(font) };
         for (&l.ascii, 0..) |*w, c| {
             w.* = try app.fonts.advance(font, size, @intCast(c));
             l.widest = @max(l.widest, w.*);
@@ -576,6 +578,24 @@ const Line = struct {
         return if (s < l.d.looks.len) s else 0;
     }
 
+    /// What is around this byte in the same font. Letters that join do so between fonts, too.
+    fn fontRun(l: *const Line, at: usize) [2]usize {
+        if (l.styles.len == 0) return .{ 0, l.bytes.len };
+        const look = &l.d.looks[l.styleAt(at)];
+        var start = at;
+        while (start > 0 and !l.isFontEdge(start, look, &l.d.looks[l.styleAt(start - 1)])) start -= 1;
+        var end = at + 1;
+        while (end < l.bytes.len and !l.isFontEdge(end, look, &l.d.looks[l.styleAt(end)])) end += 1;
+        return .{ start, end };
+    }
+
+    fn isFontEdge(l: *const Line, at: usize, a: *const Look, b: *const Look) bool {
+        if (a.font == b.font and a.size == b.size) return false;
+        if (l.bytes[at] & 0xc0 == 0x80) return false;
+        // Hebrew, and all that comes after it.
+        return l.bytes[at] < 0xd6 or l.bytes[at - 1] < 0x80;
+    }
+
     fn walk(l: *const Line, start: usize) Walker {
         return .{ .line = l, .pos = start };
     }
@@ -611,6 +631,8 @@ const Walker = struct {
     pos: usize,
     /// The end of the last one.
     x: f32 = 0,
+    /// Has the same font.
+    run: [2]usize = .{ 0, 0 },
 
     fn next(w: *Walker) Error!?Character {
         const bytes = w.line.bytes;
@@ -628,11 +650,14 @@ const Walker = struct {
             w.x += try look.width("^") + look.ascii[first ^ 0x40];
             c.shown = .control;
             w.pos += 1;
-        } else if (first < 128) {
+        } else if (first < 128 and !look.is_spaced) {
             w.x += look.ascii[first];
             w.pos += 1;
         } else {
-            w.x += try app.fonts.widthAt(look.font, look.size, bytes, &w.pos);
+            if (w.pos >= w.run[1]) w.run = w.line.fontRun(w.pos);
+            var at = w.pos - w.run[0];
+            w.x += try app.fonts.widthAt(look.font, look.size, bytes[w.run[0]..w.run[1]], &at);
+            w.pos = w.run[0] + at;
         }
         return c;
     }
@@ -1127,7 +1152,10 @@ fn drawPart(d: *TextDisplay, c: *Canvas, l: *const Line, p: shape.Row.Part, base
     const line = @as(f32, @floatFromInt(y)) + d.baseline;
     if (first < ' ' or first == 127) {
         try c.drawText(&.{ '^', first ^ 0x40 }, left + p.x, line);
-    } else try c.drawPart(l.bytes, p.at, p.end, left + p.x, line, p.rtl);
+    } else {
+        const run = l.fontRun(p.at);
+        try c.drawPart(l.bytes[run[0]..run[1]], p.at - run[0], p.end - run[0], left + p.x, line, p.rtl);
+    }
     if (s.underline) c.fillRect(.init(x0, @as(i32, @intFromFloat(line)) + 1, width, 1));
 }
 

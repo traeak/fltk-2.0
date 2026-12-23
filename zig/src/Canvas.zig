@@ -447,15 +447,24 @@ pub fn drawPart(c: *Canvas, text: []const u8, start: usize, end: usize, x: f32, 
             const left, const right = p.sides(at, stop, size);
             const origin_x = pen - if (rtl) right else left;
             const unit = size / p.units_per_em;
+            const clip = c.clip;
+            defer c.clip = clip;
+            if (p.is_cut) {
+                // Each part of a ligature shows its own side of it.
+                const from = if (at > p.start) round(origin_x + left) else clip.x;
+                const to = if (stop < p.end) round(origin_x + right) else clip.right();
+                c.clip = clip.intersect(.init(from, clip.y, @max(0, to -| from), clip.h));
+            }
             for (p.glyphs) |g| {
                 const from = p.start + g.cluster;
-                if (from < at or from >= stop or g.glyph == 0xffff) continue;
+                if (g.glyph == 0xffff or (!p.is_cut and (from < at or from >= stop))) continue;
                 const quarters = round((origin_x + g.x * unit) * 4);
                 const glyph = try c.fonts.pieceBitmap(p.face, size, g.glyph, @intCast(quarters & 3));
                 try c.drawBitmap(glyph, quarters >> 2, baseline - round(g.y * unit));
             }
             letter = .{ .x = origin_x + left, .w = right - left };
-            pen += if (rtl) left - right else right - left;
+            const w = right - left + if (stop == p.end) try c.fonts.spaceAfter(c.font, size, text, stop) else 0;
+            pen += if (rtl) -w else w;
             at = stop;
             continue;
         }
@@ -470,7 +479,7 @@ pub fn drawPart(c: *Canvas, text: []const u8, start: usize, end: usize, x: f32, 
             try c.drawGlyph(codepoint, size, letter.x + (letter.w - w) / 2 - left, baseline);
             continue;
         }
-        const w = try c.fonts.advance(c.font, size, codepoint);
+        const w = try c.fonts.advance(c.font, size, codepoint) + try c.fonts.spaceAfter(c.font, size, text, at);
         if (rtl) pen -= w;
         try c.drawGlyph(if (rtl) bidi.mirrorOf(codepoint) else codepoint, size, pen, baseline);
         if (w > 0) letter = .{ .x = pen, .w = w };

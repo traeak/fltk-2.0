@@ -108,6 +108,9 @@ pub const Piece = struct {
     units_per_em: f32,
     /// Valid until the next piece is asked for.
     glyphs: []const complex.Placed,
+    /// If a part of it is drawn by cutting it off, as with ligatures in Latin text. Of others whole
+    /// glyphs belong to a character.
+    is_cut: bool = false,
 
     /// Left and right of the characters between these bytes, from the left end.
     pub fn sides(p: Piece, start: usize, end: usize, size: f32) [2]f32 {
@@ -127,6 +130,31 @@ pub const Piece = struct {
 
 /// How many pieces are remembered.
 const most_looks = 4096;
+const most_pairs = 1 << 16;
+
+/// Two characters of Latin, Greek or Cyrillic text next to each other.
+const Pair = packed struct(u32) {
+    /// What goes between them, in units of the font.
+    kerning: i16 = 0,
+    /// If the font has other glyphs for them, such as a ligature.
+    is_exchanged: bool = false,
+    is_known: bool = true,
+    unused: u14 = 0,
+};
+
+const PairKey = packed struct(u64) {
+    /// Or the numbers of glyphs.
+    left: u21,
+    right: u21,
+    font: Font,
+    is_glyphs: bool = false,
+    script: u8 = 0,
+    unused: u9 = 0,
+};
+
+const first_ascii = '!';
+const ascii_count = '~' - '!' + 1;
+const AsciiPairs = [ascii_count * ascii_count]Pair;
 
 const Face = struct { bytes: []u8, font: TrueType };
 
@@ -140,6 +168,9 @@ pub const Fonts = struct {
     glyphs: std.AutoHashMapUnmanaged(Key, Glyph) = .empty,
     /// By font and text. Null if no font can do it, and then the characters are drawn one by one.
     looks: std.StringHashMapUnmanaged(?Look) = .empty,
+    pairs: std.AutoHashMapUnmanaged(PairKey, Pair) = .empty,
+    /// The same for the most common characters.
+    ascii_pairs: [font_count]?*AsciiPairs = @splat(null),
     raster: Raster = .{},
     /// All other fonts, for what the ones above do not have.
     fallback: Fallback,
@@ -172,6 +203,8 @@ pub const Fonts = struct {
         f.glyphs.deinit(f.gpa);
         f.forgetLooks();
         f.looks.deinit(f.gpa);
+        f.pairs.deinit(f.gpa);
+        for (f.ascii_pairs) |table| if (table) |t| f.gpa.destroy(t);
         f.raster.deinit(f.gpa);
         f.fallback.deinit();
         for (f.paths) |path| if (path) |p| f.gpa.free(p);
@@ -277,40 +310,179 @@ pub const Fonts = struct {
 
     /// Of the character at this byte, next to its neighbors. Moves on to the next one.
     pub fn widthAt(f: *Fonts, font: Font, size: f32, text: []const u8, at: *usize) error{OutOfMemory}!f32 {
+        if (f.quickKerning(font, text, at.*)) |kerning| {
+            const w = try f.advance(font, size, text[at.*]);
+            at.* += 1;
+            return if (kerning == 0) w else w + @as(f32, @floatFromInt(kerning)) * size / (try f.face(font)).units_per_em;
+        }
         if (try f.pieceAt(font, text, at.*)) |p| {
             var it: Codepoints = .{ .bytes = text, .pos = at.* };
             _ = it.next();
             const left, const right = p.sides(at.*, it.pos, size);
+            const is_last = it.pos == p.end;
             at.* = it.pos;
-            return right - left;
+            return right - left + if (is_last) try f.spaceAfter(font, size, text, it.pos) else 0;
         }
         const s = try shape.at(f, font, text, at.*);
         at.* = s.next;
-        return if (s.is_mark) 0 else if (s.code) |c| try f.advance(font, size, c) else 0;
+        if (s.is_mark) return 0;
+        const c = s.code orelse return 0;
+        return try f.advance(font, size, c) + try f.spaceAfter(font, size, text, s.next);
+    }
+
+    // Kerning and ligatures
+
+    /// The fixed ones have columns that have to stay below each other.
+    pub fn isSpaced(font: Font) bool {
+        return @backingInt(font) & 12 != @backingInt(Font.courier);
+    }
+
+    /// For most text, as this is done a lot. Null if it is not that simple, or not known yet.
+    fn quickKerning(f: *const Fonts, font: Font, text: []const u8, at: usize) ?i16 {
+        if (text[at] >= 128) return null;
+        if (!isSpaced(font)) return 0;
+        const table = f.ascii_pairs[@backingInt(font)] orelse return null;
+        const near: [4]u8 = .{
+            if (at > 0) text[at - 1] else ' ',
+            text[at],
+            if (at + 1 < text.len) text[at + 1] else ' ',
+            if (at + 2 < text.len) text[at + 2] else ' ',
+        };
+        var kerning: i16 = 0;
+        for (near[0..3], near[1..4], 0..) |a, b, i| {
+            if (a >= 128 or b >= 128) return null;
+            if (a <= ' ' or b <= ' ' or a == 127 or b == 127) continue;
+            const p = table[@as(usize, a - first_ascii) * ascii_count + (b - first_ascii)];
+            if (!p.is_known or p.is_exchanged) return null;
+            if (i == 1) kerning = p.kerning;
+        }
+        return kerning;
+    }
+
+    fn pair(f: *Fonts, font: Font, a: u21, b: u21) error{OutOfMemory}!Pair {
+        if (!isSpaced(font) or !complex.isSpaced(a) or !complex.isSpaced(b)) return .{};
+        if (a <= '~' and b <= '~') {
+            const slot = &f.ascii_pairs[@backingInt(font)];
+            if (slot.* == null) {
+                slot.* = try f.gpa.create(AsciiPairs);
+                @memset(slot.*.?, .{ .is_known = false });
+            }
+            const known = &slot.*.?[@as(usize, a - first_ascii) * ascii_count + (b - first_ascii)];
+            if (!known.is_known) known.* = try f.findPair(font, a, b);
+            return known.*;
+        }
+        const key: PairKey = .{ .left = a, .right = b, .font = font };
+        if (f.pairs.get(key)) |known| return known;
+        const new = try f.findPair(font, a, b);
+        try f.rememberPair(key, new);
+        return new;
+    }
+
+    fn rememberPair(f: *Fonts, key: PairKey, new: Pair) error{OutOfMemory}!void {
+        if (f.pairs.count() >= most_pairs) f.pairs.clearRetainingCapacity();
+        try f.pairs.put(f.gpa, key, new);
+    }
+
+    /// Only for characters that the font has itself.
+    fn findPair(f: *Fonts, font: Font, a: u21, b: u21) error{OutOfMemory}!Pair {
+        const script = complex.scriptOfPair(a, b) orelse return .{};
+        const main = try f.face(font);
+        const left = main.glyphIndex(a);
+        const right = main.glyphIndex(b);
+        if (left == 0 or right == 0) return .{};
+        if (try complex.isExchanged(f.gpa, main, a, b, script)) return .{ .is_exchanged = true };
+        return .{ .kerning = small(try complex.kerning(f.gpa, main, left, right, script)) };
+    }
+
+    fn small(v: i32) i16 {
+        return std.math.lossyCast(i16, v);
+    }
+
+    /// Between what ends at this byte and what comes next in the text. It belongs to the first of
+    /// them.
+    pub fn spaceAfter(f: *Fonts, font: Font, size: f32, text: []const u8, end: usize) error{OutOfMemory}!f32 {
+        if (end == 0 or end >= text.len or text[end] <= ' ' or text[end - 1] <= ' ' or !isSpaced(font)) return 0;
+        const at = complex.previous(text, end);
+        const a = complex.codeAt(text, at);
+        const b = complex.codeAt(text, end);
+        const p = try f.pair(font, a, b);
+        // Within a ligature it is in there already.
+        if (p.is_exchanged) return 0;
+        const main = try f.face(font);
+        var kerning = p.kerning;
+        const left = try f.edgeGlyph(font, text, at, true);
+        const right = try f.edgeGlyph(font, text, end, false);
+        if (left != null or right != null) if (complex.scriptOfPair(a, b)) |script| {
+            const l = left orelse main.glyphIndex(a);
+            const r = right orelse main.glyphIndex(b);
+            if (l == 0 or r == 0) return 0;
+            const key: PairKey = .{ .left = @intCast(l), .right = @intCast(r), .font = font, .is_glyphs = true, .script = @backingInt(script) };
+            kerning = if (f.pairs.get(key)) |known| known.kerning else new: {
+                const v = small(try complex.kerning(f.gpa, main, l, r, script));
+                try f.rememberPair(key, .{ .kerning = v });
+                break :new v;
+            };
+        };
+        return @as(f32, @floatFromInt(kerning)) * size / main.units_per_em;
+    }
+
+    /// The last or first glyph of the ligature that the character at this byte belongs to.
+    fn edgeGlyph(f: *Fonts, font: Font, text: []const u8, at: usize, is_last: bool) error{OutOfMemory}!?u16 {
+        const p = try f.letters(font, text, at) orelse return null;
+        const look = try f.lookOf(font, text, p, false) orelse return null;
+        var found: ?u16 = null;
+        for (look.glyphs) |g| if (g.glyph != 0xffff) {
+            found = g.glyph;
+            if (!is_last) break;
+        };
+        return found;
+    }
+
+    /// Latin, Greek or Cyrillic letters around this byte that the font exchanges for others. Null if
+    /// there are none, or too many.
+    fn letters(f: *Fonts, font: Font, text: []const u8, at: usize) error{OutOfMemory}!?complex.Piece {
+        const c = complex.codeAt(text, at);
+        if (!isSpaced(font) or !complex.isSpaced(c)) return null;
+        var count: usize = 1;
+        var start = at;
+        var first = c;
+        while (start > 0) {
+            const p = complex.previous(text, start);
+            const before = complex.codeAt(text, p);
+            if (!(try f.pair(font, before, first)).is_exchanged) break;
+            count += 1;
+            if (count > complex.longest) return null;
+            start = p;
+            first = before;
+        }
+        var it: Codepoints = .{ .bytes = text, .pos = at };
+        var last = it.next().?;
+        var end = it.pos;
+        while (it.next()) |after| {
+            if (!(try f.pair(font, last, after)).is_exchanged) break;
+            count += 1;
+            if (count > complex.longest) return null;
+            end = it.pos;
+            last = after;
+        }
+        if (count == 1) return null;
+        const second = complex.codeAt(text, blk: {
+            var next: Codepoints = .{ .bytes = text, .pos = start };
+            _ = next.next();
+            break :blk next.pos;
+        });
+        return .{ .start = start, .end = end, .script = complex.scriptOfPair(first, second) orelse return null };
     }
 
     /// The letters around this byte, if they have to be drawn together.
     pub fn pieceAt(f: *Fonts, font: Font, text: []const u8, at: usize) error{OutOfMemory}!?Piece {
-        // Below U+0580 there are none.
-        if (text[at] < 0xd6) return null;
-        const p = complex.pieceAt(text, at) orelse return null;
-        const bytes = text[p.start..p.end];
-        var key: [512]u8 = undefined;
-        if (bytes.len >= key.len) return null;
-        const starts_word = p.start == 0 or complex.endsWord(text, p.start);
-        key[0] = @as(u8, @backingInt(font)) | @as(u8, @intFromBool(starts_word)) << 4;
-        @memcpy(key[1..][0..bytes.len], bytes);
-        const name = key[0 .. bytes.len + 1];
-        const maybe: ?Look = if (f.looks.get(name)) |known| known else look: {
-            if (f.looks.count() >= most_looks) f.forgetLooks();
-            const new = try f.findLook(font, bytes, p.script, starts_word);
-            errdefer if (new) |l| f.gpa.free(l.glyphs);
-            const copy = try f.gpa.dupe(u8, name);
-            errdefer f.gpa.free(copy);
-            try f.looks.put(f.gpa, copy, new);
-            break :look new;
+        const p = try f.letters(font, text, at) orelse other: {
+            // Below U+0580 there are no others.
+            if (text[at] < 0xd6) return null;
+            break :other complex.pieceAt(text, at) orelse return null;
         };
-        const look = maybe orelse return null;
+        const starts_word = !p.script.isPlain() and (p.start == 0 or complex.endsWord(text, p.start));
+        const look = try f.lookOf(font, text, p, starts_word) orelse return null;
         return .{
             .start = p.start,
             .end = p.end,
@@ -318,7 +490,27 @@ pub const Fonts = struct {
             .face = look.face,
             .units_per_em = f.numbered(look.face).units_per_em,
             .glyphs = look.glyphs,
+            .is_cut = p.script.isPlain(),
         };
+    }
+
+    fn lookOf(f: *Fonts, font: Font, text: []const u8, p: complex.Piece, starts_word: bool) error{OutOfMemory}!?Look {
+        const bytes = text[p.start..p.end];
+        var key: [512]u8 = undefined;
+        if (bytes.len >= key.len) return null;
+        key[0] = @as(u8, @backingInt(font)) | @as(u8, @intFromBool(starts_word)) << 4;
+        @memcpy(key[1..][0..bytes.len], bytes);
+        const name = key[0 .. bytes.len + 1];
+        if (f.looks.get(name)) |known| return known;
+        {
+            if (f.looks.count() >= most_looks) f.forgetLooks();
+            const new = try f.findLook(font, bytes, p.script, starts_word);
+            errdefer if (new) |l| f.gpa.free(l.glyphs);
+            const copy = try f.gpa.dupe(u8, name);
+            errdefer f.gpa.free(copy);
+            try f.looks.put(f.gpa, copy, new);
+            return new;
+        }
     }
 
     fn forgetLooks(f: *Fonts) void {
@@ -347,6 +539,12 @@ pub const Fonts = struct {
             if (count == codes.len) return null;
             codes[count] = c;
             count += 1;
+        }
+        if (script.isPlain()) {
+            const main_face = try f.face(font);
+            const glyphs = try complex.shape(f.gpa, main_face, bytes, script, false) orelse return null;
+            const slot: usize = @backingInt(font);
+            return .{ .face = @intCast(if (f.faces[slot] != null) slot else f.default_slot), .glyphs = glyphs };
         }
         // A letter alone is itself in these.
         if (all == 1 and (script == .hebrew or script == .thai or script == .lao)) return null;
