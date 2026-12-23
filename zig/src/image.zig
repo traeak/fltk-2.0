@@ -106,6 +106,38 @@ test "JPEG pictures" {
     try expectLike("cmyk.jpg", "cmyk.png", 3);
 }
 
+test "photos are turned as the camera says" {
+    const gpa = testing.allocator;
+    const plain = @embedFile("testdata/444.jpg");
+    const upright = try decode(gpa, plain);
+    defer upright.deinit(gpa);
+    const w = upright.width;
+    const h = upright.height;
+    // Where the pixels 3, 0 and 0, 5 of the stored picture go.
+    const places = [8][2][2]u32{
+        .{ .{ 3, 0 }, .{ 0, 5 } },                 .{ .{ w - 4, 0 }, .{ w - 1, 5 } },
+        .{ .{ w - 4, h - 1 }, .{ w - 1, h - 6 } }, .{ .{ 3, h - 1 }, .{ 0, h - 6 } },
+        .{ .{ 0, 3 }, .{ 5, 0 } },                 .{ .{ h - 1, 3 }, .{ h - 6, 0 } },
+        .{ .{ h - 1, w - 4 }, .{ h - 6, w - 1 } }, .{ .{ 0, w - 4 }, .{ 5, w - 1 } },
+    };
+    for ([_]bool{ false, true }) |is_big| for (0..10) |value| {
+        const v: u8 = @intCast(value);
+        const exif = if (is_big)
+            "Exif\x00\x00MM\x00\x2a\x00\x00\x00\x08\x00\x01\x01\x12\x00\x03\x00\x00\x00\x01".* ++ [_]u8{ 0, v, 0, 0 }
+        else
+            "Exif\x00\x00II\x2a\x00\x08\x00\x00\x00\x01\x00\x12\x01\x03\x00\x01\x00\x00\x00".* ++ [_]u8{ v, 0, 0, 0 };
+        const file = try std.mem.concat(gpa, u8, &.{ plain[0..2], &.{ 0xff, 0xe1, 0, exif.len + 2 }, &exif, plain[2..] });
+        defer gpa.free(file);
+        const got = try decode(gpa, file);
+        defer got.deinit(gpa);
+        try testing.expectEqual(Size{ .width = got.width, .height = got.height }, sizeOf(file).?);
+        const is_known = v >= 1 and v <= 8;
+        try testing.expectEqual(if (is_known and v >= 5) h else w, got.width);
+        for (places[if (is_known) v - 1 else 0], [_]u32{ 3, 5 * w }) |to, from|
+            try testing.expectEqualSlices(u8, upright.rgba[4 * from ..][0..4], got.rgba[4 * (to[1] * got.width + to[0]) ..][0..4]);
+    };
+}
+
 test "damaged pictures" {
     const gpa = testing.allocator;
     var prng: std.Random.DefaultPrng = .init(6);

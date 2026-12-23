@@ -195,8 +195,8 @@ so src/digits.zig must stay under this license. See examples/terminal.zig.
 
 `fltk.image.decode` reads PNG, GIF and JPEG (baseline and progressive, also CMYK), as
 do `ImageSymbol.init`, HelpView and the preview of the file chooser. What a file is
-follows from its content and not from its name. GIF and JPEG files that are damaged or cut off
-show as much as could be read. Nine-patches are PNG only.
+follows from its content and not from its name. Photos are turned upright as their Exif
+data says. GIF and JPEG files that are damaged or cut off show as much as could be read. Nine-patches are PNG only.
 
 ## Windows with a shape
 
@@ -239,7 +239,7 @@ other programs go away. Set your own handler after `fltk.init` to see them.
   which is a menu bar, a choice, a menu button, a cycle button or a context menu,
   HelpView, FileInput, AnsiWidget, and the choosers above.
 - Images other than PNG, GIF and JPEG, such as BMP and XPM; moving GIFs, which stay at their
-  first frame; turning photos as their camera says; and MultiImage and SharedImage.
+  first frame; and MultiImage and SharedImage.
 - The choosers of the system, such as the one of Windows; icons for the kinds of
   files; and favorites that are remembered. A program can keep its own and put
   them in `FileChooser.places`.

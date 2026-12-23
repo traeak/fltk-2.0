@@ -172,6 +172,8 @@ const Decoder = struct {
     interval: u32 = 0,
     /// What Adobe programs say about the colors.
     adobe: ?u8 = null,
+    /// How the camera was held.
+    turn: ?Turn = null,
     /// How many blocks have no numbers any more in a progressive scan.
     empty: u32 = 0,
 
@@ -223,6 +225,11 @@ const Decoder = struct {
                 d.interval = std.mem.readInt(u16, s[0..2], .big);
             },
             0xda => try d.readScan(try d.segment()),
+            0xe1 => {
+                const s = try d.segment();
+                // Like sizeOf(), only if it comes before the size.
+                if (d.turn == null and d.components.len == 0) d.turn = turnOf(s);
+            },
             0xee => {
                 const s = try d.segment();
                 if (s.len >= 12 and std.mem.startsWith(u8, s, "Adobe")) d.adobe = s[11];
@@ -492,10 +499,12 @@ const Decoder = struct {
         const n = d.components.len;
         const ids_are_rgb = n == 3 and d.components[0].id == 'R' and d.components[1].id == 'G' and d.components[2].id == 'B';
         const is_luma = if (d.adobe) |a| a != 0 else n == 3 and !ids_are_rgb;
+        const turn = d.turn orelse .none;
+        const size = turn.apply(.{ .width = d.width, .height = d.height });
         for (0..d.height) |y| {
             for (d.components, lines[0..n]) |*c, line| d.stretch(c, y, line);
             for (0..d.width) |x| {
-                const out = rgba[(y * d.width + x) * 4 ..][0..4];
+                const out = rgba[turn.place(x, y, d.width, d.height) * 4 ..][0..4];
                 const a = lines[0][x];
                 if (n == 1) {
                     out.* = .{ a, a, a, 255 };
@@ -511,7 +520,7 @@ const Decoder = struct {
                 out.* = rgb ++ [1]u8{255};
             }
         }
-        return .{ .width = d.width, .height = d.height, .rgba = rgba };
+        return .{ .width = size.width, .height = size.height, .rgba = rgba };
     }
 
     /// One row of the picture. Components with fewer samples are made smooth.
@@ -548,6 +557,63 @@ const Between = struct {
         };
     }
 };
+
+/// How to turn the stored picture to see it upright, with the numbers of Exif.
+const Turn = enum(u8) {
+    none = 1,
+    mirror = 2,
+    half = 3,
+    flip = 4,
+    /// At the diagonal from the top left.
+    transpose = 5,
+    right = 6,
+    /// At the other diagonal.
+    transverse = 7,
+    left = 8,
+
+    fn apply(t: Turn, s: image.Size) image.Size {
+        return switch (t) {
+            .none, .mirror, .half, .flip => s,
+            .transpose, .right, .transverse, .left => .{ .width = s.height, .height = s.width },
+        };
+    }
+
+    /// Which pixel of the result this one is. The size is that of the stored one.
+    fn place(t: Turn, x: usize, y: usize, w: usize, h: usize) usize {
+        return switch (t) {
+            .none => y * w + x,
+            .mirror => y * w + (w - 1 - x),
+            .half => (h - 1 - y) * w + (w - 1 - x),
+            .flip => (h - 1 - y) * w + x,
+            .transpose => x * h + y,
+            .right => x * h + (h - 1 - y),
+            .transverse => (w - 1 - x) * h + (h - 1 - y),
+            .left => (w - 1 - x) * h + y,
+        };
+    }
+};
+
+/// What an Exif segment says about it. Null if it says nothing.
+fn turnOf(segment: []const u8) ?Turn {
+    if (!std.mem.startsWith(u8, segment, "Exif\x00\x00")) return null;
+    const s = segment[6..];
+    if (s.len < 8) return null;
+    const order: std.builtin.Endian = if (std.mem.startsWith(u8, s, "II")) .little else if (std.mem.startsWith(u8, s, "MM")) .big else return null;
+    const start: usize = std.mem.readInt(u32, s[4..8], order);
+    if (start > s.len or s.len - start < 2) return null;
+    const count = std.mem.readInt(u16, s[start..][0..2], order);
+    var rest = s[start + 2 ..];
+    for (0..count) |_| {
+        if (rest.len < 12) return null;
+        const is_short = std.mem.readInt(u16, rest[2..4], order) == 3;
+        if (std.mem.readInt(u16, rest[0..2], order) == 0x112 and is_short) {
+            const v = std.mem.readInt(u16, rest[8..10], order);
+            return if (v >= 1 and v <= 8) @fromBackingInt(@intCast(v)) else null;
+        }
+        rest = rest[12..];
+    }
+    return null;
+}
 
 fn up(a: u32, b: u32) u32 {
     return (a + b - 1) / b;
@@ -609,10 +675,11 @@ fn pass(t: *[64]i32, start: usize, step: usize, comptime shift: u5) void {
     }
 }
 
-/// Only looks for the size.
+/// Only looks for the size, as decode() returns it.
 pub fn sizeOf(data: []const u8) ?image.Size {
     if (!std.mem.startsWith(u8, data, "\xff\xd8")) return null;
     var pos: usize = 2;
+    var turn: ?Turn = null;
     while (pos + 9 <= data.len) {
         const m = data[pos + 1];
         if (data[pos] != 0xff or m == 0 or m == 0xff or m == 1 or m & 0xf8 == 0xd0) {
@@ -620,11 +687,13 @@ pub fn sizeOf(data: []const u8) ?image.Size {
             continue;
         }
         if (m == 0xda or m == 0xd9) return null;
-        if (m >= 0xc0 and m <= 0xcf and m != 0xc4 and m != 0xc8 and m != 0xcc) return .{
+        if (m >= 0xc0 and m <= 0xcf and m != 0xc4 and m != 0xc8 and m != 0xcc) return (turn orelse Turn.none).apply(.{
             .width = std.mem.readInt(u16, data[pos + 7 ..][0..2], .big),
             .height = std.mem.readInt(u16, data[pos + 5 ..][0..2], .big),
-        };
-        pos += 2 + @as(usize, std.mem.readInt(u16, data[pos + 2 ..][0..2], .big));
+        });
+        const len: usize = std.mem.readInt(u16, data[pos + 2 ..][0..2], .big);
+        if (m == 0xe1 and turn == null and len >= 2 and pos + 2 + len <= data.len) turn = turnOf(data[pos + 4 .. pos + 2 + len]);
+        pos += 2 + len;
     }
     return null;
 }
