@@ -6854,3 +6854,164 @@ fn wrapWithoutSpaces(has_fonts: bool) !void {
     try expectEqual(2 * one.h, two.h);
     try expect(two.w <= @divTrunc(one.w, 2) + 30 and two.w > @divTrunc(one.w, 2) - 30);
 }
+
+test "editing Hebrew and Arabic" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(400, 400, "test");
+    defer window.destroy();
+    const d: *fltk.TextDisplay = try .createEditor(&window.group, .init(0, 0, 400, 100), "");
+    const input: *fltk.Input = try .create(&window.group, .init(0, 110, 400, 25), "");
+    const text = "ab \u{5d0}\u{5d1}\u{5d2} 12 cd";
+    try d.setText(text);
+    try input.setText(text);
+    try window.show();
+    try s.headless.post(window, .focus_in);
+    try app.check();
+    for ([_]*fltk.Widget{ &d.group.widget, &input.widget }) |w| {
+        try expect(w.takeFocus());
+        const cursor = if (w == &input.widget) &input.cursor else &d.cursor;
+        if (w == &input.widget) input.select(0, 0) else d.select(0, 0);
+        try app.check();
+        // The right key goes to the right on the screen, through both directions, and the left
+        // key back. A click there finds the same place.
+        var x = s.headless.text_spot.x;
+        const start = x;
+        for (0..12) |_| {
+            try press(&s, window, .right, "");
+            try app.check();
+            try expect(s.headless.text_spot.x > x);
+            x = s.headless.text_spot.x;
+            const at = cursor.*;
+            try single(&s, window, x + 1, w.rect.y + 8, .{});
+            try app.check();
+            try expect(@abs(s.headless.text_spot.x - x) <= 1);
+            x = s.headless.text_spot.x;
+            // The same, or the other side of where the direction changes.
+            try expect(cursor.* == at or cursor.* == 3 or cursor.* == 9 or cursor.* == 10 or cursor.* == 12);
+        }
+        try expectEqual(text.len, cursor.*);
+        for (0..12) |_| {
+            try press(&s, window, .left, "");
+            try app.check();
+            try expect(s.headless.text_spot.x < x);
+            x = s.headless.text_spot.x;
+        }
+        try expect(@abs(x - start) <= 1);
+        // What is typed goes on to the left, and the cursor stays beside it.
+        try press(&s, window, .end, "");
+        try app.check();
+        const end = s.headless.text_spot.x;
+        try press(&s, window, .none, "\u{5d3}");
+        try app.check();
+        try expect(@abs(s.headless.text_spot.x - end) <= 1);
+        try press(&s, window, .none, "\u{5d4}");
+        try app.check();
+        try expect(@abs(s.headless.text_spot.x - end) <= 1);
+        // And then to the right.
+        try press(&s, window, .none, "x");
+        try app.check();
+        try expect(s.headless.text_spot.x > end + 10);
+        for (0..3) |_| try press(&s, window, .backspace, "");
+        try expectEqual(text.len, cursor.*);
+    }
+    try testing.expectEqualStrings(text, input.text());
+    try testing.expectEqualStrings(text, d.text());
+
+    // A line that begins with Hebrew: the left key goes on in the text.
+    try input.setText("\u{5d0}\u{5d1} \u{5d2}");
+    input.select(0, 0);
+    for ([_]usize{ 2, 4, 5, 7, 7 }) |wanted| {
+        try press(&s, window, .left, "");
+        try expectEqual(wanted, input.cursor);
+    }
+    try press(&s, window, .home, "");
+    try expectEqual(0, input.cursor);
+    try hold(&s, window, .left, .{ .shift = true });
+    try testing.expectEqualStrings("\u{5d0}", input.selected());
+    try press(&s, window, .right, "");
+    try expectEqual(0, input.cursor);
+}
+
+test "editing Hebrew and Arabic at random" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(200, 300, "test");
+    defer window.destroy();
+    const d: *fltk.TextDisplay = try .createEditor(&window.group, .init(0, 0, 200, 140), "");
+    d.setWrap(true, 0);
+    const input: *fltk.Input = try .create(&window.group, .init(0, 150, 200, 140), "");
+    input.kind = .word_wrap;
+    try window.show();
+    try s.headless.post(window, .focus_in);
+    try app.check();
+    const typed = [_][]const u8{ "a", "b ", " ", "1", "(", ")", "\t", "\u{5d0}", "\u{5d1}", "\u{5b8}", "\u{644}", "\u{627}", "\u{628}", "\u{64e}", "\u{202b}", "\u{2069}", "\n", "\u{6f22}", "\xd7" };
+    const keys = [_]fltk.event.Key{ .left, .right, .up, .down, .home, .end, .backspace, .delete };
+    var prng: std.Random.DefaultPrng = .init(11);
+    const random = prng.random();
+    for ([_]*fltk.Widget{ &d.group.widget, &input.widget }) |w| {
+        try expect(w.takeFocus());
+        for (0..1500) |_| {
+            switch (random.uintLessThan(u8, 10)) {
+                0...4 => if (w == &input.widget) try input.insert(typed[random.uintLessThan(usize, typed.len)]) else try d.insert(typed[random.uintLessThan(usize, typed.len)]),
+                5 => try single(&s, window, random.uintLessThan(u8, 180), w.rect.y + random.uintLessThan(u8, 130), .{ .shift = random.boolean() }),
+                else => try hold(&s, window, keys[random.uintLessThan(usize, keys.len)], .{ .shift = random.uintLessThan(u8, 4) == 0, .ctrl = random.uintLessThan(u8, 6) == 0 }),
+            }
+            try app.check();
+        }
+    }
+    // To the end and back, by the arrow keys alone.
+    for ([_]*fltk.Widget{ &d.group.widget, &input.widget }) |w| {
+        const text = "abc \u{5d0}\u{5d1}\u{5d2} def\n\u{5d0}\u{5d1} abc \u{5d2}\u{5d3} \u{5d4}\u{5d5}\u{5d6}\u{5d7} \u{5d8}\u{5d9}\u{5da}\u{5db} \u{5dc}\u{5dd}\u{5de}\u{5df} \u{5e0}\u{5e1}\nx";
+        try d.setText(text);
+        try input.setText(text);
+        input.select(0, 0);
+        try expect(w.takeFocus());
+        const cursor = if (w == &input.widget) &input.cursor else &d.cursor;
+        // The middle line is written from right to left, so there the left key goes on.
+        var steps: usize = 0;
+        while (cursor.* < text.len) : (steps += 1) {
+            try expect(steps < 200);
+            const middle = std.mem.indexOfScalar(u8, text[0..cursor.*], '\n') != null and std.mem.indexOfScalarPos(u8, text, cursor.*, '\n') != null;
+            try press(&s, window, if (middle) .left else .right, "");
+        }
+        steps = 0;
+        while (cursor.* > 0) : (steps += 1) {
+            try expect(steps < 200);
+            const middle = std.mem.indexOfScalar(u8, text[0..cursor.*], '\n') != null and std.mem.indexOfScalarPos(u8, text, cursor.*, '\n') != null;
+            try press(&s, window, if (middle) .right else .left, "");
+        }
+    }
+}
+
+test "labels and pages from right to left" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(400, 300, "test");
+    defer window.destroy();
+    const v: *fltk.HelpView = try .create(&window.group, .init(0, 0, 400, 300), "");
+    try v.setText("<p>\u{5d0}\u{5d1} \u{5d2} ab cd<ul><li>\u{5d3}</ul><p dir=ltr>\u{5d0} x<p align=left>\u{5d0}<p dir=rtl>ab");
+    try window.show();
+    try app.check();
+    const all = v.pieces.items;
+    const line = all[v.lines.items[0].first..v.lines.items[0].last];
+    // The first word is at the right edge, and those in English go from left to right.
+    const edge = line[0].x + line[0].w;
+    try expect(line[0].x > line[2].x and line[2].x > line[6].x and line[6].x > line[4].x);
+    try expect(edge > 380 - 2 * 3 - 20);
+    // The bullet is right of its text.
+    const item = all[v.lines.items[1].first..v.lines.items[1].last];
+    try expect(item[0].x > item[1].x + item[1].w);
+    try expect(all[v.lines.items[2].first].x == 0);
+    try expect(all[v.lines.items[3].first].x == 0);
+    try expect(all[v.lines.items[4].first].x > 300);
+
+    // As wide as in any other order, and commands do not disturb it.
+    const flags: fltk.Flags = .{ .align_wrap = true };
+    const a = try fltk.label.measureWith(.helvetica, 14, "\u{5d0}\u{5d1} ab @b;\u{5d2}@n; &cd", 1000, flags);
+    const b = try fltk.label.measureWith(.helvetica, 14, "cd @b;\u{5d2}@n; ab \u{5d0}\u{5d1}", 1000, flags);
+    try expect(@abs(a.w - b.w) <= 1 and a.h == b.h);
+}

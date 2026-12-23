@@ -71,6 +71,7 @@ pub const NinePatchBox = @import("nine_patch.zig").NinePatchBox;
 pub const ImageSymbol = @import("ImageSymbol.zig");
 pub const StateImage = @import("StateImage.zig");
 pub const TiledImage = @import("TiledImage.zig");
+pub const bidi = @import("bidi.zig");
 pub const label = @import("label.zig");
 pub const LabelType = label.LabelType;
 
@@ -99,6 +100,8 @@ test {
     _ = @import("digits.zig");
     _ = @import("html.zig");
     _ = @import("line_break.zig");
+    _ = bidi;
+    _ = @import("shape.zig");
     _ = @import("gif.zig");
     _ = @import("jpeg.zig");
     _ = @import("nine_patch.zig");

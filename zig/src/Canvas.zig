@@ -11,6 +11,8 @@
 //! is; for that some lines may be a pixel wider than others.
 
 const std = @import("std");
+const bidi = @import("bidi.zig");
+const shape = @import("shape.zig");
 const Surface = @import("Surface.zig");
 const Raster = @import("Raster.zig");
 const Rectangle = @import("geometry.zig").Rectangle;
@@ -419,34 +421,91 @@ pub fn textWidth(c: *Canvas, text: []const u8) Error!f32 {
 }
 
 /// The left end of the baseline goes at x,y. The matrix only moves text, its size
-/// follows the scale of the surface.
+/// follows the scale of the surface. Characters are drawn in the order of the text, see
+/// drawTextLine() for Hebrew and Arabic.
 pub fn drawText(c: *Canvas, text: []const u8, x: f32, y: f32) Error!void {
+    try c.drawPart(text, 0, text.len, x, y, false);
+}
+
+/// Draws a part of the text that is written in one direction. The rest of the text is there for
+/// letters that join. The left end goes at x,y, also if it is written from right to left.
+pub fn drawPart(c: *Canvas, text: []const u8, start: usize, end: usize, x: f32, y: f32, rtl: bool) Error!void {
     const origin = c.matrix.apply(x, y);
     var pen = origin.x;
     const baseline = round(origin.y);
-    const pixel = c.color.pixel();
     const size = c.size * c.density;
-    var it: text_fonts.Codepoints = .{ .bytes = text };
-    while (it.next()) |codepoint| {
+    var at = start;
+    if (rtl) while (at < end) {
+        pen += try c.fonts.widthAt(c.font, size, text, &at);
+    };
+    at = start;
+    // The last letter, for the marks on it.
+    var letter: struct { x: f32, w: f32 } = .{ .x = pen, .w = 0 };
+    while (at < end) {
+        const s = try shape.at(c.fonts, c.font, text, at);
+        at = s.next;
+        const codepoint = s.code orelse continue;
         if (codepoint < ' ') continue;
-        const quarters = round(pen * 4);
-        const glyph = try c.fonts.glyphBitmap(c.font, size, codepoint, @intCast(quarters & 3));
-        pen += try c.fonts.advance(c.font, size, codepoint);
-        const all: Rectangle = .init(
-            (quarters >> 2) + glyph.left,
-            baseline + glyph.top,
-            @intCast(glyph.width),
-            @intCast(glyph.height),
-        );
-        const v = all.intersect(c.clip);
-        if (v.isEmpty()) continue;
-        var row = v.y;
-        while (row < v.bottom()) : (row += 1) {
-            const from = @as(usize, @intCast(row - all.y)) * glyph.width + @as(usize, @intCast(v.x - all.x));
-            for (c.surface.row(v.x, row, v.w), glyph.coverage[from..][0..@intCast(v.w)]) |*p, a|
-                if (a != 0) Surface.blend(p, pixel, a);
+        if (s.is_mark) {
+            const glyph = try c.fonts.glyphBitmap(c.font, size, codepoint, 0);
+            const w: f32 = @floatFromInt(glyph.width);
+            const left: f32 = @floatFromInt(glyph.left);
+            try c.drawGlyph(codepoint, size, letter.x + (letter.w - w) / 2 - left, baseline);
+            continue;
         }
-        c.touch(v);
+        const w = try c.fonts.advance(c.font, size, codepoint);
+        if (rtl) pen -= w;
+        try c.drawGlyph(if (rtl) bidi.mirrorOf(codepoint) else codepoint, size, pen, baseline);
+        if (w > 0) letter = .{ .x = pen, .w = w };
+        if (!rtl) pen += w;
+    }
+}
+
+/// In pixels of the surface.
+fn drawGlyph(c: *Canvas, codepoint: u21, size: f32, x: f32, baseline: i32) Error!void {
+    const pixel = c.color.pixel();
+    const quarters = round(x * 4);
+    const glyph = try c.fonts.glyphBitmap(c.font, size, codepoint, @intCast(quarters & 3));
+    const all: Rectangle = .init(
+        (quarters >> 2) + glyph.left,
+        baseline + glyph.top,
+        @intCast(glyph.width),
+        @intCast(glyph.height),
+    );
+    const v = all.intersect(c.clip);
+    if (v.isEmpty()) return;
+    var row = v.y;
+    while (row < v.bottom()) : (row += 1) {
+        const from = @as(usize, @intCast(row - all.y)) * glyph.width + @as(usize, @intCast(v.x - all.x));
+        for (c.surface.row(v.x, row, v.w), glyph.coverage[from..][0..@intCast(v.w)]) |*p, a|
+            if (a != 0) Surface.blend(p, pixel, a);
+    }
+    c.touch(v);
+}
+
+/// A whole line, with Hebrew and Arabic in their order. It is as wide as textWidth() says.
+pub fn drawTextLine(c: *Canvas, text: []const u8, x: f32, y: f32) Error!void {
+    if (!bidi.isNeeded(text)) return c.drawText(text, x, y);
+    const p: bidi.Paragraph = try .init(c.gpa, text, .automatic);
+    defer p.deinit(c.gpa);
+    const levels = try c.gpa.alloc(u8, p.chars.len);
+    defer c.gpa.free(levels);
+    const order = try c.gpa.alloc(u32, p.chars.len);
+    defer c.gpa.free(order);
+    for (p.chars, levels) |char, *level| level.* = char.level;
+    bidi.order(levels, order);
+    var pen = x;
+    var i: usize = 0;
+    while (i < order.len) {
+        const from = i;
+        while (i < order.len and levels[order[i]] == levels[order[from]]) i += 1;
+        const first = @min(order[from], order[i - 1]);
+        const last = @max(order[from], order[i - 1]) + 1;
+        const start = p.chars[first].at;
+        const end = if (last < p.chars.len) p.chars[last].at else text.len;
+        try c.drawPart(text, start, end, pen, y, levels[first] & 1 != 0);
+        var at: usize = start;
+        while (at < end) pen += try c.fonts.widthAt(c.font, c.size, text, &at);
     }
 }
 

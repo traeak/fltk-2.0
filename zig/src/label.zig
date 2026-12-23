@@ -18,6 +18,7 @@
 //!                    it, like the keys of a keypad or in degrees.
 
 const std = @import("std");
+const bidi = @import("bidi.zig");
 const line_break = @import("line_break.zig");
 const Canvas = @import("Canvas.zig");
 const Symbol = @import("Symbol.zig");
@@ -111,7 +112,7 @@ pub fn drawText(c: *Canvas, text: []const u8, area: Rectangle, flags: Flags) Err
         if (s.column) |k| try c.pushClip(.init(r.x + k.x, -100_000, k.w, 200_000));
         defer if (s.column != null) c.popClip();
         switch (s.item) {
-            .text => |t| try c.drawText(t, x, s.y + dy),
+            .text => |t| try c.drawPart(t, 0, t.len, x, s.y + dy, s.level & 1 != 0),
             .shape => |shape| {
                 const box: Rectangle = .init(@intFromFloat(@floor(x)), @intFromFloat(@floor(s.y + dy)), @intFromFloat(s.width), @intFromFloat(s.width));
                 try shape.shape.drawTurned(c, box, shape.degrees);
@@ -175,6 +176,10 @@ const Segment = struct {
     height: f32,
     /// What it must stay inside of.
     column: ?Extent = null,
+    /// Odd if it is written from right to left.
+    level: u8 = 0,
+    /// Draws under the start of the next one, and moves with it.
+    is_under: bool = false,
 
     const Extent = struct { x: i32, w: i32 };
 };
@@ -189,6 +194,11 @@ const Layout = struct {
     max_y: f32 = 0,
     background: ?Color = null,
     column: ?Segment.Extent = null,
+    /// The line that is formatted now, and the level of each byte if some of it is written from
+    /// right to left. Then `level` is that of the whole line.
+    source: []const u8 = "",
+    levels: []u8 = &.{},
+    level: u8 = 0,
 
     fn init(c: *Canvas, flags: Flags) Layout {
         return .{ .c = c, .flags = flags, .font = c.font, .size = c.size };
@@ -196,6 +206,35 @@ const Layout = struct {
 
     fn deinit(l: *Layout) void {
         l.segments.deinit(l.c.gpa);
+        l.c.gpa.free(l.levels);
+    }
+
+    /// Commands have no influence on what is around them.
+    fn findLevels(l: *Layout, text: []const u8) Error!void {
+        const gpa = l.c.gpa;
+        gpa.free(l.levels);
+        l.levels = &.{};
+        l.level = 0;
+        l.source = text;
+        if (!bidi.isNeeded(text)) return;
+        var p: bidi.Paragraph = try .init(gpa, text, .automatic);
+        defer p.deinit(gpa);
+        var at: usize = 0;
+        while (at < text.len) {
+            const stop = l.nextSpecial(text, at);
+            const end = switch (stop.kind) {
+                .space => 0,
+                .literal, .shortcut => stop.at + 1,
+                .command, .end => stop.next,
+            };
+            for (p.chars) |*c| if (c.at >= stop.at and c.at < end) {
+                c.class = .BN;
+            };
+            at = @max(stop.next, at + 1);
+        }
+        l.level = try bidi.resolve(gpa, p.chars, .automatic);
+        l.levels = try gpa.alloc(u8, text.len);
+        for (p.chars, 0..) |c, i| @memset(l.levels[c.at..if (i + 1 < p.chars.len) p.chars[i + 1].at else text.len], c.level);
     }
 
     fn restore(l: *Layout) void {
@@ -261,6 +300,7 @@ const Layout = struct {
 
     /// Formats one line of the source, which may become several.
     fn wrap(l: *Layout, text: []const u8, left: f32, top: f32, width: f32) Error!void {
+        try l.findLevels(text);
         var end = text.len;
         var y = top;
         var x = left;
@@ -282,7 +322,7 @@ const Layout = struct {
                     const cut = break_at orelse start;
                     const keep = std.mem.trimEnd(u8, text[start..cut], " ");
                     if (keep.len > 0) x += try l.addText(keep, x, y + line.ascent - rise, line);
-                    y = l.alignLine(first, left, y, width, x);
+                    y = try l.alignLine(first, left, y, width, x);
                     first = l.segments.items.len;
                     x = left;
                     start = cut;
@@ -313,6 +353,7 @@ const Layout = struct {
                     const m = try l.c.fonts.metrics(l.c.font, l.c.size);
                     const dx = (try l.c.textWidth(letter) - bar) / 2;
                     _ = try l.addText("_", x + dx, y + line.ascent - rise + @floor(m.descent / 2), line);
+                    l.segments.items[l.segments.items.len - 1].is_under = true;
                 },
                 .command => |word| switch (l.interpret(word)) {
                     .nothing => {},
@@ -343,7 +384,7 @@ const Layout = struct {
             if (end < start) break;
         }
         if (l.segments.items.len > first) {
-            _ = l.alignLine(first, left, y, width, x);
+            _ = try l.alignLine(first, left, y, width, x);
         } else {
             l.max_y = @max(l.max_y, y + line.spacing);
         }
@@ -450,15 +491,51 @@ const Layout = struct {
 
     /// Returns the width.
     fn addText(l: *Layout, text: []const u8, x: f32, y: f32, line: Line) Error!f32 {
-        const w = try l.c.textWidth(text);
-        try l.add(.{ .item = .{ .text = text }, .x = x, .y = y, .width = w, .ascent = line.ascent, .height = line.spacing });
-        return w;
+        const inside = l.levels.len > 0 and @intFromPtr(text.ptr) >= @intFromPtr(l.source.ptr) and @intFromPtr(text.ptr) < @intFromPtr(l.source.ptr) + l.source.len;
+        const levels: []const u8 = if (inside) l.levels[@intFromPtr(text.ptr) - @intFromPtr(l.source.ptr) ..][0..text.len] else &.{};
+        var total: f32 = 0;
+        var start: usize = 0;
+        while (start < text.len) {
+            const level = if (inside) levels[start] else 0;
+            const end = if (inside) std.mem.indexOfNonePos(u8, levels, start, &.{level}) orelse text.len else text.len;
+            const w = try l.c.textWidth(text[start..end]);
+            try l.add(.{ .item = .{ .text = text[start..end] }, .x = x + total, .y = y, .width = w, .ascent = line.ascent, .height = line.spacing, .level = level });
+            total += w;
+            start = end;
+        }
+        return total;
+    }
+
+    /// Puts what is in one line in the order of the screen. The list stays as it is, for the
+    /// commands in it.
+    fn putInOrder(l: *Layout, line: []Segment, left: f32) Error!void {
+        const gpa = l.c.gpa;
+        const levels = try gpa.alloc(u8, line.len);
+        defer gpa.free(levels);
+        const list = try gpa.alloc(u32, line.len);
+        defer gpa.free(list);
+        for (line, levels, 0..) |*s, *level, i| {
+            if (s.item == .shape) s.level = l.level;
+            // The next one is the letter that it is under.
+            const text = if (s.is_under and i + 1 < line.len) &line[i + 1] else s;
+            level.* = if (text.item == .text) text.level else l.level;
+        }
+        bidi.order(levels, list);
+        var x = left;
+        for (list) |i| {
+            const s = &line[i];
+            if (s.is_under or s.item == .command) continue;
+            if (i > 0 and line[i - 1].is_under) line[i - 1].x += x - s.x;
+            s.x = x;
+            x += s.width;
+        }
     }
 
     /// Moves the segments since `first` into place, returns the bottom.
-    fn alignLine(l: *Layout, first: usize, x: f32, y: f32, w: f32, right: f32) f32 {
+    fn alignLine(l: *Layout, first: usize, x: f32, y: f32, w: f32, right: f32) Error!f32 {
         l.max_x = @max(l.max_x, right);
         const spare = w - (right - x);
+        if (l.levels.len > 0) try l.putInOrder(l.segments.items[first..], x);
         var dx: f32 = 0;
         if (l.flags.align_right) {
             dx = if (l.flags.align_left) @min(spare, 0) else spare;

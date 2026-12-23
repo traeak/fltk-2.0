@@ -10,7 +10,10 @@
 //! how many rows each line takes.
 
 const std = @import("std");
+const bidi = @import("bidi.zig");
 const line_break = @import("line_break.zig");
+const shape = @import("shape.zig");
+const Spot = shape.Spot;
 const app = @import("app.zig");
 const event = @import("event.zig");
 const Event = event.Event;
@@ -102,8 +105,11 @@ line_numbers: bool = false,
 cursor: usize = 0,
 mark: usize = 0,
 /// A row can be divided without a space. Then the cursor can be in the same place at the end of
-/// a row, if this is set, and at the start of the next one.
+/// a row, if this is set, and at the start of the next one. Where Hebrew or Arabic begins or
+/// ends, it is beside the character before it if this is set.
 at_row_end: bool = false,
+/// Of the line that was prepared last.
+paragraph: ?bidi.Paragraph = null,
 /// This part is marked, such as what was found. See highlight().
 highlighted: [2]usize = .{ 0, 0 },
 
@@ -211,6 +217,7 @@ fn destroy(w: *Widget) void {
     d.row_counts.deinit(app.gpa);
     d.first_rows.deinit(app.gpa);
     d.style_scratch.deinit(app.gpa);
+    if (d.paragraph) |p| p.deinit(app.gpa);
     app.gpa.destroy(d);
 }
 
@@ -312,6 +319,13 @@ fn edited(d: *TextDisplay, at: usize) void {
     d.cursor = at;
     d.mark = at;
     d.at_row_end = false;
+    // Beside what was typed, also where the direction changes. Not after the space that a row
+    // is divided at.
+    const line = d.buffer.lineAt(at);
+    if (at > d.buffer.lineStart(line) and bidi.isNeeded(d.buffer.lineText(line))) {
+        const last = d.buffer.byte(at - 1);
+        d.at_row_end = last != ' ' and last != '\t';
+    }
     d.wanted = .cursor;
     d.changed = true;
     d.refresh();
@@ -536,6 +550,25 @@ const Line = struct {
     d: *const TextDisplay,
     bytes: []const u8,
     styles: []const u8,
+    /// If some of it is written from right to left.
+    paragraph: ?bidi.Paragraph = null,
+
+    /// Where the characters between two places are. Null if they are in the order of the text,
+    /// one after the other.
+    fn rowOf(l: *const Line, start: usize, end: usize) Error!?shape.Row {
+        const p = l.paragraph orelse return null;
+        var cells: std.ArrayList(shape.Cell) = .empty;
+        errdefer cells.deinit(app.gpa);
+        var w = l.walk(start);
+        while (w.pos < end) {
+            const c = (try w.next()).?;
+            try cells.append(app.gpa, .{ .at = c.at, .end = w.pos, .w = w.x - c.x, .is_space = l.bytes[c.at] == ' ' });
+        }
+        var row: shape.Row = try .init(app.gpa, p, try cells.toOwnedSlice(app.gpa), start, 0);
+        // Without wrapping there is no right edge.
+        if (l.d.wraps) row.alignIn(l.d.counted_for);
+        return row;
+    }
 
     fn styleAt(l: *const Line, at: usize) u8 {
         if (at >= l.styles.len) return 0;
@@ -599,15 +632,22 @@ const Walker = struct {
             w.x += look.ascii[first];
             w.pos += 1;
         } else {
-            var it: Codepoints = .{ .bytes = bytes, .pos = w.pos };
-            w.x += try app.fonts.advance(look.font, look.size, it.next().?);
-            w.pos = it.pos;
+            w.x += try app.fonts.widthAt(look.font, look.size, bytes, &w.pos);
         }
         return c;
     }
 };
 
 fn prepare(d: *TextDisplay, line: usize) Error!Line {
+    var l = try d.prepareStyles(line);
+    if (d.paragraph) |old| old.deinit(app.gpa);
+    d.paragraph = null;
+    if (bidi.isNeeded(l.bytes)) d.paragraph = try .init(app.gpa, l.bytes, .automatic);
+    l.paragraph = d.paragraph;
+    return l;
+}
+
+fn prepareStyles(d: *TextDisplay, line: usize) Error!Line {
     if (d.highlighter) |h| {
         _ = try d.stateOf(line);
         const bytes = d.buffer.lineText(line);
@@ -706,7 +746,12 @@ fn pixels(d: *const TextDisplay, row: usize) i32 {
     return std.math.cast(i32, row * @as(usize, @intCast(d.line_height))) orelse std.math.maxInt(i32) / 2;
 }
 
-pub const Place = struct { row: usize, x: f32 };
+pub const Place = struct {
+    row: usize,
+    x: f32,
+    /// If what comes after it is written from right to left.
+    rtl: bool = false,
+};
 
 /// Several events can come before the next layout.
 fn catchUp(d: *TextDisplay) Error!void {
@@ -718,9 +763,6 @@ fn catchUp(d: *TextDisplay) Error!void {
 pub fn placeOf(d: *TextDisplay, at: usize) Error!Place {
     return d.placeOfSpot(.{ .at = at });
 }
-
-/// A place in the text, and if the end of a row is meant when it is also the start of the next.
-const Spot = struct { at: usize, ends: bool = false };
 
 fn placeOfCursor(d: *TextDisplay) Error!Place {
     return d.placeOfSpot(.{ .at = d.cursor, .ends = d.at_row_end });
@@ -734,12 +776,17 @@ fn placeOfSpot(d: *TextDisplay, spot: Spot) Error!Place {
     const l = try d.prepare(line);
     var row = d.firstRow(line);
     var start: usize = 0;
+    var end = l.bytes.len;
     if (d.wraps) while (true) {
-        const end = try l.rowEnd(start, d.counted_for);
+        end = try l.rowEnd(start, d.counted_for);
         if (end >= l.bytes.len or column < end or (spot.ends and column == end)) break;
         start = end;
         row += 1;
     };
+    if (try l.rowOf(start, end)) |shown| {
+        defer shown.deinit(app.gpa);
+        return .{ .row = row, .x = shown.xOf(.{ .at = column, .ends = spot.ends }), .rtl = shown.isRtlAt(column) };
+    }
     var w = l.walk(start);
     while (w.pos < column) _ = try w.next() orelse break;
     return .{ .row = row, .x = w.x };
@@ -761,6 +808,13 @@ fn spotIn(d: *TextDisplay, row: usize, x: f32) Error!Spot {
         if (i < r.index) start = end;
     };
     const base = d.buffer.lineStart(r.line);
+    if (try l.rowOf(start, end)) |shown| {
+        defer shown.deinit(app.gpa);
+        const spot = shown.nearest(x);
+        // Before the space that the row is divided at.
+        const over = end < l.bytes.len and spot.at == end and (l.bytes[end - 1] == ' ' or l.bytes[end - 1] == '\t');
+        return if (over) .{ .at = base + end - 1 } else .{ .at = base + spot.at, .ends = spot.ends };
+    }
     var w = l.walk(start);
     var last = start;
     while (w.pos < end) {
@@ -957,9 +1011,9 @@ fn drawText(d: *TextDisplay, c: *Canvas) Error!void {
             const end = if (d.wraps) try l.rowEnd(start, d.counted_for) else l.bytes.len;
             if (y + d.line_height > v.y) {
                 try d.drawRow(c, &l, start, end, base, y, colors, .behind);
-                if (block) if (cursor) |p| if (p.row == row) d.drawCursor(c, p.x, y, true, colors.text.lerp(colors.background, 0.6));
+                if (block) if (cursor) |p| if (p.row == row) d.drawCursor(c, p, y, true, colors.text.lerp(colors.background, 0.6));
                 try d.drawRow(c, &l, start, end, base, y, colors, .text);
-                if (!block) if (cursor) |p| if (p.row == row) d.drawCursor(c, p.x, y, false, colors.text);
+                if (!block) if (cursor) |p| if (p.row == row) d.drawCursor(c, p, y, false, colors.text);
             }
             y += d.line_height;
             row += 1;
@@ -969,9 +1023,11 @@ fn drawText(d: *TextDisplay, c: *Canvas) Error!void {
     }
 }
 
-fn drawCursor(d: *const TextDisplay, c: *Canvas, x: f32, y: i32, block: bool, color: Color) void {
+fn drawCursor(d: *const TextDisplay, c: *Canvas, p: Place, y: i32, block: bool, color: Color) void {
     c.color = color;
-    c.fillRect(d.cursorRect(x, y, block));
+    var r = d.cursorRect(p.x, y, block);
+    if (block and p.rtl) r.x -= r.w;
+    c.fillRect(r);
 }
 
 fn cursorRect(d: *const TextDisplay, x: f32, y: i32, block: bool) Rectangle {
@@ -989,9 +1045,19 @@ fn kindAt(d: *const TextDisplay, at: usize) Kind {
 }
 
 /// Characters that look the same are drawn together.
-fn drawRow(d: *TextDisplay, c: *Canvas, l: *const Line, start: usize, end: usize, base: usize, y: i32, colors: Colors, what: enum { behind, text }) Error!void {
+fn drawRow(d: *TextDisplay, c: *Canvas, l: *const Line, start: usize, end: usize, base: usize, y: i32, colors: Colors, what: Paint) Error!void {
     const v = d.area.view;
     const left: f32 = @floatFromInt(v.x + margin - d.area.x);
+    if (try l.rowOf(start, end)) |row| {
+        defer row.deinit(app.gpa);
+        const parts: Parts = .{ .l = l, .base = base };
+        var k: usize = 0;
+        while (k < row.cells.len) {
+            const p = row.part(&k, parts);
+            try d.drawPart(c, l, p, base, left, y, colors, what);
+        }
+        return d.drawLineBreak(c, l, end, base, left + row.width, y, colors, what);
+    }
     const first: f32 = @floatFromInt(d.area.x - margin);
     const last: f32 = @floatFromInt(d.area.x + v.w);
     var w = l.walk(start);
@@ -1014,44 +1080,63 @@ fn drawRow(d: *TextDisplay, c: *Canvas, l: *const Line, start: usize, end: usize
             x_end = w.x;
         }
         if (x_end < first) continue;
-        const s: TextStyle = if (number > 0) d.styles[number - 1] else .{};
-        switch (what) {
-            .behind => {
-                c.color = switch (kind) {
-                    .selected => colors.selection,
-                    .marked => colors.marked,
-                    .normal => s.background orelse continue,
-                };
-                const x0: i32 = @intFromFloat(left + run.x);
-                c.fillRect(.init(x0, y, @as(i32, @intFromFloat(left + x_end)) - x0, d.line_height));
-            },
-            .text => {
-                if (run.shown == .tab) continue;
-                const look = &d.looks[number];
-                c.font = look.font;
-                c.size = look.size;
-                c.color = switch (kind) {
-                    .selected => colors.selected_text,
-                    .marked => colors.text.contrast(colors.marked),
-                    .normal => s.color orelse colors.text,
-                };
-                const line = @as(f32, @floatFromInt(y)) + d.baseline;
-                if (run.shown == .control) {
-                    try c.drawText(&.{ '^', l.bytes[run.at] ^ 0x40 }, left + run.x, line);
-                } else try c.drawText(l.bytes[run.at..run_end], left + run.x, line);
-                if (s.underline) {
-                    const x0: i32 = @intFromFloat(left + run.x);
-                    c.fillRect(.init(x0, @as(i32, @intFromFloat(line)) + 1, @as(i32, @intFromFloat(left + x_end)) - x0, 1));
-                }
-            },
-        }
+        try d.drawPart(c, l, .{ .at = run.at, .end = run_end, .x = run.x, .w = x_end - run.x, .rtl = false }, base, left, y, colors, what);
     }
-    // A selected line break goes on to the edge.
-    if (what == .behind and end == l.bytes.len and base + end < d.buffer.len() and d.kindAt(base + end) == .selected) {
-        c.color = colors.selection;
-        const x: i32 = @intFromFloat(@min(left + w.x, 1e9));
-        c.fillRect(.init(x, y, v.right() - x, d.line_height));
+    try d.drawLineBreak(c, l, end, base, left + w.x, y, colors, what);
+}
+
+const Paint = enum { behind, text };
+
+/// What tells if two characters are drawn together.
+const Parts = struct {
+    l: *const Line,
+    base: usize,
+
+    pub fn same(p: Parts, a: usize, b: usize) bool {
+        const bytes = p.l.bytes;
+        for ([_]usize{ a, b }) |at| if (bytes[at] < ' ' or bytes[at] == 127) return false;
+        return p.l.styleAt(a) == p.l.styleAt(b) and p.l.d.kindAt(p.base + a) == p.l.d.kindAt(p.base + b);
     }
+};
+
+/// Characters with the same looks and direction.
+fn drawPart(d: *TextDisplay, c: *Canvas, l: *const Line, p: shape.Row.Part, base: usize, left: f32, y: i32, colors: Colors, what: Paint) Error!void {
+    const number = l.styleAt(p.at);
+    const kind = d.kindAt(base + p.at);
+    const s: TextStyle = if (number > 0) d.styles[number - 1] else .{};
+    const x0: i32 = @intFromFloat(@min(left + p.x, 1e9));
+    const width = @as(i32, @intFromFloat(@min(left + p.x + p.w, 1e9))) - x0;
+    if (what == .behind) {
+        c.color = switch (kind) {
+            .selected => colors.selection,
+            .marked => colors.marked,
+            .normal => s.background orelse return,
+        };
+        return c.fillRect(.init(x0, y, width, d.line_height));
+    }
+    const first = l.bytes[p.at];
+    if (first == '\t') return;
+    const look = &d.looks[number];
+    c.font = look.font;
+    c.size = look.size;
+    c.color = switch (kind) {
+        .selected => colors.selected_text,
+        .marked => colors.text.contrast(colors.marked),
+        .normal => s.color orelse colors.text,
+    };
+    const line = @as(f32, @floatFromInt(y)) + d.baseline;
+    if (first < ' ' or first == 127) {
+        try c.drawText(&.{ '^', first ^ 0x40 }, left + p.x, line);
+    } else try c.drawPart(l.bytes, p.at, p.end, left + p.x, line, p.rtl);
+    if (s.underline) c.fillRect(.init(x0, @as(i32, @intFromFloat(line)) + 1, width, 1));
+}
+
+/// A selected line break goes on to the edge.
+fn drawLineBreak(d: *TextDisplay, c: *Canvas, l: *const Line, end: usize, base: usize, x_end: f32, y: i32, colors: Colors, what: Paint) Error!void {
+    if (what != .behind or end != l.bytes.len or base + end >= d.buffer.len() or d.kindAt(base + end) != .selected) return;
+    c.color = colors.selection;
+    const x: i32 = @intFromFloat(@min(x_end, 1e9));
+    c.fillRect(.init(x, y, d.area.view.right() - x, d.line_height));
 }
 
 // Events
@@ -1280,6 +1365,46 @@ fn move(d: *TextDisplay, to: usize) void {
     d.select(to, if (app.current.modifiers.shift) d.mark else to);
 }
 
+/// To what is there on the screen. False if the line is in the order of the text.
+fn moveBeside(d: *TextDisplay, right: bool) Error!bool {
+    try d.catchUp();
+    const b = d.buffer;
+    const line = b.lineAt(d.cursor);
+    if (!bidi.isNeeded(b.lineText(line))) return false;
+    const base = b.lineStart(line);
+    const column = d.cursor - base;
+    const l = try d.prepare(line);
+    var start: usize = 0;
+    var end = l.bytes.len;
+    if (d.wraps) while (true) {
+        end = try l.rowEnd(start, d.counted_for);
+        if (end >= l.bytes.len or column < end or (d.at_row_end and column == end)) break;
+        start = end;
+    };
+    const row = (try l.rowOf(start, end)).?;
+    defer row.deinit(app.gpa);
+    const m = app.current.modifiers;
+    const forward = right != (row.level & 1 != 0);
+    var spot: Spot = .{ .at = d.cursor };
+    if (m.ctrl) {
+        spot.at = if (forward) b.wordEnd(d.cursor) else b.wordStart(d.cursor);
+    } else if (d.cursor != d.mark and !m.shift) {
+        spot.at = if (forward) @max(d.cursor, d.mark) else @min(d.cursor, d.mark);
+    } else if (row.beside(.{ .at = column, .ends = d.at_row_end }, right)) |found| {
+        // The end of the space that the row is divided at is the start of the next one.
+        const over = found.at == end and end < l.bytes.len and (l.bytes[end - 1] == ' ' or l.bytes[end - 1] == '\t');
+        spot = .{ .at = base + found.at, .ends = found.ends and !over };
+    } else if (forward) {
+        spot.at = if (end < l.bytes.len) base + end else @min(b.len(), base + end + 1);
+    } else if (start > 0) {
+        const space = l.bytes[start - 1] == ' ' or l.bytes[start - 1] == '\t';
+        spot = if (space) .{ .at = base + start - 1 } else .{ .at = base + start, .ends = true };
+    } else spot.at = base -| 1;
+    d.move(spot.at);
+    d.at_row_end = spot.ends;
+    return true;
+}
+
 /// Up and down by a number of rows.
 fn moveRows(d: *TextDisplay, by: i64) Error!void {
     const here = try d.placeOfCursor();
@@ -1367,8 +1492,7 @@ fn handleKey(d: *TextDisplay) app.Error!bool {
         return true;
     }
     switch (app.current.key) {
-        .left => d.move(if (m.ctrl) b.wordStart(d.cursor) else if (low != high and !m.shift) low else b.previous(d.cursor)),
-        .right => d.move(if (m.ctrl) b.wordEnd(d.cursor) else if (low != high and !m.shift) high else b.next(d.cursor)),
+        .left, .right => |key| if (!try d.moveBeside(key == .right)) d.move(if (key == .right) (if (m.ctrl) b.wordEnd(d.cursor) else if (low != high and !m.shift) high else b.next(d.cursor)) else if (m.ctrl) b.wordStart(d.cursor) else if (low != high and !m.shift) low else b.previous(d.cursor)),
         .up => if (m.ctrl) d.area.scrollBy(0, @floatFromInt(-d.line_height)) else try d.moveRows(-1),
         .down => if (m.ctrl) d.area.scrollBy(0, @floatFromInt(d.line_height)) else try d.moveRows(1),
         .page_up => try d.moveRows(-page),

@@ -9,6 +9,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const Fallback = @import("Fallback.zig");
 const files = @import("files.zig");
+const shape = @import("shape.zig");
 const TrueType = @import("TrueType.zig");
 const Raster = @import("Raster.zig");
 
@@ -212,6 +213,13 @@ pub const Fonts = struct {
         return .{ .face = main, .glyph = glyph };
     }
 
+    /// If the letter and another form of it are in the same font.
+    pub fn hasForm(f: *Fonts, font: Font, codepoint: u21, form: u21) error{OutOfMemory}!bool {
+        const a = try f.find(font, codepoint);
+        const b = try f.find(font, form);
+        return a.face == b.face and a.glyph != 0 and b.glyph != 0;
+    }
+
     pub fn metrics(f: *Fonts, font: Font, size: f32) error{OutOfMemory}!Metrics {
         const v = try f.face(font);
         const scale = size / v.units_per_em;
@@ -220,9 +228,16 @@ pub const Fonts = struct {
 
     pub fn width(f: *Fonts, font: Font, size: f32, text: []const u8) error{OutOfMemory}!f32 {
         var total: f32 = 0;
-        var it: Codepoints = .{ .bytes = text };
-        while (it.next()) |c| total += try f.advance(font, size, c);
+        var at: usize = 0;
+        while (at < text.len) total += try f.widthAt(font, size, text, &at);
         return total;
+    }
+
+    /// Of the character at this byte, next to its neighbors. Moves on to the next one.
+    pub fn widthAt(f: *Fonts, font: Font, size: f32, text: []const u8, at: *usize) error{OutOfMemory}!f32 {
+        const s = try shape.at(f, font, text, at.*);
+        at.* = s.next;
+        return if (s.is_mark) 0 else if (s.code) |c| try f.advance(font, size, c) else 0;
     }
 
     pub fn advance(f: *Fonts, font: Font, size: f32, codepoint: u21) error{OutOfMemory}!f32 {

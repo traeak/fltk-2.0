@@ -7,6 +7,7 @@
 //! lists, tables, fonts, colors, links and images, but no style sheets.
 
 const std = @import("std");
+const bidi = @import("bidi.zig");
 const line_break = @import("line_break.zig");
 const app = @import("app.zig");
 const html = @import("html.zig");
@@ -44,7 +45,7 @@ pub const Follow = struct {
 };
 
 /// The part of one line that looks the same, one word or space.
-const Piece = struct { x: f32, w: f32, start: usize, end: usize, run: usize };
+const Piece = struct { x: f32, w: f32, start: usize, end: usize, run: usize, level: u8 = 0 };
 const Line = struct {
     y: i32,
     h: i32,
@@ -74,6 +75,9 @@ follow: ?Follow = null,
 /// Where the page came from, for links to others. Change it with load().
 name: []u8 = &.{},
 document: html.Document,
+/// Of each byte of the text, if some of it is written from right to left. Odd ones are. At the
+/// line break after a block it is that of the whole block.
+levels: []u8 = &.{},
 pictures: []?images.Image = &.{},
 /// Where position() was before the last link or load(), for a way back.
 previous_position: usize = 0,
@@ -129,6 +133,7 @@ fn destroy(w: *Widget) void {
     v.group.deinit();
     v.freePictures();
     v.document.deinit();
+    app.gpa.free(v.levels);
     v.lines.deinit(app.gpa);
     v.pieces.deinit(app.gpa);
     v.shades.deinit(app.gpa);
@@ -270,9 +275,12 @@ fn replacePage(v: *HelpView, source: []const u8, name: []const u8, local: []cons
         defer app.gpa.free(path);
         p.* = readPicture(path);
     }
+    const levels = try levelsOf(&new);
     v.freePictures();
     v.document.deinit();
     app.gpa.free(v.name);
+    app.gpa.free(v.levels);
+    v.levels = levels;
     v.document = new;
     v.pictures = pictures;
     v.name = kept;
@@ -287,6 +295,41 @@ fn replacePage(v: *HelpView, source: []const u8, name: []const u8, local: []cons
     v.shades.clearRetainingCapacity();
     v.area.x = 0;
     v.setPosition(0);
+}
+
+fn levelsOf(d: *const html.Document) Error![]u8 {
+    if (!bidi.isNeeded(d.text) and !anyRtl(d.blocks)) return &.{};
+    const levels = try app.gpa.alloc(u8, d.text.len);
+    errdefer app.gpa.free(levels);
+    @memset(levels, 0);
+    try setLevels(d, d.blocks, levels);
+    return levels;
+}
+
+fn anyRtl(blocks: []const html.Block) bool {
+    return for (blocks) |b| {
+        if (b.direction == .right_to_left) break true;
+        if (b.kind == .table) for (b.kind.table.rows) |row| for (row.cells) |cell| if (anyRtl(cell.blocks)) return true;
+    } else false;
+}
+
+fn setLevels(d: *const html.Document, blocks: []const html.Block, levels: []u8) Error!void {
+    for (blocks) |b| switch (b.kind) {
+        .rule => {},
+        .table => |t| for (t.rows) |row| for (row.cells) |cell| try setLevels(d, cell.blocks, levels),
+        .text => |t| {
+            if (t.first == t.last) {
+                if (t.marker) |m| levels[d.runs[m].end] = @intFromBool(b.direction == .right_to_left);
+                continue;
+            }
+            const start = d.runs[t.first].start;
+            const end = d.runs[t.last - 1].end;
+            const p: bidi.Paragraph = try .init(app.gpa, d.text[start..end], b.direction);
+            defer p.deinit(app.gpa);
+            for (p.chars, 0..) |c, i| @memset(levels[start..end][c.at..if (i + 1 < p.chars.len) p.chars[i + 1].at else end - start], c.level);
+            levels[end] = p.level;
+        },
+    };
 }
 
 // Places
@@ -367,6 +410,7 @@ const Token = struct {
     kind: enum { word, space, image, line_break },
     /// Even if there is no space before it.
     may_begin: bool = false,
+    level: u8 = 0,
 };
 
 /// Splits runs into words.
@@ -400,11 +444,15 @@ const Tokens = struct {
             const text = t.v.document.text[from_index..r.end];
             const is_space = text[0] == ' ';
             const all = t.v.document.text;
-            const n = if (!t.wraps) text.len else if (is_space) 1 else for (1..text.len) |i| {
+            const levels: []const u8 = if (t.v.levels.len > 0) t.v.levels[from_index..r.end] else &.{};
+            const level = if (levels.len > 0) levels[0] else 0;
+            // In only one direction, but that does not make it the end of a word.
+            const same = if (levels.len > 0) std.mem.indexOfNone(u8, levels, &.{level}) orelse text.len else text.len;
+            const n = @min(same, if (!t.wraps) text.len else if (is_space) 1 else for (1..same) |i| {
                 if (text[i] == ' ' or line_break.allowed(all, from_index + i)) break i;
-            } else text.len;
+            } else text.len);
             t.at = from_index + n;
-            return .{ .start = from_index, .end = t.at, .w = try t.v.textWidth(r.look, text[0..n]), .kind = if (is_space and t.wraps) .space else .word, .may_begin = t.wraps and line_break.allowed(all, from_index) };
+            return .{ .start = from_index, .end = t.at, .w = try t.v.textWidth(r.look, text[0..n]), .kind = if (is_space and t.wraps) .space else .word, .may_begin = t.wraps and line_break.allowed(all, from_index), .level = level };
         }
         return null;
     }
@@ -540,7 +588,7 @@ fn place(v: *HelpView, blocks: []const html.Block, x: f32, top: i32, width: f32)
     return y;
 }
 
-fn placeTable(v: *HelpView, t: *html.Table, alignment: html.Align, x: f32, top: i32, width: f32) Error!i32 {
+fn placeTable(v: *HelpView, t: *html.Table, alignment: ?html.Align, x: f32, top: i32, width: f32) Error!i32 {
     try v.measureTable(t);
     const border: f32 = @floatFromInt(t.border);
     var least: f32 = 0;
@@ -566,7 +614,7 @@ fn placeTable(v: *HelpView, t: *html.Table, alignment: html.Align, x: f32, top: 
             a + (b - a) * (total - least) / (most - least);
         e.* = end;
     }
-    const left = x + border + switch (alignment) {
+    const left = x + border + switch (alignment orelse .left) {
         .left => 0,
         .center => @max(0, (room - total) / 2),
         .right => @max(0, room - total),
@@ -619,15 +667,21 @@ fn placeTable(v: *HelpView, t: *html.Table, alignment: html.Align, x: f32, top: 
     return all.bottom() + 1;
 }
 
-fn placeText(v: *HelpView, b: html.Block, left: f32, top: i32, width: f32) Error!i32 {
+fn placeText(v: *HelpView, b: html.Block, indented: f32, top: i32, width: f32) Error!i32 {
     const t = b.kind.text;
     const runs = v.document.runs;
+    const end = if (t.last > t.first) runs[t.last - 1].end else if (t.marker) |m| runs[m].end else 0;
+    const is_rtl = v.levels.len > 0 and v.levels[end] & 1 != 0;
+    const alignment: html.Align = b.alignment orelse if (is_rtl) .right else .left;
+    // What is left free is at the other side.
+    const left = if (is_rtl) indented - b.indent * v.laid.size else indented;
     var y = top;
     var first = v.pieces.items.len;
     if (t.marker) |m| {
         const r = runs[m];
         const w = try v.textWidth(r.look, v.document.text[r.start..r.end]);
         try v.pieces.append(app.gpa, .{ .x = -w - 0.4 * v.laid.size, .w = w, .start = r.start, .end = r.end, .run = m });
+        if (is_rtl) v.pieces.items[first].x = width + 0.4 * v.laid.size;
     }
     var x: f32 = 0;
     // The last piece that a new line may begin with.
@@ -637,7 +691,7 @@ fn placeText(v: *HelpView, b: html.Block, left: f32, top: i32, width: f32) Error
         const run = tokens.run;
         tokens.took(token);
         if (token.kind == .line_break) {
-            y = try v.endLine(b.alignment, left, y, width, first, v.pieces.items.len, runs[run]);
+            y = try v.endLine(alignment, is_rtl, t.marker, left, y, width, first, v.pieces.items.len, runs[run]);
             first = v.pieces.items.len;
             may_break = first;
             x = 0;
@@ -646,28 +700,31 @@ fn placeText(v: *HelpView, b: html.Block, left: f32, top: i32, width: f32) Error
         if (token.kind == .image or (token.may_begin and x > 0)) may_break = v.pieces.items.len;
         if (token.kind != .space and t.wraps and x + token.w > width and may_break > first) {
             const from_x = if (may_break < v.pieces.items.len) v.pieces.items[may_break].x else x;
-            y = try v.endLine(b.alignment, left, y, width, first, may_break, runs[run]);
+            y = try v.endLine(alignment, is_rtl, t.marker, left, y, width, first, may_break, runs[run]);
             for (v.pieces.items[may_break..]) |*p| p.x -= from_x;
             x -= from_x;
             first = may_break;
         }
-        try v.pieces.append(app.gpa, .{ .x = x, .w = token.w, .start = token.start, .end = token.end, .run = run });
+        try v.pieces.append(app.gpa, .{ .x = x, .w = token.w, .start = token.start, .end = token.end, .run = run, .level = token.level });
         x += token.w;
         if (token.kind != .word) may_break = v.pieces.items.len;
     }
-    if (v.pieces.items.len > first) y = try v.endLine(b.alignment, left, y, width, first, v.pieces.items.len, runs[v.pieces.items[first].run]);
+    if (v.pieces.items.len > first) y = try v.endLine(alignment, is_rtl, t.marker, left, y, width, first, v.pieces.items.len, runs[v.pieces.items[first].run]);
     return y;
 }
 
 /// An empty line is as high as text that looks like the given run.
-fn endLine(v: *HelpView, alignment: html.Align, left: f32, y: i32, width: f32, first: usize, last: usize, like: html.Run) Error!i32 {
-    const line = v.pieces.items[first..last];
+fn endLine(v: *HelpView, alignment: html.Align, is_rtl: bool, marker: ?usize, left: f32, y: i32, width: f32, first: usize, last: usize, like: html.Run) Error!i32 {
+    const all = v.pieces.items[first..last];
+    // The bullet or number stays beside the text.
+    const line = if (all.len > 0 and marker == all[0].run) all[1..] else all;
+    try v.putInOrder(line, is_rtl);
     var ascent: i32 = 0;
     var descent: i32 = 0;
     var end: f32 = 0;
     var known: ?usize = null;
-    if (line.len == 0) ascent, descent = try v.heights(like);
-    for (line) |p| {
+    if (all.len == 0) ascent, descent = try v.heights(like);
+    for (all) |p| {
         const r = v.document.runs[p.run];
         if (known != p.run) {
             known = p.run;
@@ -679,7 +736,7 @@ fn endLine(v: *HelpView, alignment: html.Align, left: f32, y: i32, width: f32, f
             descent = @max(descent, down);
         }
         // Spaces at the end do not count.
-        if (r.image != null or !std.mem.eql(u8, v.document.text[p.start..p.end], " ")) end = p.x + p.w;
+        if (r.image != null or !std.mem.eql(u8, v.document.text[p.start..p.end], " ")) end = @max(end, if (marker == p.run) 0 else p.x + p.w);
     }
     const by = left + switch (alignment) {
         .left => 0,
@@ -687,16 +744,42 @@ fn endLine(v: *HelpView, alignment: html.Align, left: f32, y: i32, width: f32, f
         .right => @max(0, width - end),
     };
     for (line) |*p| p.x += by;
+    if (line.len < all.len) all[0].x += left;
     v.size.w = @max(v.size.w, pixels(@ceil(by + end)));
     try v.lines.append(app.gpa, .{
         .y = y,
         .h = ascent + descent,
         .baseline = y + ascent,
-        .start = if (line.len > 0) line[0].start else like.start,
+        .start = if (all.len > 0) all[0].start else like.start,
         .first = first,
         .last = last,
     });
     return y + ascent + descent;
+}
+
+/// Puts the pieces of a line in the order of the screen. The list stays in that of the text.
+fn putInOrder(v: *HelpView, line: []Piece, is_rtl: bool) Error!void {
+    if (v.levels.len == 0) return;
+    // The spaces at the end go over the edge.
+    var n = line.len;
+    while (n > 0 and std.mem.eql(u8, v.document.text[line[n - 1].start..line[n - 1].end], " ")) n -= 1;
+    const levels = try app.gpa.alloc(u8, n);
+    defer app.gpa.free(levels);
+    const order = try app.gpa.alloc(u32, n);
+    defer app.gpa.free(order);
+    for (line[0..n], levels) |p, *level| level.* = p.level;
+    bidi.order(levels, order);
+    var x: f32 = 0;
+    for (order) |i| {
+        line[i].x = x;
+        x += line[i].w;
+    }
+    var before: f32 = 0;
+    for (line[n..]) |*p| {
+        before += p.w;
+        p.x = if (is_rtl) -before else x;
+        if (!is_rtl) x += p.w;
+    }
 }
 
 fn heights(v: *const HelpView, r: html.Run) Error!struct { i32, i32 } {
@@ -818,24 +901,34 @@ fn drawPage(v: *HelpView, c: *Canvas) Error!void {
                 // This stands for an image that cannot be shown.
                 if (p.end == p.start) continue;
                 const up, const down = try v.heights(r);
-                try c.drawText(d.text[p.start..p.end], x + 4, y);
+                try c.drawTextLine(d.text[p.start..p.end], x + 4, y);
                 c.color = .gray50;
                 c.strokeRect(.init(left, line - up, right - left, up + down));
                 continue;
             }
-            try c.drawText(d.text[p.start..p.end], x, y);
+            const text = d.text[p.start..p.end];
+            const is_rtl = p.level & 1 != 0;
+            try c.drawPart(text, 0, text.len, x, y, is_rtl);
             const is_last_space = p.end == v.pieces.items[l.last - 1].end and d.text[p.start] == ' ' and p.end == p.start + 1;
             if ((r.link != null or r.look.underline) and !is_last_space) c.fillRect(.init(left, line + 1, right - left, 1));
             // What was found, on top of that.
             const from_index = @max(p.start, v.found[0]);
             const to_index = @min(p.end, v.found[1]);
             if (from_index >= to_index) continue;
-            const before = x + try c.textWidth(d.text[p.start..from_index]);
-            const after = before + try c.textWidth(d.text[from_index..to_index]);
+            var before = x;
+            var after = x;
+            var at = p.start;
+            while (at < to_index) {
+                var i = at - p.start;
+                after += try c.fonts.widthAt(c.font, c.size, text, &i);
+                at = p.start + i;
+                if (at <= from_index) before = after;
+            }
+            if (is_rtl) before, after = .{ 2 * x + p.w - after, 2 * x + p.w - before };
             c.color = marked;
             c.fillRect(.init(pixels(before), l.y + dy, pixels(after) - pixels(before), l.h));
             c.color = marked_text;
-            try c.drawText(d.text[from_index..to_index], before, y);
+            try c.drawPart(text, from_index - p.start, to_index - p.start, before, y, is_rtl);
         }
     }
 }

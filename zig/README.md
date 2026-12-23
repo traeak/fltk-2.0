@@ -311,6 +311,25 @@ Lines of Chinese and Japanese are divided between any two characters, but not be
 bracket or a small kana, nor after an opening bracket. This is so in text fields, the text display, the help
 view and labels. Korean is divided at spaces.
 
+## Hebrew and Arabic
+
+Text is stored in the order in which it is read, and shown with the Unicode bidirectional
+algorithm (src/bidi.zig passes all of Unicode's own tests for it). This is so in labels, the help view,
+text fields and the text display. Arabic letters join, also lam with alef, if the font has the forms
+for that in U+FB50 to U+FEFF.
+
+- The first letter of a paragraph decides its direction. In pages for the help view `dir="rtl"` and
+  `dir="ltr"` do.
+- Paragraphs from right to left are at the right in the help view, in text fields, and in a text display that
+  wraps. Labels stay where their flags say.
+- The left and right keys go to the left and right on the screen. With control they go by words.
+- Marks such as Hebrew points and Arabic vowels are in the middle of their letter, at the height that the font
+  gives them.
+- In a widget of your own, `Canvas.drawTextLine` draws such text in its order and `Canvas.textWidth`
+  measures it. `Canvas.drawText` does not change the order.
+
+`src/unicode_tables.py` makes src/unicode_tables.zig from the files of the Unicode Character Database.
+
 ## Input methods
 
 Accents with dead keys, the compose key and input methods such as ibus and fcitx work in all text
@@ -423,8 +442,11 @@ other programs go away. Set your own handler after `fltk.init` to see them.
 - Dragging files or pictures out, and dragging to windows that only have an XdndProxy, such as
   some desktops.
 - Pictures as mouse cursors: there are only those in `platform.Cursor`.
-- Text shaping: writing from right to left (Hebrew and Arabic are in the wrong order), joined
-  letters, and marks that move or change the letters around them, as in Hindi and Thai.
+- Marks that move or change the letters around them, as in Hindi and Thai, and the exact places of
+  Hebrew and Arabic marks. This needs the tables GSUB and GPOS of fonts, as do Arabic fonts that have no
+  characters for the joined forms, whose letters stay apart.
+- Widgets from right to left, such as menus and the columns of tables. AnsiWidget shows Hebrew and Arabic in
+  the order in which they are stored.
 - Dividing lines in Thai and other languages that have no spaces and need a dictionary for that, and hyphens.
   A double click on Chinese or Japanese text selects all of it up to the next space.
 - Emoji in colors, and bold or italic letters from fallback fonts, which are always regular.

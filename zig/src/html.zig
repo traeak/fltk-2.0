@@ -8,6 +8,7 @@
 
 const std = @import("std");
 const Codepoints = @import("fonts.zig").Codepoints;
+const Direction = @import("bidi.zig").Direction;
 const Color = @import("color.zig").Color;
 
 const Error = error{OutOfMemory};
@@ -46,7 +47,10 @@ pub const Block = struct {
     },
     /// In units of the text size, like the space before and after it.
     indent: f32 = 0,
-    alignment: Align = .left,
+    /// Null if it depends on where the text begins.
+    alignment: ?Align = null,
+    /// For Hebrew and Arabic.
+    direction: Direction = .automatic,
     before: f32 = 0,
     after: f32 = 0,
 };
@@ -162,7 +166,8 @@ const Tag = enum {
 const State = struct {
     look: Look = .{},
     link: ?usize = null,
-    alignment: Align = .left,
+    alignment: ?Align = null,
+    direction: Direction = .automatic,
     indent: f32 = 0,
     preformatted: bool = false,
     /// How many lists this is in.
@@ -183,7 +188,7 @@ const Flow = struct {
 const OpenTable = struct {
     outer: Flow,
     table: Table,
-    alignment: Align,
+    alignment: ?Align,
     indent: f32,
     rows: std.ArrayList(Row) = .empty,
     cells: std.ArrayList(Cell) = .empty,
@@ -348,6 +353,7 @@ const Parser = struct {
         b.before = f.before;
         b.indent = p.state.indent;
         b.alignment = p.state.alignment;
+        b.direction = p.state.direction;
         f.before = 0;
         try f.blocks.append(p.arena, b);
         try p.text.append(p.arena, '\n');
@@ -390,8 +396,8 @@ const Parser = struct {
         };
         t.cell_open = p.open.items.len;
         p.flow = .{ .first = p.runs.items.len };
-        p.state = .{ .look = t.state.look, .link = t.state.link };
-        p.state.alignment = a.alignment() orelse t.row_align orelse if (is_head) .center else .left;
+        p.state = .{ .look = t.state.look, .link = t.state.link, .direction = t.state.direction };
+        p.state.alignment = a.alignment() orelse t.row_align orelse if (is_head) .center else null;
         if (is_head) p.state.look.bold = true;
         p.after_space = true;
     }
@@ -690,6 +696,12 @@ const Parser = struct {
             .td, .th => if (p.tables.items.len > 0) try p.beginCell(a, tag == .th),
             .caption => {},
         }
+        switch (tag) {
+            .body, .p, .div, .center, .dt, .dd, .blockquote, .pre, .h1, .h2, .h3, .h4, .h5, .h6, .ul, .ol, .dl, .li, .td, .th => {
+                s.direction = a.direction() orelse s.direction;
+            },
+            else => {},
+        }
     }
 
     fn close(p: *Parser, tag: Tag) Error!void {
@@ -787,6 +799,13 @@ const Attributes = struct {
         const v = a.get("align") orelse return null;
         inline for (.{ "left", "center", "right" }) |name| if (std.ascii.eqlIgnoreCase(v, name)) return @field(Align, name);
         return if (std.ascii.eqlIgnoreCase(v, "middle")) .center else null;
+    }
+
+    fn direction(a: Attributes) ?Direction {
+        const v = a.get("dir") orelse return null;
+        const map = std.StaticStringMap(Direction).initComptime(.{ .{ "ltr", .left_to_right }, .{ "rtl", .right_to_left }, .{ "auto", .automatic } });
+        var lower: [4]u8 = undefined;
+        return if (v.len > lower.len) null else map.get(std.ascii.lowerString(&lower, v));
     }
 
     fn length(a: Attributes, name: []const u8) ?Length {

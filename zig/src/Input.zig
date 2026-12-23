@@ -6,7 +6,11 @@
 //! A field for typing text into, with one line or several.
 
 const std = @import("std");
+const bidi = @import("bidi.zig");
 const line_break = @import("line_break.zig");
+const shape = @import("shape.zig");
+const Spot = shape.Spot;
+const Color = @import("color.zig").Color;
 const app = @import("app.zig");
 const event = @import("event.zig");
 const Event = event.Event;
@@ -70,7 +74,8 @@ buffer: std.ArrayList(u8) = .empty,
 cursor: usize = 0,
 mark: usize = 0,
 /// Lines of Chinese and Japanese are divided without a space. Then the cursor can be in the same
-/// place at the end of a line, if this is set, and at the start of the next one.
+/// place at the end of a line, if this is set, and at the start of the next one. Where Hebrew or
+/// Arabic begins or ends, it is beside the character before it if this is set.
 at_line_end: bool = false,
 /// The button went down here, on the selected text. If the mouse moves then that is
 /// dragged, or else the cursor goes here.
@@ -260,6 +265,9 @@ pub fn undo(i: *Input) Error!void {
 /// This may call back, so do nothing after it.
 fn changed(i: *Input, cursor: usize) void {
     i.select(cursor, cursor);
+    // Beside what was typed, also where the direction changes.
+    const start, const end = i.paragraphAt(i.cursor);
+    if (i.kind != .secret and i.cursor > start and bidi.isNeeded(i.buffer.items[start..end])) i.at_line_end = true;
     i.tell();
 }
 
@@ -368,7 +376,11 @@ const Walker = struct {
             break :control &w.control;
         } else w.i.buffer.items[start..w.pos];
         w.column += if (first >= 128) 1 else shown.len;
-        w.x += try app.fonts.width(w.font, w.size, shown);
+        if (first >= 128 and w.i.kind != .secret) {
+            // Arabic letters depend on their neighbors.
+            var at = start;
+            w.x += try app.fonts.widthAt(w.font, w.size, w.i.buffer.items, &at);
+        } else w.x += try app.fonts.width(w.font, w.size, shown);
         return shown;
     }
 };
@@ -378,11 +390,54 @@ fn walk(i: *const Input, start: usize, end: usize) Walker {
     return .{ .i = i, .font = s.get(.text_font), .size = s.get(.text_size), .pos = start, .end = end };
 }
 
-/// How far to the right of the start of its line this is.
-fn xOf(i: *const Input, start: usize, at: usize) Error!f32 {
-    var w = i.walk(start, at);
+/// How far to the right of the left end of its line this is.
+fn xOf(i: *const Input, line: Line, spot: Spot) Error!f32 {
+    if (try i.rowOf(line)) |row| {
+        defer row.deinit(app.gpa);
+        return row.xOf(spot);
+    }
+    var w = i.walk(line.start, spot.at);
     while (try w.next()) |_| {}
     return w.x;
+}
+
+fn widthOf(i: *const Input, line: Line) Error!f32 {
+    var w = i.walk(line.start, line.end);
+    while (try w.next()) |_| {}
+    return w.x;
+}
+
+/// What is between two line breaks in the text.
+fn paragraphAt(i: *const Input, at: usize) [2]usize {
+    const t = i.buffer.items;
+    if (!i.isMultiline()) return .{ 0, t.len };
+    return .{
+        if (std.mem.lastIndexOfScalar(u8, t[0..at], '\n')) |n| n + 1 else 0,
+        std.mem.indexOfScalarPos(u8, t, at, '\n') orelse t.len,
+    };
+}
+
+/// Where the characters of a line are. Null if they are in the order of the text, one after the
+/// other.
+fn rowOf(i: *const Input, line: Line) Error!?shape.Row {
+    if (i.kind == .secret) return null;
+    const start, const end = i.paragraphAt(line.start);
+    const t = i.buffer.items[start..end];
+    if (!bidi.isNeeded(t)) return null;
+    const p: bidi.Paragraph = try .init(app.gpa, t, .automatic);
+    defer p.deinit(app.gpa);
+    var cells: std.ArrayList(shape.Cell) = .empty;
+    errdefer cells.deinit(app.gpa);
+    var w = i.walk(line.start, line.end);
+    while (true) {
+        const at = w.pos;
+        const x = w.x;
+        if (try w.next() == null) break;
+        try cells.append(app.gpa, .{ .at = at, .end = w.pos, .w = w.x - x, .is_space = i.buffer.items[at] == ' ' });
+    }
+    var row: shape.Row = try .init(app.gpa, p, try cells.toOwnedSlice(app.gpa), line.start, start);
+    row.alignIn(@floatFromInt(@max(0, i.textArea().w - 8)));
+    return row;
 }
 
 /// The end does not include the newline or space that the line is broken at. Between Chinese
@@ -435,11 +490,12 @@ fn after(i: *const Input, line: Line) Error!?Line {
     return try i.lineFrom(line.next orelse return null, line.number + 1);
 }
 
-/// A place in the text, and if the end of a line is meant when it is also the start of the next.
-const Spot = struct { at: usize, ends: bool = false };
+fn cursorSpot(i: *const Input) Spot {
+    return .{ .at = i.cursor, .ends = i.at_line_end };
+}
 
 fn cursorLine(i: *const Input) Error!Line {
-    return i.lineOf(.{ .at = i.cursor, .ends = i.at_line_end });
+    return i.lineOf(i.cursorSpot());
 }
 
 fn lineOf(i: *const Input, spot: Spot) Error!Line {
@@ -453,6 +509,10 @@ fn lineOf(i: *const Input, spot: Spot) Error!Line {
 
 /// The nearest place between two characters.
 fn nearest(i: *const Input, line: Line, x: f32) Error!Spot {
+    if (try i.rowOf(line)) |row| {
+        defer row.deinit(app.gpa);
+        return row.nearest(x);
+    }
     var w = i.walk(line.start, line.end);
     while (true) {
         const at = w.pos;
@@ -519,7 +579,7 @@ fn draw(w: *Widget, c: *Canvas) Error!void {
             const y: f32 = @floatFromInt(all.y);
             const x: f32 = @floatFromInt(all.x + 2);
             const line = y + try baseline(c, all.h);
-            try c.drawText(w.label, x, line);
+            try c.drawTextLine(w.label, x, line);
             try c.drawText(":", x + try c.textWidth(w.label), line);
         }
     }
@@ -534,7 +594,7 @@ fn draw(w: *Widget, c: *Canvas) Error!void {
     const height = i.lineHeight();
     const focused = w.isFocused();
     const cursor_line = try i.cursorLine();
-    const cursor_x = try i.xOf(cursor_line.start, i.cursor);
+    const cursor_x = try i.xOf(cursor_line, i.cursorSpot());
     try i.scrollTo(r, cursor_line, @intFromFloat(cursor_x + 0.5));
 
     const ascent = try baseline(c, height);
@@ -554,11 +614,28 @@ fn draw(w: *Widget, c: *Canvas) Error!void {
         const y = r.y - i.scroll_y + @as(i32, @intCast(l.number)) * height;
         if (y >= r.bottom()) break;
         if (y + height <= r.y) continue;
+        if (try i.rowOf(l)) |row| {
+            defer row.deinit(app.gpa);
+            const colors: RowColors = .{ .text = text_color, .selection = selection, .selected_text = selected_text };
+            const selects_end = from_index < to_index and to_index > l.end and from_index < l.next orelse to_index;
+            try i.drawRow(c, row, .{ from_index, to_index }, colors, x0, y, ascent);
+            if (selects_end) {
+                const x: i32 = @intFromFloat(x0 + row.width);
+                c.color = selection;
+                c.fillRect(.init(x, y, r.right() - x, height));
+            }
+            if (caret) |at| if (l.number == caret_line.number) {
+                const spot: Spot = .{ .at = at, .ends = i.drop_at == null and i.at_line_end };
+                c.color = text_color;
+                c.fillRect(.init(left + @as(i32, @intFromFloat(row.xOf(spot) + 0.5)) - 1, y, 2, height));
+            };
+            continue;
+        }
         if (from_index < to_index and to_index > l.start and from_index < l.next orelse to_index) {
-            const a = try i.xOf(l.start, @max(from_index, l.start));
+            const a = try i.xOf(l, .{ .at = @max(from_index, l.start) });
             const start: i32 = @intFromFloat(x0 + a);
             // Goes on to the edge if the line break is selected, too.
-            const end: i32 = if (to_index > l.end) r.right() else @intFromFloat(x0 + try i.xOf(l.start, to_index) + 0.5);
+            const end: i32 = if (to_index > l.end) r.right() else @intFromFloat(x0 + try i.xOf(l, .{ .at = to_index }) + 0.5);
             c.color = selection;
             c.fillRect(.init(start, y, end - start, height));
         }
@@ -573,15 +650,56 @@ fn draw(w: *Widget, c: *Canvas) Error!void {
         }
         if (caret) |at| if (l.number == caret_line.number) {
             c.color = text_color;
-            c.fillRect(.init(left + @as(i32, @intFromFloat(try i.xOf(l.start, at) + 0.5)) - 1, y, 2, height));
+            c.fillRect(.init(left + @as(i32, @intFromFloat(try i.xOf(l, .{ .at = at }) + 0.5)) - 1, y, 2, height));
         };
+    }
+}
+
+const RowColors = struct { text: Color, selection: Color, selected_text: Color };
+
+/// A line with Hebrew or Arabic in it. What is selected can be in several places.
+fn drawRow(i: *Input, c: *Canvas, row: shape.Row, selection: [2]usize, colors: RowColors, x0: f32, y: i32, ascent: f32) Error!void {
+    const Parts = struct {
+        bytes: []const u8,
+        selection: [2]usize,
+
+        fn isSelected(p: @This(), at: usize) bool {
+            return at >= p.selection[0] and at < p.selection[1];
+        }
+        pub fn same(p: @This(), a: usize, b: usize) bool {
+            for ([_]usize{ a, b }) |at| if (p.bytes[at] < ' ' or p.bytes[at] == 127) return false;
+            return p.isSelected(a) == p.isSelected(b);
+        }
+    };
+    const t = i.buffer.items;
+    const parts: Parts = .{ .bytes = t, .selection = selection };
+    const base = @as(f32, @floatFromInt(y)) + ascent;
+    // All that is behind the text first, as letters can reach into the next part.
+    for ([_]bool{ true, false }) |behind| {
+        var k: usize = 0;
+        while (k < row.cells.len) {
+            const p = row.part(&k, parts);
+            const selected_now = parts.isSelected(p.at);
+            if (behind) {
+                if (!selected_now) continue;
+                const start: i32 = @intFromFloat(x0 + p.x);
+                c.color = colors.selection;
+                c.fillRect(.init(start, y, @as(i32, @intFromFloat(x0 + p.x + p.w + 0.5)) - start, i.lineHeight()));
+                continue;
+            }
+            c.color = if (selected_now) colors.selected_text else colors.text;
+            if (t[p.at] == '\t' and i.isMultiline()) continue;
+            if (t[p.at] < ' ' or t[p.at] == 127) {
+                try c.drawText(&.{ '^', t[p.at] ^ 0x40 }, x0 + p.x, base);
+            } else try c.drawPart(t, p.at, p.end, x0 + p.x, base, p.rtl);
+        }
     }
 }
 
 /// Makes sure that the cursor can be seen.
 fn scrollTo(i: *Input, r: Rectangle, line: Line, x: i32) Error!void {
     if (x > i.scroll_x + r.w - 20) {
-        const end: i32 = @intFromFloat(try i.xOf(line.start, line.end));
+        const end: i32 = @intFromFloat(try i.widthOf(line));
         i.scroll_x = @min(x + 20 - r.w, end + 8 - r.w);
     } else if (x < i.scroll_x + 20) i.scroll_x = x - 20;
     i.scroll_x = @max(0, i.scroll_x);
@@ -799,7 +917,7 @@ fn moveToEnd(i: *Input) Error!void {
 
 /// Up and down.
 fn moveToLine(i: *Input, line: Line) Error!void {
-    const x = i.wanted_x orelse try i.xOf((try i.cursorLine()).start, i.cursor);
+    const x = i.wanted_x orelse try i.xOf(try i.cursorLine(), i.cursorSpot());
     const spot = try i.nearest(line, x);
     i.move(spot.at);
     i.at_line_end = spot.ends;
@@ -845,8 +963,8 @@ fn handleKey(i: *Input) app.Error!bool {
         const usual = command and std.mem.indexOfScalar(u8, "acvxz", @intCast(c)) != null;
         if (!usual and app.tryShortcut()) return true;
         switch (c) {
-            'b' => i.moveLeft(m.alt),
-            'f' => i.moveRight(m.alt),
+            'b' => try i.moveLeft(m.alt),
+            'f' => try i.moveRight(m.alt),
             'p' => if (i.isMultiline()) try i.moveLines(-1) else return false,
             'n' => if (i.isMultiline()) try i.moveLines(1) else return false,
             'a' => {
@@ -896,8 +1014,8 @@ fn handleKey(i: *Input) app.Error!bool {
     }
 
     switch (app.current.key) {
-        .left => if (low != high and !m.shift and !m.ctrl) i.move(low) else i.moveLeft(m.ctrl),
-        .right => if (low != high and !m.shift and !m.ctrl) i.move(high) else i.moveRight(m.ctrl),
+        .left => if (low != high and !m.shift and !m.ctrl and !try i.moveBeside(false, false)) i.move(low) else if (low == high or m.shift or m.ctrl) try i.moveLeft(m.ctrl),
+        .right => if (low != high and !m.shift and !m.ctrl and !try i.moveBeside(true, false)) i.move(high) else if (low == high or m.shift or m.ctrl) try i.moveRight(m.ctrl),
         .up, .down => |key| {
             const by: i32 = if (key == .up) -1 else 1;
             if (i.changes_digits and !i.read_only) try i.changeDigit(-by) else if (i.isMultiline()) try i.moveLines(by) else return false;
@@ -933,11 +1051,39 @@ fn handleKey(i: *Input) app.Error!bool {
     return true;
 }
 
-fn moveLeft(i: *Input, word: bool) void {
+fn moveLeft(i: *Input, word: bool) Error!void {
+    if (try i.moveBeside(false, word)) return;
     const p = i.previous(i.cursor);
     i.move(if (word) i.wordStart(p) else p);
 }
-fn moveRight(i: *Input, word: bool) void {
+fn moveRight(i: *Input, word: bool) Error!void {
+    if (try i.moveBeside(true, word)) return;
     const p = i.next(i.cursor);
     i.move(if (word) i.wordEnd(p) else p);
+}
+
+/// To what is there on the screen. False if the line is in the order of the text.
+fn moveBeside(i: *Input, right: bool, word: bool) Error!bool {
+    const line = try i.cursorLine();
+    const row = try i.rowOf(line) orelse return false;
+    defer row.deinit(app.gpa);
+    const forward = right != (row.level & 1 != 0);
+    if (word) {
+        i.move(if (forward) i.wordEnd(i.next(i.cursor)) else i.wordStart(i.previous(i.cursor)));
+    } else if (i.cursor != i.mark and !app.current.modifiers.shift) {
+        i.move(if (forward) @max(i.cursor, i.mark) else @min(i.cursor, i.mark));
+    } else if (row.beside(i.cursorSpot(), right)) |spot| {
+        i.move(spot.at);
+        i.at_line_end = spot.ends;
+    } else if (forward) {
+        i.move(line.next orelse line.end);
+        i.at_line_end = line.next == null;
+    } else if (line.start == 0) {
+        i.move(0);
+    } else {
+        const before = i.buffer.items[line.start - 1];
+        i.move(if (before == ' ' or before == '\n') line.start - 1 else line.start);
+        i.at_line_end = true;
+    }
+    return true;
 }
