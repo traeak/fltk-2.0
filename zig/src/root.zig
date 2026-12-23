@@ -15,6 +15,12 @@ pub const Group = @import("Group.zig");
 pub const Window = @import("Window.zig");
 pub const Button = @import("Button.zig");
 pub const Input = @import("Input.zig");
+pub const Valuator = @import("Valuator.zig");
+pub const Slider = @import("Slider.zig");
+pub const Scrollbar = @import("Scrollbar.zig");
+pub const ScrollGroup = @import("ScrollGroup.zig");
+pub const ProgressBar = @import("ProgressBar.zig");
+pub const ValueInput = @import("ValueInput.zig");
 /// Rows and columns, see Group.setLayout.
 pub const layout = @import("Layout.zig");
 pub const Menu = @import("Menu.zig");

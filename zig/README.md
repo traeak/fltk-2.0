@@ -4,7 +4,7 @@ A Zig library with the widget model and the look of FLTK 2. The C++ sources in
 the rest of this repository are what it is ported from.
 
     zig build                 # examples, in zig-out/bin
-    zig build run-hello       # also run-button, run-nine_patch, run-widgets
+    zig build run-hello       # also run-button, run-nine_patch, run-widgets, run-controls
     zig build test            # needs no display
 
 Windows are shown with Xlib on Linux and BSD, or with SDL 3 on any system:
@@ -102,9 +102,12 @@ other programs go away. Set your own handler after `fltk.init` to see them.
 
 ## Not there yet
 
-- Check buttons, numeric input, browsers, scrolling, sliders, tabs, choosers and
-  so on. There are Widget, Group, Window, Button, Input and Menu, which is a
+- Browsers, tabs, output fields, tiled groups, choosers and so on. There are
+  Widget, Group, ScrollGroup, Window, Button (also as a check, radio or return
+  button), Input, ValueInput, Slider, Scrollbar, ProgressBar and Menu, which is a
   menu bar, a choice, a menu button or a context menu.
+- Dragging the content of a ScrollGroup with alt and the mouse. As in FLTK 2 it
+  does not follow the focus; `reveal` scrolls to a widget.
 - Titles of popup menus, and opening the menu bar by tapping alt.
 - Separate monitors with the X11 backend: menus treat them as one screen.
 - With the X11 backend, copying more than the X server takes in one request (it depends on the server,
@@ -120,3 +123,23 @@ other programs go away. Set your own handler after `fltk.init` to see them.
 
 Left out on purpose: forms and GLUT compatibility, OpenGL, old X11 features,
 themes and plugins.
+
+## Planned: a table
+
+A widget for large tables that works like `Browser` in FLTK 2, which goes through
+its items to find those that are visible and only draws them:
+
+- There is no widget per cell. The table asks the program for the number of rows,
+  and for the text and look of a cell only when that cell is in view. A million
+  rows should cost no more to draw than fifty.
+- It remembers the first visible row and goes on from there, down to the bottom
+  edge, and through the columns in the same way. Rows have one height unless the
+  program gives a height for each; a height of 0 hides a row.
+- That walk should be separate from the drawing, so that a `Browser` for trees
+  can use it, too.
+- A header with columns that can be resized, and clicks on it for sorting.
+  Scrollbars both ways.
+- One or several rows selected, with shift, ctrl+A and the paging keys, and
+  copying them as text. The table keeps the selection, as there are no items to
+  hold it, so the program has to say when rows were added or removed.
+- `measure` goes by the columns and a number of rows, without asking for cells.

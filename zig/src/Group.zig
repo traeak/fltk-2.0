@@ -308,7 +308,8 @@ pub fn drawWidget(w: *Widget, c: *Canvas) Error!void {
     }
 }
 
-fn drawChild(child: *Widget, c: *Canvas) Error!void {
+/// For groups that draw themselves.
+pub fn drawChild(child: *Widget, c: *Canvas) Error!void {
     if (child.visible() and c.isVisible(child.rect)) {
         try c.pushMatrix();
         defer c.popMatrix();

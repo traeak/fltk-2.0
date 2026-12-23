@@ -205,9 +205,14 @@ pub fn drawCheckMark(c: *Canvas, r: Rectangle, on: bool) Error!void {
     const saved = .{ c.color, c.background };
     defer c.color, c.background = saved;
     c.background = .white;
-    try boxes.down.symbol.draw(c, r);
-    if (!on) return;
     c.color = if (c.flags.inactive_r) .gray60 else .black;
+    try drawCheckIn(c, r, on, &boxes.down.symbol);
+}
+
+/// With the current colors.
+pub fn drawCheckIn(c: *Canvas, r: Rectangle, on: bool, box: *const Symbol) Error!void {
+    try box.draw(c, r);
+    if (!on) return;
     // Three pixels thick, down and then up again.
     const i = r.inset(3);
     const turn = @divTrunc(i.w, 3);
@@ -222,22 +227,35 @@ pub fn drawRadioMark(c: *Canvas, r: Rectangle, on: bool) Error!void {
     const saved = .{ c.color, c.background };
     defer c.color, c.background = saved;
     c.background = .white;
-    try boxes.round_down.symbol.draw(c, r);
-    if (!on) return;
     c.color = if (c.flags.inactive_r) .gray60 else .black;
+    try drawRadioIn(c, r, on, &boxes.round_down.symbol);
+}
+
+/// With the current colors.
+pub fn drawRadioIn(c: *Canvas, r: Rectangle, on: bool, box: *const Symbol) Error!void {
+    try box.draw(c, r);
+    if (!on) return;
     const i = r.inset(4);
     try c.addArc(@floatFromInt(i.x), @floatFromInt(i.y), @floatFromInt(i.w), @floatFromInt(i.h), 0, 360);
     try c.fillPath();
 }
 
-/// A triangle that points down or to the right.
-pub fn drawArrow(c: *Canvas, r: Rectangle, direction: enum { down, right }) Error!void {
+pub const Arrow = enum { up, down, left, right };
+
+/// A triangle.
+pub fn drawArrow(c: *Canvas, r: Rectangle, direction: Arrow) Error!void {
     const n = @divTrunc(@min(r.w, r.h) + 2, 3);
-    const x = r.x + ((r.w - if (direction == .down) 2 * n else n) >> 1);
-    const y = r.y + ((r.h - if (direction == .down) n else 2 * n) >> 1);
+    const flat = direction == .up or direction == .down;
+    const x = r.x + ((r.w - if (flat) 2 * n else n) >> 1);
+    const y = r.y + ((r.h - if (flat) n else 2 * n) >> 1);
     var i: i32 = 0;
     while (i < n) : (i += 1) {
         const length = 2 * (n - i) - 1;
-        c.fillRect(if (direction == .down) .init(x + i, y + i, length, 1) else .init(x + i, y + i, 1, length));
+        c.fillRect(switch (direction) {
+            .down => .init(x + i, y + i, length, 1),
+            .up => .init(x + i, y + n - 1 - i, length, 1),
+            .right => .init(x + i, y + i, 1, length),
+            .left => .init(x + n - 1 - i, y + i, 1, length),
+        });
     }
 }

@@ -87,6 +87,7 @@ pub fn widgetOf(pointer: anytype) *Widget {
     const T = @typeInfo(@TypeOf(pointer)).pointer.child;
     if (T == Widget) return pointer;
     if (@hasField(T, "widget")) return &pointer.widget;
+    if (@hasField(T, "slider")) return widgetOf(&pointer.slider);
     if (@hasField(T, "group")) return widgetOf(&pointer.group);
     if (@hasField(T, "window")) return widgetOf(&pointer.window);
     @compileError(@typeName(T) ++ " is not a widget");

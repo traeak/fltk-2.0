@@ -31,8 +31,26 @@ pub const Kind = enum {
     word_wrap,
 };
 
+/// For fields that only take numbers. Does not check that it is a whole one.
+pub const Accepts = enum {
+    anything,
+    integer,
+    number,
+
+    fn allows(a: Accepts, new: []const u8) bool {
+        const characters = switch (a) {
+            .anything => return true,
+            .integer => "+-0123456789",
+            .number => "+-.0123456789eE",
+        };
+        return std.mem.indexOfNone(u8, new, characters) == null;
+    }
+};
+
 widget: Widget,
 kind: Kind = .normal,
+/// Typing and pasting anything else does nothing.
+accepts: Accepts = .anything,
 /// How much text it should have room for, see Widget.measure.
 columns: u16 = 20,
 rows: u16 = 1,
@@ -118,6 +136,7 @@ pub fn select(i: *Input, cursor: usize, mark: usize) void {
 /// Replaces the part between two offsets and puts the cursor after it. All
 /// editing goes through this. The new text must not be part of this field.
 pub fn replace(i: *Input, a: usize, b: usize, new: []const u8) Error!void {
+    if (!i.accepts.allows(new)) return;
     const start = @min(a, b, i.buffer.items.len);
     const end = @min(@max(a, b), i.buffer.items.len);
     const n = end - start;

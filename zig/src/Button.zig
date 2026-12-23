@@ -3,7 +3,8 @@
 // Licensed under the FLTK Library License (GNU LGPL v2 with exceptions);
 // see COPYING at the top of the repository.
 
-//! Calls back when clicked. As a .toggle or .radio it also stays on.
+//! Calls back when clicked. As a .toggle or .radio it also stays on. Check,
+//! radio and return buttons are buttons with a mark next to the label.
 
 const app = @import("app.zig");
 const Event = @import("event.zig").Event;
@@ -12,12 +13,19 @@ const Group = @import("Group.zig");
 const Style = @import("Style.zig");
 const Widget = @import("Widget.zig");
 const boxes = @import("boxes.zig");
+const items = @import("items.zig");
 const Rectangle = @import("geometry.zig").Rectangle;
 const Button = @This();
 
 pub var default_style: Style = .{ .parent = &Style.default };
+/// `box`, `color` and `text_color` are for the mark.
+pub var check_style: Style = .{ .parent = &Style.default, .button_box = &boxes.none.symbol };
+pub var radio_style: Style = .{ .parent = &Style.default, .button_box = &boxes.none.symbol, .box = &boxes.round_down.symbol };
+
+pub const Mark = enum { none, check, radio, enter };
 
 widget: Widget,
+mark: Mark = .none,
 state_before_push: bool = false,
 
 const vtable: Widget.VTable = .{ .draw = draw, .handle = handle, .measure = measure, .destroy = destroy };
@@ -27,6 +35,45 @@ pub fn create(group: *Group, rect: Rectangle, label: []const u8) Widget.Error!*B
     b.* = .{ .widget = .{ .vtable = &vtable, .rect = rect, .label = label, .style = &default_style } };
     errdefer b.widget.destroy();
     try group.add(&b.widget);
+    return b;
+}
+
+/// Has a box that is checked while it is on.
+pub fn createCheck(group: *Group, rect: Rectangle, label: []const u8) Widget.Error!*Button {
+    return createMarked(group, rect, label, .check);
+}
+
+/// Turns off the other radio buttons that are next to it in the group.
+pub fn createRadio(group: *Group, rect: Rectangle, label: []const u8) Widget.Error!*Button {
+    return createMarked(group, rect, label, .radio);
+}
+
+/// Also reacts to the enter key, and shows that.
+pub fn createReturn(group: *Group, rect: Rectangle, label: []const u8) Widget.Error!*Button {
+    const b = try createMarked(group, rect, label, .enter);
+    errdefer b.widget.destroy();
+    try b.widget.addShortcut(.{ .key = .enter });
+    try b.widget.addShortcut(.{ .key = .keypad_enter });
+    return b;
+}
+
+fn createMarked(group: *Group, rect: Rectangle, label: []const u8, mark: Mark) Widget.Error!*Button {
+    const b = try create(group, rect, label);
+    b.mark = mark;
+    const w = &b.widget;
+    switch (mark) {
+        .none, .enter => return b,
+        .check => {
+            w.type = .toggle;
+            w.style = &check_style;
+        },
+        .radio => {
+            w.type = .radio;
+            w.style = &radio_style;
+        },
+    }
+    w.flags.align_left = true;
+    w.flags.align_inside = true;
     return b;
 }
 
@@ -41,7 +88,23 @@ fn destroy(w: *Widget) void {
 }
 
 fn measure(w: *const Widget) Widget.Error!Widget.Size {
-    return w.withPadding(try w.measureLabel(), w.style.box orelse w.style.get(.button_box));
+    const b: *const Button = @alignCast(@fieldParentPtr("widget", w));
+    var size = try w.measureLabel();
+    const mark = b.markSize();
+    size.w += if (b.mark == .none) 0 else mark + 3;
+    if (b.mark == .check or b.mark == .radio) size.h = @max(size.h, mark);
+    const box = if (b.mark != .none) w.style.get(.button_box) else w.style.box orelse w.style.get(.button_box);
+    if (box != &boxes.none.symbol) return w.withPadding(size, box);
+    return .{ .w = size.w + 3, .h = size.h + 4 };
+}
+
+fn markSize(b: *const Button) i32 {
+    const text: i32 = @intFromFloat(b.widget.style.get(.text_size));
+    return switch (b.mark) {
+        .none => 0,
+        .check, .radio => text + 2,
+        .enter => 2 * text,
+    };
 }
 
 pub fn value(b: *const Button) bool {
@@ -111,7 +174,8 @@ fn handle(w: *Widget, e: Event) bool {
             else => return false,
         },
         .shortcut => {
-            if (!w.testShortcut()) return false;
+            // The enter key of a return button does not replace its letter.
+            if (!w.testShortcut() and !(b.mark == .enter and w.testLabelShortcut())) return false;
             execute(w);
             return true;
         },
@@ -133,15 +197,19 @@ fn execute(w: *Widget) void {
 
 fn draw(w: *Widget, c: *Canvas) Widget.Error!void {
     if (w.type == .hidden) return;
-    // The ordinary settings of a widget act on the button parts here.
+    const b = from(w);
     var style = w.style.*;
-    if (style.color) |v| style.button_color = v;
-    if (style.box) |v| style.button_box = v;
-    if (style.label_color) |v| style.text_color = v;
+    if (b.mark == .none) {
+        // The ordinary settings of a widget act on the button parts here.
+        if (style.color) |v| style.button_color = v;
+        if (style.box) |v| style.button_box = v;
+        if (style.label_color) |v| style.text_color = v;
+    }
 
     const box = style.get(.button_box);
     var flags = w.flags;
     flags.output = true;
+    if (b.mark != .none) flags.state = false;
     const r: Rectangle = .sized(w.rect.w, w.rect.h);
     c.setStyle(&style, flags);
     if (box == &boxes.none.symbol) {
@@ -163,6 +231,55 @@ fn draw(w: *Widget, c: *Canvas) Widget.Error!void {
         c.color = style.get(.selection_text_color).contrast(selection);
     };
     try box.draw(c, r);
-    try w.drawLabelIn(c, box.inset(flags, r), flags);
+    var text = box.inset(flags, r);
+    if (b.mark != .none) {
+        const size = b.markSize();
+        const y = text.y + ((text.h - size) >> 1);
+        if (b.mark == .enter) {
+            text.w -= size + 3;
+            drawEnter(c, .init(text.right(), y, size, size));
+        } else {
+            try b.drawMark(c, .init(text.x + 3, y, size, size));
+            text.setLeft(text.x + size + 3);
+        }
+        c.setStyle(&style, flags);
+    }
+    try w.drawLabelIn(c, text, flags);
     try box.overlay(c, r);
+}
+
+fn drawMark(b: *const Button, c: *Canvas, r: Rectangle) Widget.Error!void {
+    const w = &b.widget;
+    c.setStyle(w.style, w.flags.without(.{ .highlight = true, .output = true }));
+    if (w.flags.state) if (w.style.selection_color) |selection| {
+        c.background = selection;
+        c.color = w.style.get(.selection_text_color).contrast(selection);
+    };
+    if (w.flags.pushed) c.background = .gray50;
+    const box = w.style.get(.box);
+    if (b.mark == .radio) return items.drawRadioIn(c, r, w.flags.state, box);
+    try items.drawCheckIn(c, r, w.flags.state, box);
+}
+
+/// The bent arrow that is on the key.
+fn drawEnter(c: *Canvas, r: Rectangle) void {
+    const size = @min(r.w, r.h);
+    const d = @max(3, @divTrunc(size + 2, 4));
+    const t = @max(1, @divTrunc(size + 9, 12));
+    const x0 = r.x + ((r.w - 2 * d - 2 * t - 1) >> 1);
+    const x1 = x0 + d;
+    const x2 = x1 + d + 2 * t;
+    const y = r.centerY();
+    c.color = .gray99;
+    c.drawLine(x0, y, x1, y + d);
+    c.drawLine(x1, y + d, x1, y + t);
+    c.drawLine(x1, y + t, x2, y + t);
+    c.drawLine(x2, y + t, x2, y - d);
+    c.drawLine(x1, y - t, x1, y - d);
+    c.color = .gray00;
+    c.drawLine(x0, y, x1, y - d);
+    c.color = .gray33;
+    c.drawLine(x1 + 1, y - t, x1 + d, y - t);
+    c.drawLine(x1 + d, y - t, x1 + d, y - d);
+    c.drawLine(x1 + d, y - d, x2, y - d);
 }
