@@ -16,6 +16,7 @@
 const std = @import("std");
 const app = @import("app.zig");
 const Button = @import("Button.zig");
+const Columns = @import("Columns.zig");
 const Event = @import("event.zig").Event;
 const Canvas = @import("Canvas.zig");
 const Group = @import("Group.zig");
@@ -64,15 +65,7 @@ pub const Source = struct {
 
 /// Tabs in the labels of the rows go on to the next column. As in all labels
 /// @r; puts what follows at the right, until @l; or @c;.
-pub const Column = struct {
-    /// For a button above the rows. There are none if all of these are empty.
-    label: []const u8 = "",
-    /// In pixels. At least this much if the column can grow.
-    width: i32 = 0,
-    /// Its part of the room that is left. Then all columns fit into the view as
-    /// long as there is enough room.
-    grow: u16 = 0,
-};
+pub const Column = Columns.Column;
 
 pub const Reason = enum {
     /// A click on the header of "chosen_column".
@@ -107,12 +100,7 @@ reason: Reason = .selected,
 toggled: Mark = .{},
 /// The column whose header was clicked last.
 chosen_column: usize = 0,
-placed: []Placed = &.{},
-/// The same as in "placed", for the labels.
-widths: []i32 = &.{},
-/// Above the view and the scrollbar.
-header_area: Rectangle = .{},
-resizing: Resizing = undefined,
+heads: Columns = .{},
 /// The one with the focus. If only one can be selected, it is this.
 current: ?Mark = null,
 first_visible: ?Mark = null,
@@ -126,33 +114,6 @@ push: Push = .nothing,
 pushed_box: Mark = .{},
 
 const Push = enum { nothing, open_box, select, deselect, column_edge };
-
-const Placed = struct {
-    button: ?*Button,
-    grow: u16,
-    /// What the program asked for. Only this counts for measure, or else the
-    /// window would get larger when the user drags an edge.
-    wanted: i32,
-    /// For those that grow.
-    least: i32,
-    /// Before the room is given out.
-    base: i32,
-    width: i32 = 0,
-    fixed: bool = false,
-
-    fn setBase(p: *Placed, width: i32) void {
-        p.base = width;
-        p.least = @min(p.least, width);
-    }
-};
-
-/// From the push on, so that scrolling does not matter.
-const Resizing = struct { column: usize, x: i32, width: i32, next_width: i32 };
-
-/// Columns do not get narrower than this.
-const min_column = 4;
-/// How near to the edge of a header the mouse can change its width.
-const edge_reach = 2;
 
 const vtable: Widget.VTable = .{ .draw = draw, .handle = handle, .measure = measure, .layout = layout, .destroy = destroy };
 
@@ -180,8 +141,7 @@ fn from(w: *Widget) *Browser {
 
 fn destroy(w: *Widget) void {
     const b = from(w);
-    app.gpa.free(b.placed);
-    app.gpa.free(b.widths);
+    b.heads.deinit();
     b.group.deinit();
     app.gpa.destroy(b);
 }
@@ -206,158 +166,30 @@ pub fn rowsChanged(b: *Browser) void {
 /// Replaces all columns, also the widths that the user has chosen. Copies the
 /// labels.
 pub fn setColumns(b: *Browser, columns: []const Column) Error!void {
-    const has_header = for (columns) |column| {
-        if (column.label.len > 0) break true;
-    } else false;
-    const placed = try app.gpa.alloc(Placed, columns.len);
-    errdefer app.gpa.free(placed);
-    const widths = try app.gpa.alloc(i32, columns.len);
-    errdefer app.gpa.free(widths);
-    var made: usize = 0;
-    errdefer for (placed[0..made]) |p| if (p.button) |button| button.widget.destroy();
-    for (columns, placed, widths) |column, *p, *width| {
-        const least = @max(min_column, column.width);
-        p.* = .{ .button = null, .grow = column.grow, .wanted = least, .least = least, .base = least };
-        width.* = least;
-        if (has_header) p.button = try .create(&b.group, .{}, "");
-        made += 1;
-        const w = &(p.button orelse continue).widget;
-        w.flags = .{ .align_inside = true, .align_clip = true };
-        w.setCallback(headerClicked, b);
-        try w.copyLabel(column.label);
-    }
-    for (b.placed) |p| if (p.button) |button| button.widget.destroy();
-    app.gpa.free(b.placed);
-    app.gpa.free(b.widths);
-    b.placed = placed;
-    b.widths = widths;
+    try b.heads.set(&b.group, columns, headerClicked, b);
     if (b.push == .column_edge) b.push = .nothing;
     b.rowsChanged();
 }
 
 /// The button above a column, for another style or callback.
 pub fn header(b: *const Browser, column: usize) ?*Button {
-    return b.placed[column].button;
+    return b.heads.list[column].button;
 }
 
 /// As it is shown, which the user may have changed.
 pub fn columnWidth(b: *const Browser, column: usize) i32 {
-    return b.placed[column].width;
+    return b.heads.list[column].width;
 }
 
 fn headerClicked(w: *Widget, data: ?*anyopaque) void {
     const b: *Browser = @ptrCast(@alignCast(data.?));
-    b.chosen_column = for (b.placed, 0..) |p, i| {
-        if (&p.button.?.widget == w) break i;
-    } else return;
+    b.chosen_column = b.heads.indexOf(w) orelse return;
     b.reason = .column;
     b.group.widget.doCallback();
 }
 
-fn headerHeight(b: *const Browser) Error!i32 {
-    var h: i32 = 0;
-    for (b.placed) |p| if (p.button) |button| {
-        h = @max(h, (try button.widget.measure()).h);
-    };
-    return h;
-}
-
-fn columnsGrow(b: *const Browser) bool {
-    return for (b.placed) |p| {
-        if (p.grow > 0) break true;
-    } else false;
-}
-
-/// The least that all columns need.
-fn columnsWidth(b: *const Browser) i32 {
-    var sum: i32 = 0;
-    for (b.placed) |p| sum += if (p.grow > 0) p.least else p.base;
-    return sum;
-}
-
-fn placeColumns(b: *Browser, room: i32) void {
-    for (b.placed) |*p| {
-        p.fixed = p.grow == 0;
-        p.width = p.base;
-    }
-    // Those that would get too narrow do not take part in the next round.
-    var again = true;
-    while (again) {
-        again = false;
-        var left = room;
-        var parts: i32 = 0;
-        for (b.placed) |p| {
-            left -= if (p.fixed) p.width else p.base;
-            if (!p.fixed) parts += p.grow;
-        }
-        for (b.placed) |*p| if (!p.fixed) {
-            const share: i32 = @intCast(@divTrunc(@as(i64, left) * p.grow, parts));
-            left -= share;
-            parts -= p.grow;
-            p.width = p.base + share;
-            if (p.width < p.least) {
-                p.width = p.least;
-                p.fixed = true;
-                again = true;
-                break;
-            }
-        };
-    }
-    var x = b.area.view.x - b.area.x;
-    for (b.placed, b.widths) |p, *width| {
-        width.* = p.width;
-        if (p.button) |button| button.widget.resize(.init(x, b.header_area.y, p.width, b.header_area.h));
-        x += p.width;
-    }
-}
-
-/// The column that the mouse can make wider or narrower here.
-fn edgeAtMouse(b: *const Browser) ?usize {
-    var found: ?usize = null;
-    var x = b.area.view.x - b.area.x;
-    for (b.placed, 0..) |p, i| {
-        x += p.width;
-        // The last one is as wide as there is room for.
-        if (i + 1 == b.placed.len and b.columnsGrow()) break;
-        if (@abs(app.current.x - x) <= edge_reach) found = i;
-    }
-    return found;
-}
-
-fn pushEdge(b: *Browser, column: usize) void {
-    b.push = .column_edge;
-    app.current.is_click = false;
-    b.resizing = .{
-        .column = column,
-        .x = app.current.x,
-        .width = b.placed[column].width,
-        .next_width = if (column + 1 < b.placed.len) b.placed[column + 1].width else 0,
-    };
-}
-
-fn dragEdge(b: *Browser) void {
-    const r = b.resizing;
-    var by = @max(app.current.x - r.x, min_column - r.width);
-    if (b.columnsGrow()) {
-        // All are as wide as together before, so the next one changes, too.
-        by = @min(by, r.next_width - min_column);
-        for (b.placed) |*p| p.base = p.width;
-        b.placed[r.column + 1].setBase(r.next_width - by);
-    }
-    b.placed[r.column].setBase(r.width + by);
-    b.group.widget.relayout();
-    b.group.widget.redraw();
-}
-
-/// Not above the vertical scrollbar, where nothing of the header is seen.
-fn onHeader(b: *const Browser) bool {
-    var seen = b.header_area;
-    seen.w = b.area.view.w;
-    return Widget.eventInside(seen);
-}
-
 fn setEdgeCursor(b: *Browser) void {
-    b.group.widget.cursor = if (b.onHeader() and b.edgeAtMouse() != null) .we else null;
+    b.group.widget.cursor = if (b.heads.isBelowMouse(&b.area) and b.heads.edgeAtMouse(&b.area) != null) .we else null;
 }
 
 /// That of the item, or else that of the browser.
@@ -369,13 +201,6 @@ fn showRowTooltip(b: *Browser) Error!void {
         return Tooltip.enter(w, place, row.tooltip);
     };
     Tooltip.enter(w, .{}, "");
-}
-
-fn sendToHeader(b: *Browser, e: Event) bool {
-    for (b.placed) |p| if (p.button) |button| {
-        if (Widget.eventInside(button.widget.rect)) return button.widget.send(e);
-    };
-    return false;
 }
 
 /// How the functions in walk.zig see it.
@@ -687,11 +512,9 @@ fn measure(w: *const Widget) Error!Widget.Size {
     const line = b.row_height orelse @as(i32, @intFromFloat(s.get(.text_size) + s.get(.leading) + 0.5));
     const inside = s.get(.box).inset(w.flags, .sized(1000, 1000));
     const text: i32 = @intFromFloat(@ceil(digit * @as(f32, @floatFromInt(b.columns))));
-    var wanted: i32 = 0;
-    for (b.placed) |p| wanted += p.wanted;
     return .{
-        .w = @max(text, wanted) + Scrollbar.thickness + 1000 - inside.w,
-        .h = line * b.rows + try b.headerHeight() + 1000 - inside.h,
+        .w = @max(text, b.heads.wantedWidth()) + Scrollbar.thickness + 1000 - inside.w,
+        .h = line * b.rows + try b.heads.height() + 1000 - inside.h,
     };
 }
 
@@ -705,10 +528,10 @@ fn layout(w: *Widget) Error!void {
         w.redraw();
     }
     var inside = w.style.get(.box).inset(w.flags, .sized(w.rect.w, w.rect.h));
-    const high = @min(try b.headerHeight(), inside.h);
-    b.header_area = .init(inside.x, inside.y, inside.w, high);
+    const high = @min(try b.heads.height(), inside.h);
+    b.heads.strip = .init(inside.x, inside.y, inside.w, high);
     inside.setTop(inside.y + high);
-    if (b.placed.len > 0) b.extent.w = b.columnsWidth();
+    if (b.heads.list.len > 0) b.extent.w = b.heads.leastWidth();
     b.area.arrange(inside, b.extent);
     if (!b.area.view.isEmpty()) if (b.wanted_in_view) |wanted| {
         b.wanted_in_view = null;
@@ -717,7 +540,7 @@ fn layout(w: *Widget) Error!void {
             b.area.arrange(inside, b.extent);
         };
     };
-    b.placeColumns(b.area.content.w);
+    b.heads.place(&b.area);
     b.first_visible = try walk.seek(b.rowsOf(), b.first_visible, b.area.y);
     try b.placeLive();
     for (b.group.children.items) |child| {
@@ -732,7 +555,7 @@ fn measureRows(b: *Browser) Error!void {
     const style = b.group.widget.style;
     const rows = b.rowsOf();
     // The width does not matter if there are columns.
-    const measures = b.row_height == null or (b.placed.len == 0 and b.area.horizontal != .never);
+    const measures = b.row_height == null or (b.heads.list.len == 0 and b.area.horizontal != .never);
     b.has_boxes = if (rows.uniform() != null) false else for (0..rows.children(&.{}) orelse 0) |i| {
         if (rows.children(&.{@intCast(i)}) != null) break true;
     } else false;
@@ -837,15 +660,13 @@ fn handleEvent(b: *Browser, e: Event) Error!bool {
         .focus_change => return true,
         .enter, .move => {
             b.setEdgeCursor();
-            if (b.area.send(e) or (b.onHeader() and b.sendToHeader(e)) or try b.sendToRow(e)) return true;
+            if (b.area.send(e) or (b.heads.isBelowMouse(&b.area) and b.heads.send(e)) or try b.sendToRow(e)) return true;
             _ = Widget.handleDefault(w, e);
             try b.showRowTooltip();
             return true;
         },
         .shortcut => {
-            for (b.placed) |p| if (p.button) |button| {
-                if (w.reallyVisible() and button.widget.send(e)) return true;
-            };
+            if (w.reallyVisible() and b.heads.sendShortcut()) return true;
             if (b.source != null or !w.reallyVisible()) return false;
             var it = b.first_visible;
             while (it) |m| : (it = try b.next(m)) {
@@ -859,8 +680,9 @@ fn handleEvent(b: *Browser, e: Event) Error!bool {
         .mouse_wheel => return b.area.send(e) or b.area.turn(app.current.dx, app.current.dy),
         .push => {
             if (w.isPushed()) return true;
-            if (b.onHeader()) {
-                b.pushEdge(b.edgeAtMouse() orelse return b.sendToHeader(e));
+            if (b.heads.isBelowMouse(&b.area)) {
+                b.heads.pushEdge(b.heads.edgeAtMouse(&b.area) orelse return b.heads.send(e));
+                b.push = .column_edge;
                 return true;
             }
             if (!Widget.eventInside(b.area.view)) return b.area.send(e);
@@ -874,7 +696,11 @@ fn handleEvent(b: *Browser, e: Event) Error!bool {
             return true;
         },
         .drag => {
-            if (b.push == .column_edge) b.dragEdge() else try b.dragged();
+            if (b.push == .column_edge) {
+                b.heads.dragEdge();
+                w.relayout();
+                w.redraw();
+            } else try b.dragged();
             return true;
         },
         .release => {
@@ -1063,28 +889,8 @@ fn draw(w: *Widget, c: *Canvas) Error!void {
         try b.drawRows(c);
         b.items.widget.damage = .{};
     }
-    try b.drawHeader(c, own);
+    try b.heads.draw(c, &b.area, w, own);
     try b.area.draw(c, own);
-}
-
-fn drawHeader(b: *Browser, c: *Canvas, own: bool) Error!void {
-    const strip = b.header_area;
-    if (strip.h <= 0) return;
-    const view = b.area.view;
-    var x = view.x;
-    {
-        try c.pushClip(.init(view.x, strip.y, view.w, strip.h));
-        defer c.popClip();
-        for (b.placed) |p| {
-            const w = &(p.button orelse continue).widget;
-            x = @min(w.rect.right(), view.right());
-            if (own) w.damage = .{ .all = true, .expose = true };
-            if (w.damage.any()) try Group.drawChild(w, c);
-        }
-    }
-    if (!own) return;
-    c.color = b.group.widget.style.get(.button_color);
-    c.fillRect(.init(x, strip.y, strip.right() - x, strip.h));
 }
 
 fn drawRows(b: *Browser, c: *Canvas) Error!void {
@@ -1104,13 +910,13 @@ fn drawRows(b: *Browser, c: *Canvas) Error!void {
         const is_current = if (b.current) |current| current.eql(&m) else false;
         {
             // Columns begin at the same place on all levels.
-            if (b.widths.len > 0) b.widths[0] -= left;
-            defer if (b.widths.len > 0) {
-                b.widths[0] += left;
+            if (b.heads.widths.len > 0) b.heads.widths[0] -= left;
+            defer if (b.heads.widths.len > 0) {
+                b.heads.widths[0] += left;
             };
             const outer = label_text.column_widths;
             defer label_text.column_widths = outer;
-            label_text.column_widths = b.widths;
+            label_text.column_widths = b.heads.widths;
             const selected = if (b.multiple) v.flags.selected else is_current;
             if (b.isLive(v)) {
                 if (selected) {

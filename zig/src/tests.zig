@@ -1363,10 +1363,14 @@ test "layout: every kind of widget gets the size it measures" {
     const help: *fltk.HelpView = try .create(g, .{}, "");
     help.rows = 4;
     const colors: *fltk.ColorMap = try .create(g, .{}, "");
+    const table: *fltk.Table = try .create(g, .{}, "");
+    try table.setColumns(&.{ .{ .label = "One", .width = 50 }, .{ .label = "Two", .width = 60 } });
+    table.rows = 3;
     const belongs: *fltk.Label = try .create(g, "Belongs to it", &check.widget);
     const leads: *fltk.Label = try .createLeading(g, "In front:", &check.widget);
     const cells = [_]fltk.layout.Cell{
         fixed(colors),
+        fixed(table),
         fixed(belongs),
         fixed(leads),
         fixed(help),
@@ -1884,7 +1888,7 @@ test "columns are at the same place on all levels" {
     try b.setColumns(&.{ .{ .width = 100 }, .{ .width = 60 }, .{ .width = 60 } });
     try window.show();
     try app.check();
-    try expectEqual(0, b.header_area.h);
+    try expectEqual(0, b.heads.strip.h);
     try expectEqual(null, b.header(0));
     const deep = firstInk(window, 102, 160, 42, 61).?;
     try expectEqual(deep, firstInk(window, 102, 160, 62, 81).?);
@@ -1914,9 +1918,9 @@ test "the header of a browser" {
     try window.show();
     try s.headless.post(window, .focus_in);
     try app.check();
-    try expectEqual(b.area.view.y, b.header_area.bottom());
+    try expectEqual(b.area.view.y, b.heads.strip.bottom());
     try expect(!b.area.horizontal_bar.slider.widget.visible());
-    const y = b.header_area.y + 5;
+    const y = b.heads.strip.y + 5;
     const left = b.area.view.x;
 
     // Clicks, also when double, are only for the column.
@@ -1991,7 +1995,7 @@ test "the header of a browser" {
 
     try b.setColumns(&.{});
     try app.check();
-    try expectEqual(0, b.header_area.h);
+    try expectEqual(0, b.heads.strip.h);
     // The callback may destroy the browser.
     try b.setColumns(&.{.{ .label = "One", .width = 100 }});
     b.group.widget.setCallback(destroyIt, null);
@@ -2028,7 +2032,7 @@ test "the mouse pointer" {
     try moveTo(&s, window, 50, 10);
     try expectEqual(.default, cursor.*);
 
-    const y = b.group.widget.rect.y + b.header_area.y + 5;
+    const y = b.group.widget.rect.y + b.heads.strip.y + 5;
     const edge = b.area.view.x + 100;
     try moveTo(&s, window, edge, y);
     try expectEqual(.we, cursor.*);
@@ -2150,7 +2154,7 @@ test "tooltips of parts of widgets" {
     try expectEqual(null, fltk.Tooltip.shown());
     try moveTo(&s, window, 12, 42);
     try expectText("card", tipText().?);
-    try moveTo(&s, window, 50, 160 + b.header_area.y + 5);
+    try moveTo(&s, window, 50, 160 + b.heads.strip.y + 5);
     try expectText("header", tipText().?);
     const top = 160 + b.area.view.y;
     try moveTo(&s, window, 50, top + 5);
@@ -7111,4 +7115,406 @@ test "labels and pages from right to left" {
     const a = try fltk.label.measureWith(.helvetica, 14, "\u{5d0}\u{5d1} ab @b;\u{5d2}@n; &cd", 1000, flags);
     const b = try fltk.label.measureWith(.helvetica, 14, "cd @b;\u{5d2}@n; ab \u{5d0}\u{5d1}", 1000, flags);
     try expect(@abs(a.w - b.w) <= 1 and a.h == b.h);
+}
+
+/// Cells are "row,column". Remembers which were asked for.
+const TestTable = struct {
+    count: usize,
+    heights: ?[]const i32 = null,
+    asked: usize = 0,
+    last_row: usize = 0,
+    last_column: usize = 0,
+    text: [40]u8 = undefined,
+    special: ?[2]usize = null,
+
+    fn from(context: *anyopaque) *TestTable {
+        return @ptrCast(@alignCast(context));
+    }
+    fn rows(context: *anyopaque) usize {
+        return from(context).count;
+    }
+    fn cell(context: *anyopaque, row: usize, column: usize) error{OutOfMemory}!fltk.Table.Cell {
+        const m = from(context);
+        m.asked += 1;
+        m.last_row = @max(m.last_row, row);
+        m.last_column = @max(m.last_column, column);
+        const text = std.fmt.bufPrint(&m.text, "{d},{d}", .{ row, column }) catch unreachable;
+        if (m.special) |s| if (s[0] == row and s[1] == column) return .{ .text = "a\tb\n@c", .color = .rgb(1, 2, 3) };
+        return .{ .text = text };
+    }
+    fn height(context: *anyopaque, row: usize) i32 {
+        return from(context).heights.?[row];
+    }
+    fn source(m: *TestTable) fltk.Table.Source {
+        const even: *const fltk.Table.Source.VTable = &.{ .rows = rows, .cell = cell };
+        const uneven: *const fltk.Table.Source.VTable = &.{ .rows = rows, .cell = cell, .height = height };
+        return .{ .context = m, .vtable = if (m.heights == null) even else uneven };
+    }
+};
+
+fn rowsSelected(t: *const fltk.Table, buffer: []usize) []usize {
+    var n: usize = 0;
+    var it = t.nextSelected(0);
+    while (it) |row| : (it = t.nextSelected(row + 1)) {
+        buffer[n] = row;
+        n += 1;
+    }
+    return buffer[0..n];
+}
+
+test "a table only asks for the cells that are seen" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(300, 200, "test");
+    defer window.destroy();
+    var model: TestTable = .{ .count = 1_000_000 };
+    const t: *fltk.Table = try .create(&window.group, .init(0, 0, 300, 200), "");
+    t.row_height = 20;
+    var columns: [100]fltk.Table.Column = @splat(.{ .width = 100 });
+    try t.setColumns(&columns);
+    try t.setSource(model.source());
+    _ = try t.group.widget.measure();
+    try expectEqual(0, model.asked);
+    try window.show();
+    try s.headless.post(window, .focus_in);
+    try app.check();
+    // Once for each cell.
+    const most = 10 * 3;
+    model.asked = 0;
+    t.group.widget.redraw();
+    try app.check();
+    try expectEqual(most, model.asked);
+    try expect(model.last_row < 10 and model.last_column < 3);
+    // Anywhere in it.
+    model.asked = 0;
+    t.reveal(500_000);
+    try app.check();
+    try expect(model.asked <= most and model.last_row >= 500_000 and model.last_row < 500_010);
+    t.area.scrollBy(1000, 0);
+    try app.check();
+    try expect(model.last_column >= 10 and model.last_column < 14);
+    // The keys, too.
+    model.asked = 0;
+    try hold(&s, window, .end, .{});
+    try expectEqual(999_999, t.current.?);
+    try hold(&s, window, .up, .{});
+    try expectEqual(999_998, t.current.?);
+    try expect(model.asked <= 2 * most);
+    // More than there are pixels for does no harm.
+    model.count = 60_000_000;
+    try t.rowsChanged();
+    try app.check();
+    try expectEqual(999_998, t.current.?);
+    try expect(t.full_height > 1 << 29 and t.full_height <= 1 << 30);
+    try hold(&s, window, .end, .{});
+    try expectEqual(t.shown - 1, t.current.?);
+    try expect(t.shown < 60_000_000);
+    t.reveal(59_999_999);
+    try app.check();
+}
+
+test "colors in a table" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(300, 200, "test");
+    defer window.destroy();
+    var model: TestTable = .{ .count = 5, .special = .{ 1, 1 } };
+    const t: *fltk.Table = try .create(&window.group, .init(0, 0, 300, 200), "");
+    t.row_height = 20;
+    t.stripe_color = .rgb(9, 9, 9);
+    try t.setColumns(&.{ .{ .width = 100 }, .{ .width = 100, .color = .rgb(7, 7, 7) } });
+    try t.setSource(model.source());
+    _ = t.selectOnly(3);
+    try window.show();
+    try app.check();
+    const v = t.area.view;
+    // At the upper left corner of a cell there is no text.
+    const Look = struct { row: i32, x: i32, color: fltk.Color };
+    for ([_]Look{
+        .{ .row = 0, .x = 1, .color = .white },
+        .{ .row = 1, .x = 1, .color = .rgb(9, 9, 9) },
+        .{ .row = 0, .x = 101, .color = .rgb(7, 7, 7) },
+        // The cell goes before the column, and the selection before all.
+        .{ .row = 1, .x = 101, .color = .rgb(1, 2, 3) },
+        .{ .row = 3, .x = 1, .color = .windows_blue },
+        .{ .row = 3, .x = 101, .color = .windows_blue },
+        // Right of the columns and below the rows.
+        .{ .row = 1, .x = 201, .color = .rgb(9, 9, 9) },
+        .{ .row = 5, .x = 101, .color = .white },
+    }) |look| {
+        const pixel = window.surface.at(@intCast(v.x + look.x), @intCast(v.y + 20 * look.row + 1));
+        try expectEqual(look.color.pixel(), pixel & 0xffffff);
+    }
+    t.setColumnColors(1, .rgb(5, 5, 5), null);
+    try app.check();
+    try expectEqual(0x050505, window.surface.at(@intCast(v.x + 101), @intCast(v.y + 1)) & 0xffffff);
+}
+
+test "selecting and copying rows of a table" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(300, 200, "test");
+    defer window.destroy();
+    var model: TestTable = .{ .count = 100, .special = .{ 4, 0 } };
+    const t: *fltk.Table = try .create(&window.group, .init(0, 0, 300, 200), "");
+    t.row_height = 20;
+    t.multiple = true;
+    try t.setColumns(&.{ .{ .width = 100 }, .{ .width = 100 } });
+    try t.setSource(model.source());
+    t.group.widget.setCallback(countCall, null);
+    try window.show();
+    try s.headless.post(window, .focus_in);
+    try app.check();
+    const x = t.area.view.x + 110;
+    const y = t.area.view.y + 10;
+    var buffer: [100]usize = undefined;
+
+    calls = 0;
+    try single(&s, window, x, y + 40, .{});
+    try expectEqual(1, calls);
+    try expectEqual(.selected, t.reason);
+    try expectEqual(1, t.chosen_column);
+    try single(&s, window, x, y + 80, .{ .shift = true });
+    try expectEqualSlices(usize, &.{ 2, 3, 4 }, rowsSelected(t, &buffer));
+    try single(&s, window, x, y + 60, ctrl);
+    try expectEqualSlices(usize, &.{ 2, 4 }, rowsSelected(t, &buffer));
+    // Tabs and lines within a cell would make more cells of it.
+    const text = try t.selectedText(testing.allocator);
+    defer testing.allocator.free(text);
+    try testing.expectEqualStrings("2,0\t2,1\na b @c\t4,1\n", text);
+    try hold(&s, window, .char('c'), ctrl);
+    try testing.expectEqualStrings(text, s.headless.clipboards.get(.clipboard).items);
+
+    // Rows come and go, and the same ones stay selected.
+    model.count = 103;
+    try t.rowsInserted(3, 3);
+    try expectEqualSlices(usize, &.{ 2, 7 }, rowsSelected(t, &buffer));
+    try expectEqual(6, t.current.?);
+    model.count = 101;
+    try t.rowsRemoved(0, 2);
+    try expectEqualSlices(usize, &.{ 0, 5 }, rowsSelected(t, &buffer));
+    model.count = 98;
+    try t.rowsRemoved(3, 3);
+    try expectEqualSlices(usize, &.{0}, rowsSelected(t, &buffer));
+    try expectEqual(3, t.current.?);
+    model.count = 1;
+    try t.rowsChanged();
+    try expectEqual(null, t.current);
+
+    model.count = 100;
+    try t.rowsChanged();
+    _ = t.selectOnly(null);
+    calls = 0;
+    try hold(&s, window, .char('a'), ctrl);
+    try expectEqual(100, rowsSelected(t, &buffer).len);
+    try expectEqual(1, calls);
+    try hold(&s, window, .char('a'), .{ .ctrl = true, .shift = true });
+    try expectEqual(0, rowsSelected(t, &buffer).len);
+    try hold(&s, window, .home, .{});
+    try hold(&s, window, .down, .{ .shift = true });
+    try hold(&s, window, .down, ctrl);
+    try expectEqualSlices(usize, &.{ 0, 1 }, rowsSelected(t, &buffer));
+    try hold(&s, window, .char(' '), .{});
+    try expectEqualSlices(usize, &.{ 0, 1, 2 }, rowsSelected(t, &buffer));
+    try hold(&s, window, .page_down, .{});
+    try expect(t.current.? > 8 and t.area.y > 0);
+
+    // A double click, after which the table may be gone.
+    try app.check();
+    t.multiple = false;
+    _ = t.selectOnly(null);
+    t.area.scrollTo(0, 0);
+    try app.check();
+    t.group.widget.when = .{ .not_changed = true };
+    t.group.widget.setCallback(destroyIt, null);
+    try s.headless.click(window, x, y);
+    try app.check();
+    try s.headless.click(window, x, y);
+    try app.check();
+    try expectEqual(0, window.group.children.items.len);
+}
+
+test "rows of a table with different heights" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(300, 120, "test");
+    defer window.destroy();
+    var heights: [50]i32 = undefined;
+    for (&heights, 0..) |*h, i| h.* = if (i % 5 == 1 or i == 0) 0 else 10 + @as(i32, @intCast(i));
+    var model: TestTable = .{ .count = heights.len, .heights = &heights };
+    const t: *fltk.Table = try .create(&window.group, .init(0, 0, 300, 120), "");
+    t.multiple = true;
+    try t.setColumns(&.{.{ .width = 100 }});
+    try t.setSource(model.source());
+    try window.show();
+    try s.headless.post(window, .focus_in);
+    try app.check();
+    var sum: i32 = 0;
+    for (heights) |h| sum += h;
+    try expectEqual(sum, t.full_height);
+    // Hidden ones are skipped by the keys and the mouse, and cannot be selected with others.
+    try single(&s, window, t.area.view.x + 5, t.area.view.y + 2, .{});
+    try expectEqual(2, t.current.?);
+    for (0..3) |_| try hold(&s, window, .down, .{});
+    try expectEqual(5, t.current.?);
+    try hold(&s, window, .down, .{ .shift = true });
+    var buffer: [50]usize = undefined;
+    try expectEqualSlices(usize, &.{ 5, 7 }, rowsSelected(t, &buffer));
+    // A row far away is completely seen after this, and nothing below it.
+    t.reveal(40);
+    try app.check();
+    var y: i32 = 0;
+    for (heights[0..41]) |h| y += h;
+    try expectEqual(y, t.area.y + t.area.view.h);
+    try hold(&s, window, .end, .{});
+    try expectEqual(49, t.current.?);
+    try hold(&s, window, .page_up, .{});
+    try expect(t.current.? < 49 and heights[t.current.?] > 0);
+}
+
+test "sorting and resizing the columns of a table" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(0, 0, "test");
+    defer window.destroy();
+    var model: TestTable = .{ .count = 100 };
+    const t: *fltk.Table = try .create(&window.group, .{}, "");
+    try t.setColumns(&.{ .{ .label = "One", .width = 100 }, .{ .label = "Two", .width = 60 } });
+    try t.setSource(model.source());
+    t.sorts = true;
+    t.group.widget.setCallback(countCall, null);
+    const size = try t.group.widget.measure();
+    try window.group.setLayout(fltk.layout.column(&.{fltk.layout.grow(t)}), .{ .border = 0 });
+    try window.show();
+    try app.check();
+    // It has exactly the room that it wants.
+    try expect(!t.area.horizontal_bar.slider.widget.visible());
+    try expectEqual(16 * 10, t.area.view.h);
+    const x = t.area.view.x;
+    const y = t.heads.strip.y + 5;
+    calls = 0;
+    try single(&s, window, x + 120, y, .{});
+    try expectEqual(.column, t.reason);
+    try expectEqual(fltk.Table.Sorted{ .column = 1 }, t.sorted.?);
+    try single(&s, window, x + 120, y, .{});
+    try expectEqual(fltk.Table.Sorted{ .column = 1, .descending = true }, t.sorted.?);
+    try single(&s, window, x + 20, y, .{});
+    try expectEqual(fltk.Table.Sorted{ .column = 0 }, t.sorted.?);
+    try expectEqual(3, calls);
+    try expectEqual(null, t.current);
+    // Dragging the edge.
+    try mouse(&s, window, x + 100, y, true);
+    try moveTo(&s, window, x + 80, y);
+    try mouse(&s, window, x + 80, y, false);
+    try expectEqual(80, t.columnWidth(0));
+    try expectEqual(3, calls);
+    try expectEqual(size, try t.group.widget.measure());
+}
+
+test "rows of a table come and go at random" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(200, 100, "test");
+    defer window.destroy();
+    const gpa = testing.allocator;
+    // What is selected, by row.
+    var wanted: std.ArrayList(bool) = .empty;
+    defer wanted.deinit(gpa);
+    var model: TestTable = .{ .count = 0 };
+    const t: *fltk.Table = try .create(&window.group, .init(0, 0, 200, 100), "");
+    t.multiple = true;
+    try t.setColumns(&.{.{ .width = 50 }});
+    try t.setSource(model.source());
+    try window.show();
+    var prng: std.Random.DefaultPrng = .init(4);
+    const random = prng.random();
+    for (0..2000) |_| {
+        const at = random.uintAtMost(usize, wanted.items.len);
+        switch (random.uintLessThan(u8, 4)) {
+            0 => {
+                const n = random.uintLessThan(usize, 90);
+                for (0..n) |_| try wanted.insert(gpa, at, false);
+                model.count = wanted.items.len;
+                try t.rowsInserted(at, n);
+            },
+            1 => {
+                const n = random.uintAtMost(usize, @min(80, wanted.items.len - at));
+                for (0..n) |_| _ = wanted.orderedRemove(at);
+                model.count = wanted.items.len;
+                try t.rowsRemoved(at, n);
+            },
+            2 => if (at < wanted.items.len) {
+                wanted.items[at] = !wanted.items[at];
+                try expect(t.setSelected(at, wanted.items[at]));
+                t.setCurrent(at);
+            },
+            else => try app.check(),
+        }
+        try expectEqual(wanted.items.len, t.count);
+        for (wanted.items, 0..) |on, row| try expectEqual(on, t.isSelected(row));
+        var it = t.nextSelected(0);
+        for (wanted.items, 0..) |on, row| if (on) {
+            try expectEqual(row, it.?);
+            it = t.nextSelected(row + 1);
+        };
+        try expectEqual(null, it);
+        if (t.current) |row| try expect(row < t.count);
+    }
+}
+
+test "text that is too wide for its column in a table" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(300, 100, "test");
+    defer window.destroy();
+    const Model = struct {
+        fn rows(_: *anyopaque) usize {
+            return 5;
+        }
+        fn cell(_: *anyopaque, row: usize, _: usize) error{OutOfMemory}!fltk.Table.Cell {
+            return .{
+                .text = switch (row) {
+                    0 => "1000000",
+                    1 => "1000000000000",
+                    2 => "\u{5d0}\u{5d1}\u{5d2}\u{5d3}\u{5d4}\u{5d5}\u{5d6}\u{5d7}\u{5d8}\u{5d9}\u{5da}\u{5db}\u{5dc}",
+                    // These are only text here.
+                    3 => "@B1;&",
+                    else => "",
+                },
+            };
+        }
+    };
+    const t: *fltk.Table = try .create(&window.group, .init(0, 0, 300, 100), "");
+    t.row_height = 20;
+    try t.setColumns(&.{.{ .width = 60, .alignment = .right }});
+    try t.setSource(.{ .context = t, .vtable = &.{ .rows = Model.rows, .cell = Model.cell } });
+    try window.show();
+    try app.check();
+    const x: u32 = @intCast(t.area.view.x);
+    const y: u32 = @intCast(t.area.view.y);
+    // The one that fits is at the right. The other one starts at the left, with the 1.
+    try expect(firstInk(window, x, x + 60, y, y + 19).? > x + 8);
+    const start = firstInk(window, x, x + 60, y + 20, y + 39).?;
+    try expect(start >= x + 3 and start < x + 8);
+    // Only dots at the end, which are low.
+    try expectEqual(null, firstInk(window, x + 48, x + 60, y + 20, y + 30));
+    try expect(firstInk(window, x + 48, x + 60, y + 30, y + 39) != null);
+    // Hebrew has the dots at the left.
+    try expectEqual(null, firstInk(window, x, x + 12, y + 40, y + 50));
+    try expect(firstInk(window, x, x + 12, y + 50, y + 59) != null);
+    // As wide as in the text field, which has no codes either.
+    const literal: i32 = @intFromFloat(try app.fonts.width(.helvetica, 12, "@B1;&"));
+    const at: i32 = @intCast(firstInk(window, x, x + 60, y + 60, y + 79).?);
+    try expect(@abs(@as(i32, @intCast(x)) + 57 - literal - at) <= 2);
+    try expectEqual(null, firstInk(window, x, x + 60, y + 81, y + 90));
+    // Without room for anything.
+    try t.setColumns(&.{.{ .width = 0, .alignment = .right }});
+    try app.check();
 }

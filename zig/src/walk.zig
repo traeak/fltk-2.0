@@ -4,7 +4,7 @@
 // see COPYING at the top of the repository.
 
 //! Goes through the rows of a list or tree to find those that can be seen,
-//! without looking at all of them. Browser draws with this.
+//! without looking at all of them. Browser and Table draw with this.
 //!
 //! The functions take anything that knows the rows:
 //!

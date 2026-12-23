@@ -4,7 +4,7 @@ A Zig library with the widget model and the look of FLTK 2. The C++ sources in
 the rest of this repository are what it is ported from.
 
     zig build                 # examples, in zig-out/bin
-    zig build run-hello       # also run-button, run-nine_patch, run-widgets, run-controls
+    zig build run-hello       # also run-button, run-nine_patch, run-widgets, run-controls, run-table
     zig build test            # needs no display
 
 Windows are shown with Xlib on Linux and BSD, or with SDL 3 on any system:
@@ -249,6 +249,41 @@ The up and down keys go from row to row and stay with the same widget in it.
 `browser.find(widget)` tells which row a widget is in. A callback must not destroy its own
 row at once; see examples/browser.zig.
 
+## Tables
+
+A `Table` has no widgets in it. It asks the program for the number of rows, and for the text and look of a
+cell only when that has to be drawn, so a million rows cost no more to draw than those in view:
+
+```zig
+fn rows(context: *anyopaque) usize { ... }
+fn cell(context: *anyopaque, row: usize, column: usize) error{OutOfMemory}!fltk.Table.Cell {
+    return .{ .text = ..., .text_color = if (is_late) .red else null };
+}
+...
+try table.setColumns(&.{
+    .{ .label = "Name", .width = 90, .grow = 1 },
+    .{ .label = "Price", .width = 70, .alignment = .right, .color = .rgb(230, 245, 230) },
+});
+try table.setSource(.{ .context = &data, .vtable = &.{ .rows = rows, .cell = cell } });
+```
+
+- A column can have its own text and background color. Those that the program gives for a cell go before
+  them, and the colors of the table and its stripes (`stripe_color`) come last. Selected rows have the
+  selection colors.
+- All rows have one height, or the source has a `height` for each; 0 hides a row. Then the table asks for all
+  heights when the rows changed. It shows up to 2^30 pixels, which is 67 million rows of 16 pixels.
+- The edges in the header can be dragged. With `sorts` a click on a header sets `sorted` and shows an
+  arrow there. The program then sorts its rows, in the callback for the reason `.column`.
+- One row can be selected, or several with `multiple`: with shift, ctrl, ctrl+A and the paging keys. Ctrl+C copies
+  them, with tabs between the cells. `nextSelected` goes through them.
+- The table knows selected rows by their numbers. So call `rowsInserted` or `rowsRemoved` when some
+  come or go, and `rowsChanged` for all else.
+- Text that is too wide for its column is cut at the end, also if it is at the right, and has "…" there. Hebrew and Arabic are cut at the left.
+- `measure` goes by the widths of the columns and `rows`, and asks for no cells.
+
+Cells cannot be edited in place, and there are no widgets in them; a `Browser` can have those.
+See examples/table.zig.
+
 ## Windows
 
 `window.setState` makes a window minimized, maximized, fullscreen or normal again, and
@@ -447,7 +482,7 @@ other programs go away. Set your own handler after `fltk.init` to see them.
   WizardGroup, Window, Button (also as a check, radio, light, highlight, repeat or
   return button), Input (also as an output field or for digits), ValueInput, ValueOutput,
   ValueSlider, Slider, Scrollbar, Dial, ThumbWheel, Clock, ProgressBar, ComboBox,
-  PackedGroup, BarGroup, StatusBar, Browser, TextDisplay (also as an editor), Menu,
+  PackedGroup, BarGroup, StatusBar, Browser, Table, TextDisplay (also as an editor), Menu,
   which is a menu bar, a choice, a menu button, a cycle button or a context menu,
   HelpView, FileInput, AnsiWidget, ColorMap, Label, and the choosers above.
 - Images other than PNG, GIF and JPEG, such as BMP and XPM; moving GIFs, which stay at their
@@ -474,26 +509,3 @@ other programs go away. Set your own handler after `fltk.init` to see them.
 Left out on purpose: SystemMenuBar, which only does something on macOS and is
 called a proof of concept in its own source; forms and GLUT compatibility, OpenGL, old X11 features,
 themes and plugins.
-
-## Planned: a table
-
-A widget for large tables that works like `Browser` in FLTK 2, which goes through
-its items to find those that are visible and only draws them:
-
-- There is no widget per cell. The table asks the program for the number of rows,
-  and for the text and look of a cell only when that cell is in view. A million
-  rows should cost no more to draw than fifty.
-- It remembers the first visible row and goes on from there, down to the bottom
-  edge, and through the columns in the same way. Rows have one height unless the
-  program gives a height for each; a height of 0 hides a row.
-- That walk is in `src/walk.zig`, separate from the drawing. `Browser` uses it for
-  lists and trees.
-- A header with columns that can be resized, and clicks on it for sorting.
-  Scrollbars both ways.
-- Each column can have its own text and background color. A color that the program
-  gives for a single cell goes before that of the column, and that before the
-  colors of the table and its stripes. Selected rows have the selection colors.
-- One or several rows selected, with shift, ctrl+A and the paging keys, and
-  copying them as text. The table keeps the selection, as there are no items to
-  hold it, so the program has to say when rows were added or removed.
-- `measure` goes by the columns and a number of rows, without asking for cells.
