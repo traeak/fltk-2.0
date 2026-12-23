@@ -139,6 +139,9 @@ its items to find those that are visible and only draws them:
   can use it, too.
 - A header with columns that can be resized, and clicks on it for sorting.
   Scrollbars both ways.
+- Each column can have its own text and background color. A color that the program
+  gives for a single cell goes before that of the column, and that before the
+  colors of the table and its stripes. Selected rows have the selection colors.
 - One or several rows selected, with shift, ctrl+A and the paging keys, and
   copying them as text. The table keeps the selection, as there are no items to
   hold it, so the program has to say when rows were added or removed.
