@@ -5102,3 +5102,491 @@ fn lookAtTitle(_: ?*anyopaque) void {
     title_test.height = app.windows.items[0].widget().rect.h;
     title_test.m.key(.escape, .{}) catch unreachable;
 }
+
+// Drag and drop
+
+/// Where in the window a character of the field is.
+fn dropPlace(window: *fltk.Window, i: *fltk.Input, index: usize) !i32 {
+    defer app.dragLeave();
+    const r = i.widget.rect;
+    var first: ?i32 = null;
+    var x = r.x;
+    while (x < r.right()) : (x += 1) {
+        try expect(app.dragOver(window, x, r.y + 12, .text));
+        if (i.drop_at == index) {
+            if (first == null) first = x;
+        } else if (first) |f| return @divTrunc(f + x, 2);
+    }
+    return (first orelse return error.TestUnexpectedResult) + 3;
+}
+
+fn carry(s: *Setup, window: *fltk.Window, from: [2]i32, to: [2]i32, modifiers: fltk.event.Modifiers) !void {
+    try mouse(s, window, from[0], from[1], true);
+    try moveTo(s, window, from[0] + 9, from[1]);
+    try s.headless.post(window, .{ .pointer_move = .{ .x = to[0], .y = to[1], .modifiers = modifiers } });
+    try s.headless.post(window, .{ .button = .{
+        .at = .{ .x = to[0], .y = to[1], .modifiers = modifiers },
+        .button = .left,
+        .down = false,
+        .time_ms = 0,
+    } });
+    try app.check();
+    // Such that the next push is no double click.
+    app.current.is_click = false;
+}
+
+const DropTest = struct {
+    s: Setup,
+    window: *fltk.Window,
+    a: *fltk.Input,
+    b: *fltk.Input,
+
+    /// "one two three", with "two" selected, above "abc".
+    fn start(t: *DropTest) !void {
+        try t.s.start();
+        errdefer fltk.deinit();
+        t.window = try .create(300, 100, "test");
+        errdefer t.window.destroy();
+        t.a = try .create(&t.window.group, .init(0, 0, 300, 24), "");
+        t.b = try .create(&t.window.group, .init(0, 40, 300, 24), "");
+        for ([_]*fltk.Input{ t.a, t.b }) |i| {
+            i.widget.when = .{ .changed = true };
+            i.widget.setCallback(countCall, null);
+        }
+        try t.window.show();
+        try t.s.headless.post(t.window, .focus_in);
+        try t.reset();
+    }
+    fn end(t: *DropTest) void {
+        t.window.destroy();
+        fltk.deinit();
+    }
+    fn reset(t: *DropTest) !void {
+        try t.a.setText("one two three");
+        try t.b.setText("abc");
+        try app.check();
+        try expect(t.a.widget.takeFocus());
+        t.a.select(7, 4);
+        try app.check();
+        calls = 0;
+    }
+    fn dragToEnd(t: *DropTest, to: *fltk.Input, from: i32) !void {
+        try carry(&t.s, t.window, .{ from, 12 }, .{ 290, to.widget.rect.y + 12 }, .{});
+    }
+    /// Drags from the middle of "two".
+    fn drag(t: *DropTest, to: *fltk.Input, index: usize, modifiers: fltk.event.Modifiers) !void {
+        const from = try dropPlace(t.window, t.a, 5);
+        try carry(&t.s, t.window, .{ from, 12 }, .{ try dropPlace(t.window, to, index), to.widget.rect.y + 12 }, modifiers);
+    }
+};
+
+test "dragging selected text within a field and to another" {
+    var t: DropTest = undefined;
+    try t.start();
+    defer t.end();
+    const a = t.a;
+    const b = t.b;
+
+    try t.drag(a, 0, .{});
+    try testing.expectEqualStrings("twoone  three", a.text());
+    try expectEqual(3, a.cursor);
+    try expectEqual(1, calls);
+    try a.undo();
+    try testing.expectEqualStrings("one two three", a.text());
+    try t.reset();
+    try t.drag(a, 13, .{});
+    try testing.expectEqualStrings("one  threetwo", a.text());
+    try expectEqual(13, a.cursor);
+    try a.undo();
+    try testing.expectEqualStrings("one two three", a.text());
+
+    try t.reset();
+    try t.drag(a, 0, .{ .ctrl = true });
+    try testing.expectEqualStrings("twoone two three", a.text());
+
+    // On itself nothing happens, and it stays selected.
+    try t.reset();
+    try t.drag(a, 6, .{});
+    try testing.expectEqualStrings("one two three", a.text());
+    try testing.expectEqualStrings("two", a.selected());
+    try expectEqual(0, calls);
+
+    try t.drag(b, 1, .{});
+    try testing.expectEqualStrings("one two three", a.text());
+    try testing.expectEqualStrings("atwobc", b.text());
+    try expect(b.widget.isFocused());
+    try expectEqual(null, b.drop_at);
+    try expectEqual(1, calls);
+
+    // A click goes to where it is, and then dragging selects.
+    try t.reset();
+    const x = try dropPlace(t.window, a, 5);
+    try mouse(&t.s, t.window, x, 12, true);
+    try app.check();
+    try testing.expectEqualStrings("two", a.selected());
+    try mouse(&t.s, t.window, x, 12, false);
+    try app.check();
+    try expectEqual(5, a.cursor);
+    try expectEqual(5, a.mark);
+    app.current.is_click = false;
+    try t.drag(a, 0, .{});
+    try testing.expectEqualStrings("one t", a.selected());
+}
+
+test "what cannot be dragged or dropped on" {
+    var t: DropTest = undefined;
+    try t.start();
+    defer t.end();
+    const a = t.a;
+    const b = t.b;
+
+    b.read_only = true;
+    const from = try dropPlace(t.window, a, 5);
+    try mouse(&t.s, t.window, from, 12, true);
+    try moveTo(&t.s, t.window, from + 9, 12);
+    try app.check();
+    try expectEqual(.hand, t.s.headless.cursor);
+    try moveTo(&t.s, t.window, from, 52);
+    try app.check();
+    try expectEqual(.no, t.s.headless.cursor);
+    try expectEqual(null, a.drop_at);
+    try mouse(&t.s, t.window, from, 52, false);
+    try app.check();
+    try testing.expectEqualStrings("abc", b.text());
+    b.read_only = false;
+
+    // A field that is not active.
+    b.widget.deactivate();
+    try t.reset();
+    try carry(&t.s, t.window, .{ from, 12 }, .{ from, 52 }, .{});
+    try testing.expectEqualStrings("abc", b.text());
+    b.widget.activate();
+
+    // From one that is only for reading it can be copied.
+    a.read_only = true;
+    try t.reset();
+    try carry(&t.s, t.window, .{ from, 12 }, .{ 2, 12 }, .{});
+    try testing.expectEqualStrings("one two three", a.text());
+    try t.dragToEnd(b, from);
+    try testing.expectEqualStrings("abctwo", b.text());
+    a.read_only = false;
+
+    // Nobody should see what is in there.
+    a.kind = .secret;
+    try t.reset();
+    try carry(&t.s, t.window, .{ from, 12 }, .{ 200, 52 }, .{});
+    try testing.expectEqualStrings("abc", b.text());
+    a.kind = .normal;
+
+    // Only numbers.
+    b.accepts = .integer;
+    try t.reset();
+    try t.dragToEnd(b, from);
+    try testing.expectEqualStrings("abc", b.text());
+}
+
+test "a drag that is canceled, or loses its widgets" {
+    var t: DropTest = undefined;
+    try t.start();
+    defer t.end();
+    const from = try dropPlace(t.window, t.a, 5);
+    try mouse(&t.s, t.window, from, 12, true);
+    try moveTo(&t.s, t.window, from, 52);
+    try app.check();
+    try expect(t.b.drop_at != null);
+    // Other keys do nothing.
+    try press(&t.s, t.window, .none, "x");
+    try app.check();
+    try expect(t.b.drop_at != null);
+    try press(&t.s, t.window, .escape, "\x1b");
+    try app.check();
+    try expect(t.window.isShown());
+    try expectEqual(null, t.b.drop_at);
+    try mouse(&t.s, t.window, from, 52, false);
+    try app.check();
+    try testing.expectEqualStrings("abc", t.b.text());
+    try testing.expectEqualStrings("two", t.a.selected());
+
+    // The source goes away: the text is still dropped.
+    app.current.is_click = false;
+    try mouse(&t.s, t.window, from, 12, true);
+    try moveTo(&t.s, t.window, 200, 52);
+    try app.check();
+    t.a.widget.destroy();
+    try mouse(&t.s, t.window, 200, 52, false);
+    try app.check();
+    try testing.expectEqualStrings("abctwo", t.b.text());
+
+    // The target goes away.
+    try expect(t.b.widget.takeFocus());
+    t.b.select(6, 0);
+    try app.check();
+    app.current.is_click = false;
+    const c: *fltk.Input = try .create(&t.window.group, .init(0, 70, 300, 24), "");
+    try mouse(&t.s, t.window, 10, 52, true);
+    try moveTo(&t.s, t.window, 100, 82);
+    try app.check();
+    try expectEqual(0, c.drop_at);
+    c.widget.destroy();
+    try mouse(&t.s, t.window, 100, 82, false);
+    try app.check();
+    try testing.expectEqualStrings("abctwo", t.b.text());
+
+    // The window goes away.
+    app.current.is_click = false;
+    try mouse(&t.s, t.window, 10, 52, true);
+    try moveTo(&t.s, t.window, 100, 82);
+    try app.check();
+    t.window.hide();
+    try t.window.show();
+    try app.check();
+    try expect(!app.cancelPendingCallback(&t.b.widget));
+    app.current.buttons = 0;
+    try clickIn(&t, 10, 52);
+    try expectEqual(t.b.cursor, t.b.mark);
+}
+
+fn clickIn(t: *DropTest, x: i32, y: i32) !void {
+    try t.s.headless.click(t.window, x, y);
+    try app.check();
+}
+
+test "dragging to another window, and with a dialog in front" {
+    var t: DropTest = undefined;
+    try t.start();
+    defer t.end();
+    const other: *fltk.Window = try .create(200, 50, "other");
+    defer other.destroy();
+    const c: *fltk.Input = try .create(&other.group, .init(0, 0, 200, 24), "");
+    try other.show();
+    try t.s.headless.post(other, .{ .rect = .init(1000, 500, 200, 50) });
+    try app.check();
+    const from = try dropPlace(t.window, t.a, 5);
+    // The events come to the window where the button went down.
+    try carry(&t.s, t.window, .{ from, 12 }, .{ 1100, 510 }, .{});
+    try testing.expectEqualStrings("two", c.text());
+
+    try t.reset();
+    app.setModal(other.widget());
+    try expect(!app.dragOver(t.window, from, 12, .text));
+    try expect(!app.dropped(t.window, from, 12, .{ .text = "x" }));
+    try expect(app.dragOver(other, 10, 10, .text));
+    app.dragLeave();
+    app.setModal(null);
+    try expect(app.dropped(t.window, 290, 12, .{ .text = "x" }));
+    try testing.expectEqualStrings("one two threex", t.a.text());
+}
+
+test "dropping on what is inside of groups" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(300, 200, "test");
+    defer window.destroy();
+    const scroll: *fltk.ScrollGroup = try .create(&window.group, .init(0, 0, 150, 100), "");
+    const first: *fltk.Input = try .create(scroll.content, .init(0, 0, 100, 24), "");
+    const far: *fltk.Input = try .create(scroll.content, .init(0, 300, 100, 24), "");
+    const tabs: *fltk.TabGroup = try .create(&window.group, .init(150, 0, 150, 100));
+    const card: *fltk.Group = try .create(&tabs.group, .init(0, 20, 150, 80), "Card");
+    const inside: *fltk.Input = try .create(card, .init(0, 0, 100, 24), "");
+    const hidden: *fltk.Group = try .create(&tabs.group, .{}, "Other");
+    _ = try fltk.Input.create(hidden, .init(0, 0, 100, 24), "");
+    try window.show();
+    try app.check();
+    try expect(app.dragOver(window, 20, 12, .text));
+    try expectEqual(0, first.drop_at);
+    // Leaves the one, then enters the other.
+    var place: ?[2]i32 = null;
+    for (0..100) |y| if (app.dragOver(window, 170, @intCast(y), .unknown) and inside.drop_at != null) {
+        place = .{ 170, @intCast(y) };
+        break;
+    };
+    try expect(place != null);
+    try expectEqual(null, first.drop_at);
+    try expect(app.dropped(window, place.?[0], place.?[1], .{ .files = &.{ "/a b", "/c" } }));
+    try testing.expectEqualStrings("/a b\n/c", inside.text());
+    try expectEqual(0, app.current.files.len);
+    try expect(!app.dragOver(window, 20, 150, .text));
+    // Cut off.
+    scroll.area.scrollTo(0, 280);
+    try app.check();
+    const y = 312 - scroll.area.y;
+    try expect(y > 24 and y < 100);
+    try expect(app.dragOver(window, 20, y, .text));
+    try expectEqual(0, far.drop_at);
+    app.dragLeave();
+    try expectEqual(null, far.drop_at);
+}
+
+test "dragging text in an editor" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window, const d = try textWindow(&s, 300, 120);
+    defer window.destroy();
+    d.editable = true;
+    d.group.widget.when = .{ .changed = true };
+    d.group.widget.setCallback(countCall, null);
+    try d.setText("first\nsecond\nthird\n");
+    d.select(13, 6);
+    try app.check();
+    calls = 0;
+    const place = struct {
+        fn of(e: *fltk.TextDisplay, at: usize) ![2]i32 {
+            const p = try e.placeOf(at);
+            const r = e.group.widget.rect;
+            const v = e.area.view;
+            const line = e.line_height;
+            return .{
+                r.x + v.x - e.area.x + 4 + @as(i32, @intFromFloat(p.x)),
+                r.y + v.y - e.area.y + @as(i32, @intCast(p.row)) * line + @divTrunc(line, 2),
+            };
+        }
+    };
+    try carry(&s, window, try place.of(d, 8), try place.of(d, 0), .{});
+    try testing.expectEqualStrings("second\nfirst\nthird\n", d.text());
+    try expectEqual(7, d.cursor);
+    try expectEqual(1, calls);
+    try expectEqual(null, d.drop_at);
+    try expect((try d.buffer.undo()) != null);
+    try testing.expectEqualStrings("first\nsecond\nthird\n", d.text());
+    d.select(0, 6);
+    try app.check();
+    try carry(&s, window, try place.of(d, 2), try place.of(d, 19), .{});
+    try testing.expectEqualStrings("second\nthird\nfirst\n", d.text());
+    d.select(0, 6);
+    try app.check();
+    try carry(&s, window, try place.of(d, 2), try place.of(d, 13), .{ .ctrl = true });
+    try testing.expectEqualStrings("second\nthird\nsecondfirst\n", d.text());
+    // A click.
+    d.select(0, 6);
+    try app.check();
+    const at = try place.of(d, 3);
+    try mouse(&s, window, at[0], at[1], true);
+    try mouse(&s, window, at[0], at[1], false);
+    try app.check();
+    try expectEqual(3, d.cursor);
+    try expectEqual(3, d.mark);
+    d.editable = false;
+    try expect(!app.dragOver(window, at[0], at[1], .text));
+    d.editable = true;
+
+    // Held at the edge it scrolls.
+    const lines: [200][5]u8 = @splat("line\n".*);
+    try d.setText(std.mem.asBytes(&lines));
+    try app.check();
+    try expect(app.dragOver(window, 50, 118, .text));
+    const before = d.drop_at.?;
+    for (0..8) |_| try app.wait(0.1);
+    try expect(d.area.y > 0);
+    try expect(d.drop_at.? > before);
+    app.dragLeave();
+    try app.check();
+    const y = d.area.y;
+    try app.wait(0.1);
+    try expectEqual(y, d.area.y);
+}
+
+test "dropping files on fields and choosers" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    {
+        const window: *fltk.Window = try .create(300, 60, "test");
+        defer window.destroy();
+        const f: *fltk.FileInput = try .create(&window.group, .init(0, 0, 300, 50), "");
+        f.group.widget.setCallback(countCall, null);
+        try f.setText("/old");
+        try window.show();
+        try app.check();
+        calls = 0;
+        try expect(app.dropped(window, 100, 40, .{ .files = &.{ "/new/name", "/b" } }));
+        try testing.expectEqualStrings("/new/name", f.text());
+        try expectEqual(1, calls);
+        try expect(app.dropped(window, 299, 40, .{ .text = "s\n" }));
+        try testing.expectEqualStrings("/new/names", f.text());
+    }
+    var fixture: Fixture = try .init();
+    defer fixture.deinit();
+    const window, const f = try chooserWindow(&s, .{ .directory = "/" });
+    defer window.destroy();
+    const sub = try std.fs.path.join(testing.allocator, &.{ fixture.path, "sub" });
+    defer testing.allocator.free(sub);
+    try expect(app.dropped(window, 100, 100, .{ .files = &.{sub} }));
+    try testing.expectEqualStrings(sub, f.directory);
+    const name = "a10.txt";
+    const path = try std.fs.path.join(testing.allocator, &.{ fixture.path, name });
+    defer testing.allocator.free(path);
+    try expect(app.dropped(window, 100, 100, .{ .files = &.{path} }));
+    try testing.expectEqualStrings(fixture.path, f.directory);
+    try testing.expectEqualStrings(name, f.name.text());
+    try expect(f.list.current != null);
+}
+
+test "a target that is hidden or deactivated, and focus after a drop" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(300, 200, "test");
+    defer window.destroy();
+    const i: *fltk.Input = try .create(&window.group, .init(0, 0, 300, 24), "");
+    const d: *fltk.TextDisplay = try .createEditor(&window.group, .init(0, 100, 300, 100), "");
+    try window.show();
+    try s.headless.post(window, .focus_in);
+    try app.check();
+    try expect(app.dragOver(window, 10, 10, .text));
+    i.widget.deactivate();
+    try expectEqual(null, i.drop_at);
+    i.widget.activate();
+    try expect(app.dragOver(window, 10, 190, .text));
+    try expect(d.drop_at != null and d.drop_scrolls);
+    d.group.widget.hide();
+    try expect(d.drop_at == null and !d.drop_scrolls);
+    d.group.widget.show();
+    try app.check();
+    try expect(i.widget.takeFocus());
+    try expect(app.dropped(window, 10, 110, .{ .text = "abc" }));
+    try testing.expectEqualStrings("abc", d.text());
+    try expect(d.group.widget.isFocused());
+}
+
+test "every group passes on what is dragged" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(0, 0, "test");
+    defer window.destroy();
+    const g = &window.group;
+    const tiled: *fltk.TiledGroup = try .create(g, .{});
+    const in_tile: *fltk.Input = try .create(&tiled.group, .{}, "");
+    try tiled.setTiles(fltk.layout.row(&.{fltk.layout.grow(in_tile)}));
+    const bar: *fltk.BarGroup = try .create(g, .init(0, 0, 150, 50), "Bar");
+    const in_bar: *fltk.Input = try .create(&bar.group, .init(0, 0, 100, 24), "");
+    const wizard: *fltk.WizardGroup = try .create(g, .init(0, 0, 150, 40));
+    const page: *fltk.Group = try .create(&wizard.group, .init(0, 0, 150, 40), "");
+    const in_page: *fltk.Input = try .create(page, .init(0, 0, 100, 24), "");
+    const pack: *fltk.PackedGroup = try .create(g, .init(0, 0, 100, 30));
+    const in_pack: *fltk.Input = try .create(&pack.group, .init(0, 0, 100, 24), "");
+    const value: *fltk.ValueInput = try .create(g, .{}, "");
+    const combo: *fltk.ComboBox = try .create(g, .{}, "");
+    try g.setLayout(fltk.layout.column(&.{
+        fltk.layout.fixed(tiled), fltk.layout.fixed(bar),   fltk.layout.fixed(wizard),
+        fltk.layout.fixed(pack),  fltk.layout.fixed(value), fltk.layout.fixed(combo),
+    }), .{});
+    try window.show();
+    try app.check();
+    for ([_]*fltk.Input{ in_tile, in_bar, in_page, in_pack, value.input, combo.input }, 0..) |input, n| {
+        errdefer std.debug.print("group {d}\n", .{n});
+        var x: i32 = 5;
+        var y: i32 = 5;
+        var w: ?*const fltk.Widget = &input.widget;
+        while (w) |v| : (w = if (v.parent) |p| &p.widget else null) if (v.parent != null) {
+            x += v.rect.x;
+            y += v.rect.y;
+        };
+        errdefer std.debug.print("at {d} {d}, {any}\n", .{ x, y, input.widget.rect });
+        try expect(app.dragOver(window, x, y, .text));
+        try expectEqual(0, input.drop_at);
+    }
+    app.dragLeave();
+}

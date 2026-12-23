@@ -134,5 +134,18 @@ fn handle(w: *Widget, e: Event) bool {
         if (app.cancelPendingCallback(w) or w.when.not_changed) w.doCallback();
         return true;
     }
+    switch (e) {
+        // Text goes to the field, as in any other.
+        .dnd_drag => if (app.current.dragged != .text) return !f.input.read_only,
+        .dnd_drop => {
+            if (app.current.files.len == 0) return false;
+            _ = f.input.widget.takeFocus();
+            // That may have called back, and then anything can have happened.
+            if (!f.input.widget.isFocused()) return true;
+            f.input.replace(0, f.text().len, app.current.files[0]) catch |err| app.fail(err);
+            return true;
+        },
+        else => {},
+    }
     return Group.handleWidget(w, e);
 }

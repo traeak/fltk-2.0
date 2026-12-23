@@ -146,6 +146,13 @@ wanted_x: ?f32 = null,
 /// What was selected at the start of dragging.
 drag_start: [2]usize = .{ 0, 0 },
 drag_unit: enum { character, word, line } = .character,
+/// The button went down here, on the selected text. If the mouse moves then that is
+/// dragged, or else the cursor goes here.
+drag_from: ?usize = null,
+/// Where the text would go that is dragged over this.
+drop_at: ?usize = null,
+/// A timeout is set that scrolls while something is held at the edge.
+drop_scrolls: bool = false,
 changed: bool = false,
 /// Is asked for at the end of handling an event, as the text may arrive at once.
 paste_from: ?event.Clipboard = null,
@@ -892,7 +899,8 @@ fn drawText(d: *TextDisplay, c: *Canvas) Error!void {
         c.fillRect(.init(whole.x, v.y, gutter, v.h));
     }
 
-    const cursor: ?Place = if (d.editable and focused) try d.placeOf(d.cursor) else null;
+    const cursor: ?Place = if (d.drop_at) |at| try d.placeOf(at) else if (d.editable and focused) try d.placeOf(d.cursor) else null;
+    const block = d.drop_at == null and (d.cursor_shape == .block or d.overstrike);
     var at = d.lineOfRow(@intCast(@divTrunc(d.area.y, d.line_height)));
     var row = d.firstRow(at.line);
     var y = v.y + d.pixels(row) - d.area.y;
@@ -916,9 +924,9 @@ fn drawText(d: *TextDisplay, c: *Canvas) Error!void {
             const end = if (d.wraps) try l.rowEnd(start, d.counted_for) else l.bytes.len;
             if (y + d.line_height > v.y) {
                 try d.drawRow(c, &l, start, end, base, y, colors, .behind);
-                if (d.cursor_shape == .block or d.overstrike) if (cursor) |p| if (p.row == row) d.drawCursor(c, p.x, y, colors.text.lerp(colors.background, 0.6));
+                if (block) if (cursor) |p| if (p.row == row) d.drawCursor(c, p.x, y, true, colors.text.lerp(colors.background, 0.6));
                 try d.drawRow(c, &l, start, end, base, y, colors, .text);
-                if (d.cursor_shape == .bar and !d.overstrike) if (cursor) |p| if (p.row == row) d.drawCursor(c, p.x, y, colors.text);
+                if (!block) if (cursor) |p| if (p.row == row) d.drawCursor(c, p.x, y, false, colors.text);
             }
             y += d.line_height;
             row += 1;
@@ -928,10 +936,9 @@ fn drawText(d: *TextDisplay, c: *Canvas) Error!void {
     }
 }
 
-fn drawCursor(d: *const TextDisplay, c: *Canvas, x: f32, y: i32, color: Color) void {
+fn drawCursor(d: *const TextDisplay, c: *Canvas, x: f32, y: i32, block: bool, color: Color) void {
     c.color = color;
     const left = d.area.view.x + margin - d.area.x + @as(i32, @intFromFloat(@min(x, 1e9) + 0.5));
-    const block = d.cursor_shape == .block or d.overstrike;
     const width: i32 = if (block) @intFromFloat(@ceil(d.looks[0].ascii['0'])) else 2;
     c.fillRect(.init(if (block) left else left - 1, y, width, d.line_height));
 }
@@ -1014,6 +1021,13 @@ fn drawRow(d: *TextDisplay, c: *Canvas, l: *const Line, start: usize, end: usize
 
 fn handle(w: *Widget, e: Event) bool {
     const d = from(w);
+    if (e == .dnd_drop) {
+        d.setDrop(null);
+        if (!d.editable) return false;
+        _ = w.takeFocus();
+        // That may have called back, and then anything can have happened.
+        if (!w.isFocused()) return true;
+    }
     const old = .{ d.cursor, d.mark };
     const used = d.handleEvent(e) catch |err| used: {
         app.fail(err);
@@ -1022,7 +1036,7 @@ fn handle(w: *Widget, e: Event) bool {
     // These are the only ones that can have moved it. After others the widget
     // may be gone.
     switch (e) {
-        .key, .push, .drag, .release, .timeout, .paste => {},
+        .key, .push, .drag, .release, .timeout, .paste, .dnd_drop => {},
         else => return used,
     }
     if (d.cursor != old[0] or d.mark != old[1] or d.changed) if (d.cursor_callback) |call| call.function(w, call.data);
@@ -1052,12 +1066,21 @@ fn handleEvent(d: *TextDisplay, e: Event) app.Error!bool {
             return true;
         },
         .drag => {
-            if (app.current.button == .left) try d.dragged();
+            if (d.drag_from != null) {
+                if (app.current.is_click) return true;
+                d.drag_from = null;
+                try app.startDrag(w, d.selected());
+            } else if (app.current.button == .left) try d.dragged();
             return true;
         },
         .release => {
             if (w.isPushed()) return true;
             w.removeTimeout();
+            if (d.drag_from) |at| {
+                d.drag_from = null;
+                d.select(at, at);
+                return true;
+            }
             if (app.current.button == .middle) {
                 app.current.is_click = false;
                 if (!d.editable) return true;
@@ -1068,7 +1091,24 @@ fn handleEvent(d: *TextDisplay, e: Event) app.Error!bool {
             return true;
         },
         .timeout => {
-            if (w.isPushed()) try d.dragged();
+            if (d.drop_at != null) try d.scrollForDrop() else if (w.isPushed() and d.drag_from == null) try d.dragged();
+            return true;
+        },
+        .dnd_drag => {
+            if (!d.editable) return false;
+            d.setDrop(try d.placeAtMouse());
+            if (!d.drop_scrolls and d.edgeAtMouse() != 0) {
+                try w.addTimeout(0.3);
+                d.drop_scrolls = true;
+            }
+            return true;
+        },
+        .dnd_leave => {
+            d.setDrop(null);
+            return true;
+        },
+        .dnd_drop => {
+            try d.drop(try d.placeAtMouse());
             return true;
         },
         .paste => {
@@ -1102,9 +1142,65 @@ fn unitAround(d: *const TextDisplay, at: usize) [2]usize {
     }
 }
 
+fn setDrop(d: *TextDisplay, at: ?usize) void {
+    if (at == null and d.drop_scrolls) {
+        d.drop_scrolls = false;
+        d.group.widget.removeTimeout();
+    }
+    if (at == d.drop_at) return;
+    d.drop_at = at;
+    d.group.widget.redraw();
+}
+
+/// Where to scroll while something is dragged: -1 is up, 1 is down.
+fn edgeAtMouse(d: *const TextDisplay) f64 {
+    const v = d.area.view;
+    const y = app.current.y;
+    const edge = @min(d.line_height, @divTrunc(v.h, 4));
+    return if (y < v.y + edge) -1 else if (y >= v.bottom() - edge) 1 else 0;
+}
+
+fn scrollForDrop(d: *TextDisplay) Error!void {
+    d.drop_scrolls = false;
+    const by = d.edgeAtMouse();
+    if (by == 0) return;
+    d.wanted = .nothing;
+    d.area.scrollBy(0, by * @as(f64, @floatFromInt(d.line_height)));
+    d.setDrop(try d.placeAtMouse());
+    try d.group.widget.addTimeout(0.05);
+    d.drop_scrolls = true;
+}
+
+fn drop(d: *TextDisplay, at: usize) Error!void {
+    const w = &d.group.widget;
+    const new = app.current.text;
+    const start = @min(d.cursor, d.mark);
+    const end = @max(d.cursor, d.mark);
+    const moves = app.current.dragged_from == w and !app.current.modifiers.ctrl and std.mem.eql(u8, d.selected(), new);
+    if (!moves) {
+        d.buffer.endStep();
+        try d.edit(at, at, new);
+    } else if (at < start or at > end) {
+        // One change, so that it is undone at once.
+        const between = if (at < start) d.buffer.slice(at, start) else d.buffer.slice(end, at);
+        const parts: [2][]const u8 = if (at < start) .{ new, between } else .{ between, new };
+        const all = try std.mem.concat(app.gpa, u8, &parts);
+        defer app.gpa.free(all);
+        d.buffer.endStep();
+        try d.edit(@min(at, start), @max(at, end), all);
+        const cursor = if (at < start) at + new.len else at;
+        d.select(cursor, cursor);
+    }
+    d.buffer.endStep();
+}
+
 fn pushed(d: *TextDisplay) Error!void {
     const at = try d.placeAtMouse();
-    if (app.current.modifiers.shift) {
+    const m = app.current.modifiers;
+    const on_selected = at >= @min(d.cursor, d.mark) and at < @max(d.cursor, d.mark);
+    d.drag_from = if (on_selected and app.current.clicks == 0 and !m.shift and !m.ctrl and !m.alt and !m.meta) at else null;
+    if (d.drag_from != null) return;
+    if (m.shift) {
         d.drag_unit = .character;
         d.drag_start = .{ d.mark, d.mark };
     } else {

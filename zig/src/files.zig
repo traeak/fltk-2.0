@@ -180,6 +180,38 @@ pub fn list(arena: std.mem.Allocator, io: std.Io, path: []const u8, wanted: Want
     return all.items;
 }
 
+/// The paths in what file managers and others pass on, one file:// address in each
+/// line. Null if it has other addresses, too.
+pub fn fromAddresses(arena: std.mem.Allocator, text: []const u8) error{OutOfMemory}!?[]const []const u8 {
+    var all: std.ArrayList([]const u8) = .empty;
+    var lines = std.mem.tokenizeAny(u8, text, "\r\n\x00");
+    while (lines.next()) |line| {
+        if (line[0] == '#') continue;
+        const scheme = "file:";
+        if (!std.ascii.startsWithIgnoreCase(line, scheme)) return null;
+        var path = line[scheme.len..];
+        // After two slashes comes the name of the computer, mostly empty.
+        if (std.mem.startsWith(u8, path, "//")) path = path[std.mem.indexOfScalarPos(u8, path, 2, '/') orelse return null ..];
+        const decoded = std.Uri.percentDecodeInPlace(try arena.dupe(u8, path));
+        if (decoded.len == 0 or std.mem.indexOfScalar(u8, decoded, 0) != null) return null;
+        try all.append(arena, decoded);
+    }
+    return if (all.items.len > 0) all.items else null;
+}
+
+test "addresses of files" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const all = (try fromAddresses(a, "# two\r\nfile:///tmp/a%20b\r\nfile://host/c%C3%A4\r\nfile:/d\r\n\x00")).?;
+    try std.testing.expectEqual(3, all.len);
+    try std.testing.expectEqualStrings("/tmp/a b", all[0]);
+    try std.testing.expectEqualStrings("/c\xc3\xa4", all[1]);
+    try std.testing.expectEqualStrings("/d", all[2]);
+    for ([_][]const u8{ "", "\r\n", "http://a/b", "file:///a\nhttp://b", "file://", "file:", "file:///a%00b" }) |bad|
+        try std.testing.expectEqual(null, try fromAddresses(a, bad));
+}
+
 pub const Kind = enum { nothing, file, directory, other };
 
 /// Follows links.

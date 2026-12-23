@@ -219,10 +219,33 @@ transparency of a picture. It is drawn again when the size changes. The X11 back
 loads libXext when the first shape is needed; without it the window is a
 rectangle. See examples/shape.zig.
 
+## Drag and drop
+
+Selected text can be dragged from an Input or a TextDisplay to others, and to and from
+other programs. Within one widget it moves, or is copied while ctrl is held; everywhere
+else it is copied. The escape key ends it. A FileInput and the file chooser take files
+from a file manager, and other fields their names.
+
+A widget takes things by returning true for `.dnd_drag`, which it gets each time the mouse
+moves. After that comes either `.dnd_leave` or `.dnd_drop`, with the text in
+`app.current.text` and the paths in `app.current.files`. There is no separate paste, as in
+FLTK 2. To drag something else out, call `app.startDrag(widget, text)` for `.drag`; unlike
+`fltk::dnd()` it returns at once. See examples/drop.zig.
+
+Only text can be dragged out, not files. With SDL 3 it cannot leave the program, as SDL
+has no way to do that, and:
+
+- What is dragged is only known when it is dropped, and other programs are told that it is
+  taken even where it is not.
+- Empty lines in dropped text get lost.
+- Very large texts of other programs do not arrive (3 MB did not, 80 kB did).
+- With Wayland, text can only be dragged within one window.
+
 ## Backends
 
-src/platform.zig is all that a backend has to implement: fifteen functions and an optional one for shapes, plus a
-call to `app.dispatch` for each event. There are X11 (src/X11.zig), SDL 3
+src/platform.zig is all that a backend has to implement: fifteen functions, two optional
+ones for shapes and for dragging to other programs, plus a call to `app.dispatch` for each
+event and to `app.dragOver`, `app.dragLeave` and `app.dropped` for what comes from them. There are X11 (src/X11.zig), SDL 3
 (src/Sdl3.zig) and one without a screen (src/Headless.zig) for tests and
 pictures. Others can be passed to `fltk.init` without changing the library.
 
@@ -262,13 +285,15 @@ other programs go away. Set your own handler after `fltk.init` to see them.
   does not follow the focus; `reveal` scrolls to a widget.
 - Opening the menu bar by tapping alt.
 - Separate monitors with the X11 backend: menus treat them as one screen.
-- With the X11 backend, copying more than the X server takes in one request (it depends on the server,
-  often 16 MB) to other programs. Pasting has no such limit.
+- With the X11 backend, copying or dragging more than the X server takes in one request (it depends on the server,
+  often 16 MB) to other programs. Pasting and dropping has no such limit.
 - From fltkl: the preferences.
 - Watching file descriptors and idle callbacks in the event loop.
 - WM_CLASS, input methods and dead keys with the X11 backend.
 - Showing input methods next to the text cursor with SDL 3.
-- Drag and drop, icons, high DPI scaling.
+- Icons, high DPI scaling.
+- Dragging files or pictures out, and dragging to windows that only have an XdndProxy, such as
+  some desktops.
 - Pictures as mouse cursors: there are only those in `platform.Cursor`. Tooltips for
   the items of an open menu.
 - Text shaping, and falling back to other fonts for missing characters.

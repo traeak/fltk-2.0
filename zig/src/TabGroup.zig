@@ -228,7 +228,7 @@ fn handleEvent(t: *TabGroup, e: Event) Error!bool {
             return true;
         },
         .hide => t.pushed = null,
-        .mouse_wheel => return Widget.eventInside(contents) and card.send(e),
+        .mouse_wheel, .dnd_drag => return Widget.eventInside(contents) and card.send(e),
         .enter, .move => {
             if (Widget.eventInside(contents) and card.send(e)) return true;
             _ = Widget.handleDefault(w, e);

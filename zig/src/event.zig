@@ -6,6 +6,7 @@
 //! What widgets get in handle(), and the details of the current event.
 
 const std = @import("std");
+const Widget = @import("Widget.zig");
 
 pub const Event = enum {
     push,
@@ -30,6 +31,21 @@ pub const Event = enum {
     mouse_wheel,
     /// What app.paste() asked for is in current.text.
     paste,
+    /// Something is dragged over the widget, see current.dragged. True if it would
+    /// take that. The innermost widget that does gets the other two events.
+    dnd_drag,
+    /// It is not over this widget any more, or was not dropped.
+    dnd_leave,
+    /// It was dropped here: current.text, and current.files if it is files. No
+    /// dnd_leave follows.
+    dnd_drop,
+};
+
+pub const Dragged = enum {
+    /// Some systems tell only when it is dropped.
+    unknown,
+    text,
+    files,
 };
 
 pub const Button = enum(u3) { left = 1, middle = 2, right = 3, back = 4, forward = 5 };
@@ -157,6 +173,11 @@ pub const State = struct {
     key_repeated: bool = false,
     /// What the key types, in UTF-8.
     text: []const u8 = "",
+    dragged: Dragged = .unknown,
+    /// The paths that were dropped. Then `text` has them, too, one in each line.
+    files: []const []const u8 = &.{},
+    /// Where the dragged text is from, if that is a widget of this program.
+    dragged_from: ?*Widget = null,
 
     /// The key as one ASCII character, also if held modifiers keep it from
     /// typing that.

@@ -589,15 +589,7 @@ pub fn send(w: *Widget, e: Event) bool {
         app.current.x = saved_x;
         app.current.y = saved_y;
     }
-    var x = app.current.x_root - w.rect.x;
-    var y = app.current.y_root - w.rect.y;
-    var parent = w.parentWidget();
-    while (parent) |p| : (parent = p.parentWidget()) {
-        x -= p.rect.x;
-        y -= p.rect.y;
-    }
-    app.current.x = x;
-    app.current.y = y;
+    w.placeMouse();
 
     switch (e) {
         .focus => {
@@ -657,8 +649,26 @@ pub fn send(w: *Widget, e: Event) bool {
             return false;
         },
         .shortcut => return !w.flags.inactive and w.handle(.shortcut),
+        .dnd_drag => {
+            if (!w.takesEvents() or !w.handle(.dnd_drag)) return false;
+            app.foundDropTarget(w);
+            return true;
+        },
         else => return w.takesEvents() and w.handle(e),
     }
+}
+
+/// Makes the coordinates of the event relative to this widget.
+fn placeMouse(w: *const Widget) void {
+    var x = app.current.x_root - w.rect.x;
+    var y = app.current.y_root - w.rect.y;
+    var parent = w.parent;
+    while (parent) |g| : (parent = g.widget.parent) {
+        x -= g.widget.rect.x;
+        y -= g.widget.rect.y;
+    }
+    app.current.x = x;
+    app.current.y = y;
 }
 
 /// The mouse is inside of the rectangle, which is relative to the widget.
@@ -685,6 +695,7 @@ pub fn takeFocus(w: *Widget) bool {
 }
 
 pub fn throwFocus(w: *Widget) void {
+    app.leaveDropTarget(w);
     w.flags.highlight = false;
     w.flags.focused = false;
     app.forget(w);
@@ -706,6 +717,13 @@ pub fn removeTimeout(w: *Widget) void {
 }
 fn timedOut(data: ?*anyopaque) void {
     const w: *Widget = @ptrCast(@alignCast(data.?));
+    const x = app.current.x;
+    const y = app.current.y;
+    defer {
+        app.current.x = x;
+        app.current.y = y;
+    }
+    w.placeMouse();
     _ = w.handle(.timeout);
 }
 

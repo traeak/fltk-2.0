@@ -34,6 +34,9 @@ is_wayland: bool,
 held: std.StaticBitSet(512) = .empty,
 /// Made when they are first needed.
 cursors: std.EnumArray(platform.Cursor, ?*sdl.Cursor) = .initFill(null),
+/// What another program drops, until all of it is there.
+dropped_files: std.ArrayList([]const u8) = .empty,
+dropped_text: std.ArrayList(u8) = .empty,
 /// When SDL last said that all keys were released, in nanoseconds.
 reset_time: u64 = 0,
 
@@ -107,6 +110,9 @@ fn deinit(context: *anyopaque) void {
     const b = from(context);
     for (b.shown.items) |s| b.gpa.free(s.mask.pixels);
     b.shown.deinit(b.gpa);
+    b.forgetDropped();
+    b.dropped_files.deinit(b.gpa);
+    b.dropped_text.deinit(b.gpa);
     sdl.SDL_QuitSubSystem(sdl.INIT_VIDEO);
     b.gpa.destroy(b);
 }
@@ -451,6 +457,8 @@ fn dispatch(b: *Sdl3, e: *const sdl.Event) void {
         return;
     }
     if (e.type == sdl.EVENT_QUIT) return b.closeAll();
+    if (e.type >= sdl.EVENT_DROP_FILE and e.type <= sdl.EVENT_DROP_POSITION)
+        return b.dispatchDrop(&e.drop) catch |err| app.fail(err);
     const id = switch (e.type) {
         sdl.EVENT_WINDOW_FIRST...sdl.EVENT_WINDOW_CLOSE_REQUESTED,
         sdl.EVENT_KEY_DOWN,
@@ -463,6 +471,8 @@ fn dispatch(b: *Sdl3, e: *const sdl.Event) void {
         => e.window.window_id,
         else => return,
     };
+    // With X11, SDL says nothing more about a dropped text that is very large.
+    if (e.type == sdl.EVENT_MOUSE_BUTTON_DOWN) app.dragLeave();
     // Also for windows that are gone.
     const repeated = b.trackKey(e);
     const s = b.find(id) orelse return;
@@ -513,6 +523,53 @@ fn dispatch(b: *Sdl3, e: *const sdl.Event) void {
         else => return,
     };
     app.dispatch(window, incoming);
+}
+
+/// SDL does not tell what it is before it is dropped, and takes everything itself.
+fn dispatchDrop(b: *Sdl3, e: *const sdl.DropEvent) error{OutOfMemory}!void {
+    switch (e.type) {
+        sdl.EVENT_DROP_BEGIN => b.forgetDropped(),
+        sdl.EVENT_DROP_POSITION => if (b.find(e.window_id)) |s| {
+            const p = at(e.x, e.y);
+            _ = app.dragOver(s.window, p.x, p.y, .unknown);
+        },
+        // SDL frees these soon.
+        sdl.EVENT_DROP_FILE => {
+            const path = try b.gpa.dupe(u8, std.mem.span(e.data orelse return));
+            errdefer b.gpa.free(path);
+            try b.dropped_files.append(b.gpa, path);
+        },
+        // Each line comes separately.
+        sdl.EVENT_DROP_TEXT => {
+            if (b.dropped_text.items.len > 0) try b.dropped_text.append(b.gpa, '\n');
+            try b.dropped_text.appendSlice(b.gpa, std.mem.span(e.data orelse return));
+        },
+        sdl.EVENT_DROP_COMPLETE => {
+            // Something else may be dropped before this returns.
+            var paths = b.dropped_files;
+            b.dropped_files = .empty;
+            var text = b.dropped_text;
+            b.dropped_text = .empty;
+            defer {
+                for (paths.items) |path| b.gpa.free(path);
+                paths.deinit(b.gpa);
+                text.deinit(b.gpa);
+            }
+            const p = at(e.x, e.y);
+            const window = if (b.find(e.window_id)) |s| s.window else null;
+            const what: app.Dropped = if (paths.items.len > 0) .{ .files = paths.items } else .{ .text = text.items };
+            const is_something = paths.items.len > 0 or text.items.len > 0;
+            // Without anything it only left the window.
+            if (window == null or !is_something or !app.dropped(window.?, p.x, p.y, what)) app.dragLeave();
+        },
+        else => {},
+    }
+}
+
+fn forgetDropped(b: *Sdl3) void {
+    for (b.dropped_files.items) |path| b.gpa.free(path);
+    b.dropped_files.clearRetainingCapacity();
+    b.dropped_text.clearRetainingCapacity();
 }
 
 /// The user quits the program, or the session ends.
@@ -729,6 +786,11 @@ const sdl = struct {
     const EVENT_MOUSE_BUTTON_DOWN = 0x401;
     const EVENT_MOUSE_BUTTON_UP = 0x402;
     const EVENT_MOUSE_WHEEL = 0x403;
+    const EVENT_DROP_FILE = 0x1000;
+    const EVENT_DROP_TEXT = 0x1001;
+    const EVENT_DROP_BEGIN = 0x1002;
+    const EVENT_DROP_COMPLETE = 0x1003;
+    const EVENT_DROP_POSITION = 0x1004;
 
     /// All events of a window start like this.
     const WindowEvent = extern struct {
@@ -798,8 +860,19 @@ const sdl = struct {
         integer_x: i32,
         integer_y: i32,
     };
+    const DropEvent = extern struct {
+        type: u32,
+        reserved: u32,
+        timestamp: u64,
+        window_id: WindowId,
+        x: f32,
+        y: f32,
+        source: ?[*:0]const u8,
+        data: ?[*:0]const u8,
+    };
     const Event = extern union {
         type: u32,
+        drop: DropEvent,
         window: WindowEvent,
         key: KeyboardEvent,
         text: TextInputEvent,

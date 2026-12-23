@@ -420,7 +420,7 @@ pub fn handleWidget(w: *Widget, e: Event) bool {
         .focus => return g.handleFocus(),
         .drag, .release, .leave => {},
         .key => return g.navigate(),
-        .push, .enter, .move, .mouse_wheel => {
+        .push, .enter, .move, .mouse_wheel, .dnd_drag => {
             // The last one is on top.
             var i = all.len;
             while (i > 0) {

@@ -297,6 +297,15 @@ fn handle(w: *Widget, e: Event) bool {
         f.name.select(f.name.text().len, 0);
         return f.name.widget.send(.key);
     }
+    switch (e) {
+        .dnd_drag => if (app.current.dragged != .text) return true,
+        .dnd_drop => {
+            if (app.current.files.len == 0) return false;
+            f.showDropped(app.current.files[0]) catch |err| app.fail(err);
+            return true;
+        },
+        else => {},
+    }
     return Group.handleWidget(w, e);
 }
 
@@ -446,6 +455,18 @@ fn visit(f: *FileChooser, path: []const u8) void {
         if (f.kind != .save) f.name.setText("") catch |err| app.fail(err);
         f.updateAccept();
     } else |err| f.complain(texts.cannot_open, path, err);
+}
+
+/// Goes to the directory, or to the one of the file and selects that.
+fn showDropped(f: *FileChooser, path: []const u8) Error!void {
+    if (files.kindOf(app.io, path) == .directory) return f.visit(path);
+    const directory = std.fs.path.dirname(path) orelse return;
+    f.go(directory) catch |err| return f.complain(texts.cannot_open, directory, err);
+    if (f.kind != .directory) {
+        try f.name.setText(std.fs.path.basename(path));
+        try f.completeName();
+    }
+    f.updateAccept();
 }
 
 fn complain(_: *FileChooser, what: []const u8, path: []const u8, err: anyerror) void {

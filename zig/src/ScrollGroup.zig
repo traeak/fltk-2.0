@@ -117,6 +117,7 @@ fn handle(w: *Widget, e: Event) bool {
             if (e != .mouse_wheel) return Widget.handleDefault(w, e);
             return a.turn(app.current.dx, app.current.dy);
         },
+        .dnd_drag => return Widget.eventInside(a.view) and s.content.widget.send(e),
         .shortcut => {
             if (Group.handleWidget(w, e)) return true;
             if (!w.reallyVisible()) return false;

@@ -68,6 +68,11 @@ buffer: std.ArrayList(u8) = .empty,
 /// Byte offsets into the text. What is between them is selected.
 cursor: usize = 0,
 mark: usize = 0,
+/// The button went down here, on the selected text. If the mouse moves then that is
+/// dragged, or else the cursor goes here.
+drag_from: ?usize = null,
+/// Where the text would go that is dragged over this.
+drop_at: ?usize = null,
 scroll_x: i32 = 0,
 scroll_y: i32 = 0,
 /// Where the up and down keys try to stay.
@@ -512,6 +517,8 @@ fn draw(w: *Widget, c: *Canvas) Error!void {
     const selection = w.style.get(.selection_color);
     const selected_text = w.style.get(.selection_text_color).contrast(selection);
 
+    const caret: ?usize = i.drop_at orelse if (focused and i.cursor == i.mark) i.cursor else null;
+    const caret_line = if (i.drop_at) |at| try i.lineAt(at) else cursor_line;
     var line: ?Line = try i.lineFrom(0, 0);
     while (line) |l| : (line = try i.after(l)) {
         const y = r.y - i.scroll_y + @as(i32, @intCast(l.number)) * height;
@@ -534,10 +541,10 @@ fn draw(w: *Widget, c: *Canvas) Error!void {
             c.color = if (at >= from_index and at < to_index) selected_text else text_color;
             try c.drawText(shown, x, @as(f32, @floatFromInt(y)) + ascent);
         }
-        if (focused and i.cursor == i.mark and l.number == cursor_line.number) {
+        if (caret) |at| if (l.number == caret_line.number) {
             c.color = text_color;
-            c.fillRect(.init(left + @as(i32, @intFromFloat(cursor_x + 0.5)) - 1, y, 2, height));
-        }
+            c.fillRect(.init(left + @as(i32, @intFromFloat(try i.xOf(l.start, at) + 0.5)) - 1, y, 2, height));
+        };
     }
 }
 
@@ -607,6 +614,15 @@ fn handleEvent(i: *Input, e: Event) app.Error!bool {
             return true;
         },
         .push, .drag => {
+            if (e == .push) {
+                i.drag_from = if (i.canDrag()) try i.selectedAtMouse() else null;
+                if (i.drag_from != null) return true;
+            } else if (i.drag_from != null) {
+                if (app.current.is_click) return true;
+                i.drag_from = null;
+                try app.startDrag(&i.widget, i.selected());
+                return true;
+            }
             const m = app.current.modifiers;
             if (e == .push) i.digit_x = if (i.changes_digits and !i.read_only and (m.alt or m.meta)) app.current.x else null;
             if (i.digit_x) |x| {
@@ -625,6 +641,11 @@ fn handleEvent(i: *Input, e: Event) app.Error!bool {
             return true;
         },
         .release => {
+            if (i.drag_from) |at| {
+                i.drag_from = null;
+                i.select(at, at);
+                return true;
+            }
             if (app.current.button == .middle) {
                 app.current.is_click = false;
                 i.paste(.primary);
@@ -632,12 +653,75 @@ fn handleEvent(i: *Input, e: Event) app.Error!bool {
             return true;
         },
         .paste => {
-            const pasted = app.current.text;
-            try i.insert(if (i.isMultiline()) pasted else std.mem.trimEnd(u8, pasted, &(std.ascii.whitespace ++ "\x00".*)));
+            try i.insert(i.withoutEnd(app.current.text));
+            return true;
+        },
+        .dnd_drag => {
+            if (i.read_only) return false;
+            i.setDrop(try i.mousePosition());
+            return true;
+        },
+        .dnd_leave => {
+            i.setDrop(null);
+            return true;
+        },
+        .dnd_drop => {
+            i.setDrop(null);
+            if (i.read_only) return false;
+            try i.drop(try i.mousePosition());
             return true;
         },
         else => return false,
     }
+}
+
+fn canDrag(i: *const Input) bool {
+    const m = app.current.modifiers;
+    return app.current.button == .left and app.current.clicks == 0 and i.kind != .secret and
+        i.widget.isFocused() and !m.shift and !m.ctrl and !m.alt and !m.meta;
+}
+
+/// Null if what is there is not selected.
+fn selectedAtMouse(i: *const Input) Error!?usize {
+    const at = try i.mousePosition();
+    return if (at >= @min(i.cursor, i.mark) and at < @max(i.cursor, i.mark)) at else null;
+}
+
+fn setDrop(i: *Input, at: ?usize) void {
+    if (at == i.drop_at) return;
+    i.drop_at = at;
+    i.update();
+}
+
+/// This may call back, so do nothing after it.
+fn drop(i: *Input, at: usize) Error!void {
+    const w = &i.widget;
+    const text_dropped = app.current.text;
+    const start = @min(i.cursor, i.mark);
+    const end = @max(i.cursor, i.mark);
+    const moves = app.current.dragged_from == w and !app.current.modifiers.ctrl and
+        std.mem.eql(u8, i.selected(), text_dropped);
+    if (!moves) {
+        _ = w.takeFocus();
+        // That may have called back, and then anything can have happened.
+        if (!w.isFocused()) return;
+        const new = i.withoutEnd(text_dropped);
+        return i.replace(at, at, new);
+    }
+    if (at >= start and at <= end) return;
+    // One change, so that it is undone at once.
+    const between = if (at < start) i.buffer.items[at..start] else i.buffer.items[end..at];
+    const parts: [2][]const u8 = if (at < start) .{ text_dropped, between } else .{ between, text_dropped };
+    const new = try std.mem.concat(app.gpa, u8, &parts);
+    defer app.gpa.free(new);
+    if (!i.accepts.allows(new)) return;
+    _ = try i.exchange(@min(at, start), @max(at, end), new);
+    i.changed(if (at < start) at + text_dropped.len else at);
+}
+
+/// Line breaks at the end are left out if there can be only one line.
+fn withoutEnd(i: *const Input, new: []const u8) []const u8 {
+    return if (i.isMultiline()) new else std.mem.trimEnd(u8, new, &(std.ascii.whitespace ++ "\x00".*));
 }
 
 fn handleMouse(i: *Input, e: Event) Error!void {

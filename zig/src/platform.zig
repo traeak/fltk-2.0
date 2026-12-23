@@ -110,6 +110,10 @@ pub const VTable = struct {
     /// large as the window is going to be. Copy it. Null if the system cannot do
     /// that; then the windows are ordinary ones.
     setShape: ?*const fn (*anyopaque, Handle, Mask) Error!void = null,
+    /// What happens to text that the user drags out of a widget. Null if it cannot
+    /// leave the program; app then finds the window below the pointer itself. The
+    /// result only counts for `move`.
+    drag: ?*const fn (*anyopaque, Drag) Error!Below = null,
     /// The part of the screen around this point that menus may cover.
     screen: *const fn (*anyopaque, x: i32, y: i32) Rectangle,
     /// Dispatches what has arrived. If nothing has, waits until something
@@ -117,6 +121,25 @@ pub const VTable = struct {
     wait: *const fn (*anyopaque, timeout_ns: ?u64) Error!void,
     /// Ends a wait(), even one that starts later. Callable from any thread.
     wake: *const fn (*anyopaque) void,
+};
+
+pub const Drag = union(enum) {
+    /// Copy the text. It may still be asked for after the drop.
+    start: []const u8,
+    /// Relative to the screen.
+    move: struct { x: i32, y: i32 },
+    /// On the other program that is there. Those on own windows are up to app.
+    drop,
+    cancel,
+};
+
+/// What is there while something is dragged.
+pub const Below = union(enum) {
+    /// One of this program.
+    window: *Window,
+    /// If something there would take it, as far as is known. Call
+    /// app.dragAccepted() when that changes.
+    elsewhere: bool,
 };
 
 pub const Backend = struct {

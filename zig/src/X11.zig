@@ -10,6 +10,7 @@ const std = @import("std");
 const app = @import("app.zig");
 const event = @import("event.zig");
 const platform = @import("platform.zig");
+const files = @import("files.zig");
 const Rectangle = @import("geometry.zig").Rectangle;
 const Surface = @import("Surface.zig");
 const Window = @import("Window.zig");
@@ -30,9 +31,14 @@ shown: std.ArrayList(Shown) = .empty,
 /// Never visible. Owns the copied text and receives the pasted.
 clip_window: x.Id,
 copied: std.EnumArray(event.Clipboard, std.ArrayList(u8)) = .initFill(.empty),
-/// A paste that arrives in pieces.
-incoming: std.ArrayList(u8) = .empty,
-incoming_active: bool = false,
+pasting: Transfer = .{},
+/// What is dragged from here to other programs.
+dragged: std.ArrayList(u8) = .empty,
+drag_out: DragOut = .{},
+drag_in: DragIn = .{},
+dropping: Transfer = .{},
+/// When the user last did something with the mouse.
+time: x.Time = x.CurrentTime,
 /// Which keys are down, to tell when one repeats.
 keys_down: std.StaticBitSet(256) = .empty,
 
@@ -45,6 +51,41 @@ cursors: std.EnumArray(platform.Cursor, x.Id) = .initFill(0),
 
 const Shown = struct { id: x.Id, window: *Window, kind: platform.Kind };
 
+/// Text that arrives, maybe in pieces.
+const Transfer = struct {
+    bytes: std.ArrayList(u8) = .empty,
+    in_pieces: bool = false,
+};
+
+/// To another program. After each position it answers if it would take the text. The
+/// next one is only sent after that, as programs may be slow.
+const DragOut = struct {
+    /// Zero if there is none that can take anything.
+    target: x.Id = 0,
+    x: i32 = 0,
+    y: i32 = 0,
+    waiting: bool = false,
+    /// Since the last position that was sent.
+    moved: bool = false,
+    accepted: bool = false,
+    /// The button is released, but there is no answer yet.
+    dropped: bool = false,
+};
+
+/// From another program.
+const DragIn = struct {
+    source: x.Id = 0,
+    /// What to ask for. Zero if it has nothing that is of use.
+    type: x.Atom = 0,
+    /// Ours.
+    window: x.Id = 0,
+    x: i32 = 0,
+    y: i32 = 0,
+};
+
+/// The version of the protocol, see freedesktop.org.
+const xdnd_version = 5;
+
 const Atoms = struct {
     WM_PROTOCOLS: x.Atom,
     WM_DELETE_WINDOW: x.Atom,
@@ -55,6 +96,20 @@ const Atoms = struct {
     INCR: x.Atom,
     /// Where other programs put what is pasted.
     _FLTK_PASTE: x.Atom,
+    _FLTK_DROP: x.Atom,
+    @"text/uri-list": x.Atom,
+    @"text/plain;charset=utf-8": x.Atom,
+    @"text/plain": x.Atom,
+    XdndAware: x.Atom,
+    XdndSelection: x.Atom,
+    XdndEnter: x.Atom,
+    XdndTypeList: x.Atom,
+    XdndPosition: x.Atom,
+    XdndStatus: x.Atom,
+    XdndLeave: x.Atom,
+    XdndDrop: x.Atom,
+    XdndFinished: x.Atom,
+    XdndActionCopy: x.Atom,
     _NET_WM_WINDOW_TYPE: x.Atom,
     _NET_WM_WINDOW_TYPE_POPUP_MENU: x.Atom,
     _NET_WM_WINDOW_TYPE_TOOLTIP: x.Atom,
@@ -122,6 +177,7 @@ pub fn create(gpa: std.mem.Allocator) app.InitError!platform.Backend {
         .grab = grab,
         .setCursor = setCursor,
         .setShape = setShape,
+        .drag = drag,
         .screen = screenAt,
         .wait = wait,
         .wake = wake,
@@ -143,7 +199,9 @@ fn deinit(context: *anyopaque) void {
     for (b.pipe) |fd| _ = std.c.close(fd);
     b.shown.deinit(b.gpa);
     for (&b.copied.values) |*text| text.deinit(b.gpa);
-    b.incoming.deinit(b.gpa);
+    b.pasting.bytes.deinit(b.gpa);
+    b.dropping.bytes.deinit(b.gpa);
+    b.dragged.deinit(b.gpa);
     b.gpa.destroy(b);
 }
 
@@ -180,6 +238,10 @@ fn createWindow(context: *anyopaque, options: platform.Options) Error!platform.H
     b.shown.appendAssumeCapacity(.{ .id = id, .window = options.window, .kind = options.kind });
 
     _ = x.XSetWMProtocols(b.display, id, &b.atoms.WM_DELETE_WINDOW, 1);
+    if (managed) {
+        const version: x.Atom = xdnd_version;
+        _ = x.XChangeProperty(b.display, id, b.atoms.XdndAware, x.XA_ATOM, 32, 0, &version, 1);
+    }
     if (options.parent) |p| _ = x.XSetTransientForHint(b.display, id, @backingInt(p));
     const type_atom: ?x.Atom = switch (options.kind) {
         .normal => null,
@@ -324,15 +386,23 @@ fn wait(context: *anyopaque, timeout_ns: ?u64) Error!void {
     }
 }
 
+fn find(b: *const X11, id: x.Id) ?Shown {
+    for (b.shown.items) |s| if (s.id == id) return s;
+    return null;
+}
+
 fn dispatch(b: *X11, e: *x.Event) void {
     if (e.type == x.MappingNotify) {
         _ = x.XRefreshKeyboardMapping(&e.mapping);
         return;
     }
     if (e.any.window == b.clip_window) return b.dispatchClipboard(e);
-    const shown = for (b.shown.items) |s| {
-        if (s.id == e.any.window) break s;
-    } else return;
+    const shown = b.find(e.any.window) orelse return;
+    switch (e.type) {
+        x.MotionNotify => b.time = e.motion.time,
+        x.ButtonPress, x.ButtonRelease => b.time = e.button.time,
+        else => {},
+    }
     const incoming: platform.Incoming = switch (e.type) {
         x.Expose => .{ .expose = .init(e.expose.x, e.expose.y, e.expose.width, e.expose.height) },
         x.ConfigureNotify => configure: {
@@ -349,7 +419,7 @@ fn dispatch(b: *X11, e: *x.Event) void {
         x.ClientMessage => message: {
             const is_close = e.client.message_type == b.atoms.WM_PROTOCOLS and
                 e.client.data[0] == @as(c_long, @bitCast(b.atoms.WM_DELETE_WINDOW));
-            if (!is_close) return;
+            if (!is_close) return b.dispatchDrag(shown, &e.client);
             break :message .close;
         },
         x.FocusIn, x.FocusOut => focus: {
@@ -416,7 +486,7 @@ fn requestClipboard(context: *anyopaque, which: event.Clipboard) void {
     const selection = b.selectionAtom(which);
     if (x.XGetSelectionOwner(b.display, selection) == b.clip_window)
         return app.pasted(b.copied.get(which).items);
-    b.incoming_active = false;
+    b.pasting.in_pieces = false;
     _ = x.XConvertSelection(b.display, selection, b.atoms.UTF8_STRING, b.atoms._FLTK_PASTE, b.clip_window, x.CurrentTime);
 }
 
@@ -425,68 +495,96 @@ fn dispatchClipboard(b: *X11, e: *x.Event) void {
         x.SelectionRequest => b.answerRequest(&e.selection_request),
         x.SelectionNotify => {
             const n = e.selection;
-            if (n.property != 0) return b.receive(false) catch |err| app.fail(err);
+            if (n.selection == b.atoms.XdndSelection) {
+                if (n.property == 0) return b.finishDrop(null);
+                return b.receiveDrop(false);
+            }
+            if (n.property != 0) return b.receivePaste(false);
             // Old programs have only Latin 1.
             if (n.target == b.atoms.UTF8_STRING)
                 _ = x.XConvertSelection(b.display, n.selection, x.XA_STRING, b.atoms._FLTK_PASTE, b.clip_window, x.CurrentTime);
         },
         x.PropertyNotify => {
             const n = e.property;
-            if (b.incoming_active and n.atom == b.atoms._FLTK_PASTE and n.state == x.PropertyNewValue)
-                b.receive(true) catch |err| app.fail(err);
+            if (n.state != x.PropertyNewValue) return;
+            if (b.pasting.in_pieces and n.atom == b.atoms._FLTK_PASTE) b.receivePaste(true);
+            if (b.dropping.in_pieces and n.atom == b.atoms._FLTK_DROP) b.receiveDrop(true);
         },
+        x.ClientMessage => if (e.client.message_type == b.atoms.XdndStatus) b.dragAnswered(&e.client),
         else => {},
     }
 }
 
-/// Large texts arrive in pieces, ended by an empty one.
-fn receive(b: *X11, piece: bool) error{OutOfMemory}!void {
+fn receivePaste(b: *X11, piece: bool) void {
+    const done = b.receive(&b.pasting, b.atoms._FLTK_PASTE, piece) catch |err| return app.fail(err);
+    if (done and b.pasting.bytes.items.len > 0) app.pasted(b.pasting.bytes.items);
+}
+
+fn receiveDrop(b: *X11, piece: bool) void {
+    const done = b.receive(&b.dropping, b.atoms._FLTK_DROP, piece) catch |err| {
+        app.fail(err);
+        return b.finishDrop(null);
+    };
+    if (done) b.finishDrop(b.dropping.bytes.items);
+}
+
+/// Large texts arrive in pieces, ended by an empty one. True if it is complete.
+fn receive(b: *X11, t: *Transfer, property: x.Atom, piece: bool) error{OutOfMemory}!bool {
     var kind: x.Atom = 0;
     var format: c_int = 0;
     var count: c_ulong = 0;
     var after: c_ulong = 0;
     var data: ?[*]u8 = null;
     // Deleting it asks for the next piece.
-    const status = x.XGetWindowProperty(b.display, b.clip_window, b.atoms._FLTK_PASTE, 0, 1 << 28, 1, 0, &kind, &format, &count, &after, &data);
+    const status = x.XGetWindowProperty(b.display, b.clip_window, property, 0, 1 << 28, 1, 0, &kind, &format, &count, &after, &data);
     defer if (data) |d| {
         _ = x.XFree(d);
     };
-    if (status != 0) return;
+    if (status != 0) {
+        t.bytes.clearRetainingCapacity();
+        t.in_pieces = false;
+        return true;
+    }
     if (kind == b.atoms.INCR) {
-        b.incoming.clearRetainingCapacity();
-        b.incoming_active = true;
-        return;
+        t.bytes.clearRetainingCapacity();
+        t.in_pieces = true;
+        return false;
     }
     const bytes: []const u8 = if (format == 8 and data != null) data.?[0..count] else "";
     if (!piece) {
-        b.incoming.clearRetainingCapacity();
-        b.incoming_active = false;
+        t.bytes.clearRetainingCapacity();
+        t.in_pieces = false;
     }
     if (kind == x.XA_STRING) {
         for (bytes) |byte| {
             var utf8: [4]u8 = undefined;
             const n = std.unicode.utf8Encode(byte, &utf8) catch unreachable;
-            try b.incoming.appendSlice(b.gpa, utf8[0..n]);
+            try t.bytes.appendSlice(b.gpa, utf8[0..n]);
         }
-    } else try b.incoming.appendSlice(b.gpa, bytes);
-    if (piece and bytes.len > 0) return;
-    b.incoming_active = false;
-    if (b.incoming.items.len > 0) app.pasted(b.incoming.items);
+    } else try t.bytes.appendSlice(b.gpa, bytes);
+    if (piece and bytes.len > 0) return false;
+    t.in_pieces = false;
+    return true;
 }
 
 fn answerRequest(b: *X11, r: *const x.SelectionRequestEvent) void {
     // Very old programs give no property.
     const property = if (r.property != 0) r.property else r.target;
-    const text = b.copied.get(if (r.selection == x.XA_PRIMARY) .primary else .clipboard).items;
+    const text = if (r.selection == b.atoms.XdndSelection)
+        b.dragged.items
+    else
+        b.copied.get(if (r.selection == x.XA_PRIMARY) .primary else .clipboard).items;
+    const plain = b.atoms.@"text/plain;charset=utf-8";
+    const is_utf8 = r.target == b.atoms.UTF8_STRING or r.target == plain or r.target == b.atoms.@"text/plain";
     const is_ascii = for (text) |c| {
         if (c >= 128) break false;
     } else true;
     var given = true;
     if (r.target == b.atoms.TARGETS) {
-        const targets = [_]x.Atom{ b.atoms.TARGETS, b.atoms.UTF8_STRING, x.XA_STRING };
-        const n: c_int = if (is_ascii) 3 else 2;
+        const targets = [_]x.Atom{ b.atoms.TARGETS, b.atoms.UTF8_STRING, plain, b.atoms.@"text/plain", x.XA_STRING };
+        const n: c_int = if (is_ascii) targets.len else targets.len - 1;
         _ = x.XChangeProperty(b.display, r.requestor, property, x.XA_ATOM, 32, 0, &targets, n);
-    } else if ((r.target == b.atoms.UTF8_STRING or (r.target == x.XA_STRING and is_ascii)) and
+    } else if ((is_utf8 or (r.target == x.XA_STRING and is_ascii)) and
         text.len < 4 * @max(x.XMaxRequestSize(b.display), x.XExtendedMaxRequestSize(b.display)) - 100)
     {
         _ = x.XChangeProperty(b.display, r.requestor, property, r.target, 8, 0, text.ptr, @intCast(text.len));
@@ -503,6 +601,239 @@ fn answerRequest(b: *X11, r: *const x.SelectionRequestEvent) void {
         .time = r.time,
     } };
     _ = x.XSendEvent(b.display, r.requestor, 0, 0, &answer);
+}
+
+// Drag and drop to other programs. The messages are those of XDND.
+
+fn sendMessage(b: *X11, to: x.Id, kind: x.Atom, data: [5]c_long) void {
+    var e: x.Event = .{ .client = .{
+        .type = x.ClientMessage,
+        .serial = 0,
+        .send_event = 1,
+        .display = b.display,
+        .window = to,
+        .message_type = kind,
+        .format = 32,
+        .data = data,
+    } };
+    _ = x.XSendEvent(b.display, to, 0, 0, &e);
+    _ = x.XFlush(b.display);
+}
+
+fn long(v: c_ulong) c_long {
+    return @bitCast(v);
+}
+
+fn drag(context: *anyopaque, what: platform.Drag) Error!platform.Below {
+    const b = from(context);
+    const o = &b.drag_out;
+    switch (what) {
+        .start => |text| {
+            // The last one may still wait for an answer.
+            b.leaveTarget();
+            b.dragged.clearRetainingCapacity();
+            try b.dragged.appendSlice(b.gpa, text);
+            _ = x.XSetSelectionOwner(b.display, b.atoms.XdndSelection, b.clip_window, b.time);
+        },
+        .move => |p| {
+            const target = switch (b.windowBelow(p.x, p.y)) {
+                .own => |window| {
+                    b.leaveTarget();
+                    return .{ .window = window };
+                },
+                .other => |id| id,
+            };
+            if (target != o.target) {
+                b.leaveTarget();
+                o.target = target;
+                if (target != 0) b.sendMessage(target, b.atoms.XdndEnter, .{
+                    long(b.clip_window),
+                    @as(c_long, @min(xdnd_version, b.versionOf(target))) << 24,
+                    long(b.atoms.UTF8_STRING),
+                    long(b.atoms.@"text/plain;charset=utf-8"),
+                    long(b.atoms.@"text/plain"),
+                });
+            }
+            if (target == 0) return .{ .elsewhere = false };
+            o.x = p.x;
+            o.y = p.y;
+            o.moved = true;
+            if (!o.waiting) b.sendPosition();
+        },
+        .drop => if (o.target != 0) {
+            o.dropped = true;
+            if (!o.waiting) b.sendDrop();
+        },
+        .cancel => b.leaveTarget(),
+    }
+    return .{ .elsewhere = o.accepted };
+}
+
+/// Zero if the other one does not know the protocol.
+fn windowBelow(b: *X11, px: i32, py: i32) union(enum) { own: *Window, other: x.Id } {
+    var id = b.root;
+    while (true) {
+        var cx: c_int = 0;
+        var cy: c_int = 0;
+        var child: x.Id = 0;
+        if (x.XTranslateCoordinates(b.display, b.root, id, px, py, &cx, &cy, &child) == 0 or child == 0) return .{ .other = 0 };
+        id = child;
+        if (b.find(id)) |s| return if (s.kind == .normal) .{ .own = s.window } else .{ .other = 0 };
+        if (b.versionOf(id) > 0) return .{ .other = id };
+    }
+}
+
+fn versionOf(b: *X11, id: x.Id) x.Atom {
+    var found: [1]x.Atom = .{0};
+    return if (b.readAtoms(id, b.atoms.XdndAware, &found).len > 0) found[0] else 0;
+}
+
+fn readAtoms(b: *X11, id: x.Id, property: x.Atom, buffer: []x.Atom) []x.Atom {
+    var kind: x.Atom = 0;
+    var format: c_int = 0;
+    var count: c_ulong = 0;
+    var after: c_ulong = 0;
+    var data: ?[*]u8 = null;
+    const status = x.XGetWindowProperty(b.display, id, property, 0, @intCast(buffer.len), 0, x.XA_ATOM, &kind, &format, &count, &after, &data);
+    defer if (data) |d| {
+        _ = x.XFree(d);
+    };
+    if (status != 0 or kind != x.XA_ATOM or format != 32) return &.{};
+    const all: [*]const x.Atom = @ptrCast(@alignCast(data orelse return &.{}));
+    const n = @min(count, buffer.len);
+    @memcpy(buffer[0..n], all[0..n]);
+    return buffer[0..n];
+}
+
+fn leaveTarget(b: *X11) void {
+    const target = b.drag_out.target;
+    b.drag_out = .{};
+    if (target != 0) b.sendMessage(target, b.atoms.XdndLeave, .{ long(b.clip_window), 0, 0, 0, 0 });
+}
+
+fn sendPosition(b: *X11) void {
+    const o = &b.drag_out;
+    o.moved = false;
+    o.waiting = true;
+    const place = @as(c_long, o.x & 0xffff) << 16 | (o.y & 0xffff);
+    b.sendMessage(o.target, b.atoms.XdndPosition, .{ long(b.clip_window), 0, place, long(b.time), long(b.atoms.XdndActionCopy) });
+}
+
+fn sendDrop(b: *X11) void {
+    if (!b.drag_out.accepted) return b.leaveTarget();
+    b.sendMessage(b.drag_out.target, b.atoms.XdndDrop, .{ long(b.clip_window), 0, long(b.time), 0, 0 });
+    // The text is kept, as the other program is going to ask for it.
+    b.drag_out = .{};
+}
+
+fn dragAnswered(b: *X11, m: *const x.ClientMessageEvent) void {
+    const o = &b.drag_out;
+    if (o.target == 0 or m.data[0] != long(o.target)) return;
+    o.waiting = false;
+    o.accepted = m.data[1] & 1 != 0;
+    if (o.moved) {
+        b.sendPosition();
+    } else if (o.dropped) return b.sendDrop();
+    if (!o.dropped) app.dragAccepted(o.accepted);
+}
+
+// Drag and drop from other programs
+
+fn dispatchDrag(b: *X11, shown: Shown, m: *const x.ClientMessageEvent) void {
+    const d = &b.drag_in;
+    const kind = m.message_type;
+    const source: x.Id = @bitCast(m.data[0]);
+    if (kind == b.atoms.XdndEnter) {
+        // The last one may have ended without a word.
+        app.dragLeave();
+        d.* = .{ .source = source, .type = b.chooseType(source, m), .window = shown.id };
+        return;
+    }
+    if (source != d.source or source == 0) return;
+    if (kind == b.atoms.XdndPosition) {
+        const r = shown.window.widget().rect;
+        const place = m.data[2];
+        d.x = @as(i16, @truncate(place >> 16)) - r.x;
+        d.y = @as(i16, @truncate(place)) - r.y;
+        const dragged: event.Dragged = if (d.type == b.atoms.@"text/uri-list") .files else .text;
+        const accepted = d.type != 0 and app.dragOver(shown.window, d.x, d.y, dragged);
+        // The 2 asks for all positions, not only those outside of the rectangle.
+        b.sendMessage(source, b.atoms.XdndStatus, .{
+            long(shown.id),
+            if (accepted) 3 else 2,
+            0,
+            0,
+            if (accepted) long(b.atoms.XdndActionCopy) else 0,
+        });
+    } else if (kind == b.atoms.XdndLeave) {
+        d.* = .{};
+        app.dragLeave();
+    } else if (kind == b.atoms.XdndDrop) {
+        if (d.type == 0) return b.finishDrop(null);
+        b.dropping.in_pieces = false;
+        _ = x.XConvertSelection(b.display, b.atoms.XdndSelection, d.type, b.atoms._FLTK_DROP, b.clip_window, @bitCast(m.data[2]));
+    }
+}
+
+fn chooseType(b: *X11, source: x.Id, m: *const x.ClientMessageEvent) x.Atom {
+    var buffer: [100]x.Atom = undefined;
+    // The message has room for three.
+    const offered = if (m.data[1] & 1 != 0) b.readAtoms(source, b.atoms.XdndTypeList, &buffer) else few: {
+        for (buffer[0..3], m.data[2..5]) |*to, v| to.* = @bitCast(v);
+        break :few buffer[0..3];
+    };
+    const wanted = [_]x.Atom{
+        b.atoms.@"text/uri-list",
+        b.atoms.UTF8_STRING,
+        b.atoms.@"text/plain;charset=utf-8",
+        b.atoms.@"text/plain",
+        x.XA_STRING,
+    };
+    for (wanted) |v| if (std.mem.indexOfScalar(x.Atom, offered, v) != null) return v;
+    return 0;
+}
+
+/// Null if there is nothing after all.
+fn finishDrop(b: *X11, bytes: ?[]const u8) void {
+    const d = b.drag_in;
+    if (d.source == 0) return;
+    // Something else may be dragged here before this returns.
+    b.drag_in = .{};
+    const taken = if (bytes) |v| b.deliver(d, v) catch |err| failed: {
+        app.fail(err);
+        break :failed false;
+    } else false;
+    if (!taken) app.dragLeave();
+    b.sendMessage(d.source, b.atoms.XdndFinished, .{
+        long(d.window),
+        @intFromBool(taken),
+        if (taken) long(b.atoms.XdndActionCopy) else 0,
+        0,
+        0,
+    });
+}
+
+fn deliver(b: *X11, d: DragIn, bytes: []const u8) error{OutOfMemory}!bool {
+    var arena: std.heap.ArenaAllocator = .init(b.gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const window = (b.find(d.window) orelse return false).window;
+    if (d.type == b.atoms.@"text/uri-list") if (try files.fromAddresses(a, bytes)) |paths|
+        return app.dropped(window, d.x, d.y, .{ .files = paths });
+    var text = std.mem.trimEnd(u8, bytes, "\x00");
+    // Those of web pages.
+    if (d.type == b.atoms.@"text/uri-list") text = std.mem.trimEnd(u8, text, "\r\n");
+    if (text.len == 0) return false;
+    if (!std.unicode.utf8ValidateSlice(text)) {
+        var utf8: std.ArrayList(u8) = .empty;
+        for (text) |byte| {
+            var buffer: [4]u8 = undefined;
+            const n = std.unicode.utf8Encode(byte, &buffer) catch unreachable;
+            try utf8.appendSlice(a, buffer[0..n]);
+        }
+        text = utf8.items;
+    }
+    return app.dropped(window, d.x, d.y, .{ .text = try a.dupe(u8, text) });
 }
 
 // Menus

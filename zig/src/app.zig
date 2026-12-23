@@ -66,6 +66,23 @@ var cursor_override: ?platform.Cursor = null;
 /// What the backend was told last.
 var shown_cursor: ?struct { window: *Window, cursor: platform.Cursor } = null;
 
+/// Something that the user drags out of a widget.
+const Drag = struct {
+    /// Where the pointer events go meanwhile.
+    window: *Window,
+    source: ?*Widget,
+    /// Ours.
+    text: []const u8,
+    /// The window of this program that it is over.
+    over: ?*Window = null,
+    accepted: bool = false,
+};
+var drag: ?Drag = null;
+/// Would take what is dragged.
+var drop_target: ?*Widget = null;
+/// The innermost one so far.
+var drop_found: ?*Widget = null;
+
 const Push = struct { x: i32 = 0, y: i32 = 0, time_ms: u64 = 0, button: event.Button = .left };
 var last_push: Push = .{};
 
@@ -98,6 +115,9 @@ pub fn init(allocator: std.mem.Allocator, io_: std.Io, options: Options) InitErr
     paste_target = null;
     pending_callback = null;
     failure = null;
+    drag = null;
+    drop_target = null;
+    drop_found = null;
 }
 
 /// Destroy all windows first.
@@ -336,6 +356,7 @@ pub fn setModal(target: ?*Widget) void {
 /// Sends all events to the widget and leaves the focus alone. For menus.
 /// Returns what endGrab() needs.
 pub fn beginGrab(target: *Widget, handle: platform.Handle) ?*Widget {
+    cancelDrag();
     Tooltip.dismiss();
     const saved = modal_widget;
     modal_widget = target;
@@ -369,7 +390,18 @@ pub fn forget(w: *Widget) void {
     }
     if (w.containsOptional(focus_widget)) focus_widget = null;
     if (w.containsOptional(paste_target)) paste_target = null;
+    if (w.containsOptional(drop_target)) drop_target = null;
+    if (w.containsOptional(drop_found)) drop_found = null;
+    if (w.containsOptional(current.dragged_from)) current.dragged_from = null;
+    if (drag) |*d| if (w.containsOptional(d.source)) {
+        d.source = null;
+    };
     if (w.asWindow()) |window| {
+        if (drag) |*d| {
+            if (d.over == window) d.over = null;
+            // Nothing would tell when the button is released.
+            if (d.window == window) cancelDrag();
+        }
         if (focus_window == window) focus_window = null;
         if (event_window == window) event_window = null;
         if (pointer_window == window) pointer_window = null;
@@ -427,7 +459,12 @@ pub fn setCursor(cursor: ?platform.Cursor) void {
 pub fn updateCursor() void {
     const window = pointer_window orelse return;
     const handle = window.handle orelse return;
-    const cursor = cursor_override orelse if (grabbed) .default else cursorOf(pushed_widget orelse below_mouse);
+    const cursor = cursor_override orelse if (grabbed)
+        .default
+    else if (drag) |d|
+        @as(platform.Cursor, if (d.accepted) .hand else .no)
+    else
+        cursorOf(pushed_widget orelse below_mouse);
     if (shown_cursor) |s| if (s.window == window and s.cursor == cursor) return;
     shown_cursor = .{ .window = window, .cursor = cursor };
     backend.vtable.setCursor(backend.context, handle, cursor);
@@ -471,8 +508,10 @@ pub fn dispatch(window: *Window, incoming: platform.Incoming) void {
         .pointer_leave => {
             _ = send(.leave, window);
             // The system shows its own elsewhere.
-            pointer_window = null;
-            shown_cursor = null;
+            if (drag == null) {
+                pointer_window = null;
+                shown_cursor = null;
+            }
         },
         .pointer_move => |p| {
             pointer(window, p);
@@ -552,6 +591,188 @@ pub fn pasted(text: []const u8) void {
     _ = target.handle(.paste);
 }
 
+// Drag and drop
+
+/// Lets the user drag this text to some other place, from now until the mouse
+/// button is released. Call it for .drag, and return true. The widget gets no more
+/// events for this push, not even .release.
+pub fn startDrag(source: *Widget, text: []const u8) Error!void {
+    if (drag != null or grabbed or current.buttons == 0 or text.len == 0) return;
+    const window = event_window orelse return;
+    const copied = try gpa.dupe(u8, text);
+    errdefer gpa.free(copied);
+    if (backend.vtable.drag) |call| _ = try call(backend.context, .{ .start = copied });
+    Tooltip.dismiss();
+    pushed_widget = null;
+    current.is_click = false;
+    drag = .{ .window = window, .source = source, .text = copied };
+    setBelowMouse(null);
+    dragTo();
+}
+
+pub fn cancelDrag() void {
+    endDrag(false);
+}
+
+/// Widgets get no events of the mouse and keyboard until it is over.
+fn dragging(e: Event) void {
+    switch (e) {
+        .enter, .move, .drag => dragTo(),
+        .release => if (current.buttons == 0) {
+            dragTo();
+            endDrag(true);
+        },
+        .key => if (current.key == .escape) cancelDrag(),
+        else => {},
+    }
+}
+
+fn dragTo() void {
+    const x = current.x_root;
+    const y = current.y_root;
+    const source = (drag orelse return).source;
+    const below: platform.Below = if (backend.vtable.drag) |call|
+        call(backend.context, .{ .move = .{ .x = x, .y = y } }) catch |err| return fail(err)
+    else if (windowAt(x, y)) |window|
+        .{ .window = window }
+    else
+        .{ .elsewhere = false };
+    const accepted = switch (below) {
+        .window => |window| offer(window, x, y, .text, source),
+        .elsewhere => |accepted| elsewhere: {
+            dragLeave();
+            break :elsewhere accepted;
+        },
+    };
+    // The widgets may have ended it.
+    if (drag) |*d| {
+        d.over = if (below == .window and accepted) below.window else null;
+        d.accepted = accepted;
+    }
+}
+
+fn windowAt(x: i32, y: i32) ?*Window {
+    for (windows.items) |window| {
+        if (window.kind == .normal and window.widget().rect.contains(x, y)) return window;
+    }
+    return null;
+}
+
+fn endDrag(dropping: bool) void {
+    const d = drag orelse return;
+    drag = null;
+    defer gpa.free(d.text);
+    if (backend.vtable.drag) |call| {
+        const what: platform.Drag = if (dropping and d.over == null) .drop else .cancel;
+        if (call(backend.context, what)) |_| {} else |err| fail(err);
+    }
+    const x = current.x_root;
+    const y = current.y_root;
+    const window = if (dropping) d.over else null;
+    if (window) |over| {
+        _ = give(over, x, y, .{ .text = d.text }, d.source);
+    } else dragLeave();
+    // That it left the window was not told.
+    if (pointer_window) |last| if (!last.widget().rect.contains(x, y)) {
+        setBelowMouse(null);
+        pointer_window = null;
+        shown_cursor = null;
+    };
+    updateCursor();
+}
+
+/// Backends call this when another program changes its mind.
+pub fn dragAccepted(accepted: bool) void {
+    const d = if (drag) |*d| d else return;
+    if (d.over != null) return;
+    d.accepted = accepted;
+    updateCursor();
+}
+
+/// Backends call this when something of another program is dragged over a window,
+/// each time it moves. True if it could be dropped there. Relative to the window.
+pub fn dragOver(window: *Window, x: i32, y: i32, dragged: event.Dragged) bool {
+    const r = window.widget().rect;
+    return offer(window, r.x + x, r.y + y, dragged, null);
+}
+
+/// Backends call this when it left the window or was dropped elsewhere.
+pub fn dragLeave() void {
+    const old = drop_target orelse return;
+    drop_target = null;
+    _ = old.handle(.dnd_leave);
+}
+
+/// Nothing can be dropped on this widget and what is in it any more.
+pub fn leaveDropTarget(w: *Widget) void {
+    if (w.containsOptional(drop_target)) dragLeave();
+}
+
+pub const Dropped = union(enum) { text: []const u8, files: []const []const u8 };
+
+/// Backends call this when it was dropped, without dragLeave(). True if a widget
+/// took it.
+pub fn dropped(window: *Window, x: i32, y: i32, what: Dropped) bool {
+    const r = window.widget().rect;
+    return give(window, r.x + x, r.y + y, what, null);
+}
+
+/// Widget.send() calls this for those that would take it, from the inside to the
+/// outside.
+pub fn foundDropTarget(w: *Widget) void {
+    if (drop_found == null) drop_found = w;
+}
+
+fn offer(window: *Window, x: i32, y: i32, dragged: event.Dragged, source: ?*Widget) bool {
+    const r = window.widget().rect;
+    current.x_root = x;
+    current.y_root = y;
+    current.x = x - r.x;
+    current.y = y - r.y;
+    current.dragged = dragged;
+    current.dragged_from = source;
+    defer current.dragged_from = null;
+    event_window = window;
+    var to = window.widget();
+    if (outsideModal(to)) to = modal_widget.?;
+    drop_found = null;
+    // Not while a menu is open, or if a dialog in another window has to be
+    // answered first.
+    if (!grabbed and to.topWindow() == window) _ = to.send(.dnd_drag);
+    const old = drop_target;
+    drop_target = drop_found;
+    drop_found = null;
+    if (old != drop_target) if (old) |w| {
+        _ = w.handle(.dnd_leave);
+    };
+    return drop_target != null;
+}
+
+fn give(window: *Window, x: i32, y: i32, what: Dropped, source: ?*Widget) bool {
+    if (!offer(window, x, y, if (what == .files) .files else .text, source)) return false;
+    const target = drop_target orelse return false;
+    drop_target = null;
+    const joined: ?[]const u8 = switch (what) {
+        .text => null,
+        .files => |paths| std.mem.join(gpa, "\n", paths) catch |err| {
+            fail(err);
+            _ = target.handle(.dnd_leave);
+            return false;
+        },
+    };
+    defer if (joined) |j| gpa.free(j);
+    const saved = current.text;
+    current.text = joined orelse what.text;
+    current.files = if (what == .files) what.files else &.{};
+    current.dragged_from = source;
+    defer {
+        current.text = saved;
+        current.files = &.{};
+        current.dragged_from = null;
+    }
+    return target.send(.dnd_drop);
+}
+
 /// The part of the screen around this point that menus may cover.
 pub fn screen(x: i32, y: i32) Rectangle {
     return backend.vtable.screen(backend.context, x, y);
@@ -571,6 +792,10 @@ fn pointer(window: *Window, p: platform.Incoming.Pointer) void {
 /// Finds the widget that should get the event. True if one used it.
 pub fn send(e: Event, window: *Window) bool {
     event_window = window;
+    if (drag != null) {
+        dragging(e);
+        return true;
+    }
     const top = window.widget();
     var to: ?*Widget = top;
     switch (e) {
