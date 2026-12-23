@@ -1360,7 +1360,13 @@ test "layout: every kind of widget gets the size it measures" {
     terminal.rows = 3;
     const help: *fltk.HelpView = try .create(g, .{}, "");
     help.rows = 4;
+    const colors: *fltk.ColorMap = try .create(g, .{}, "");
+    const belongs: *fltk.Label = try .create(g, "Belongs to it", &check.widget);
+    const leads: *fltk.Label = try .createLeading(g, "In front:", &check.widget);
     const cells = [_]fltk.layout.Cell{
+        fixed(colors),
+        fixed(belongs),
+        fixed(leads),
         fixed(help),
         fixed(digits),
         fixed(file),
@@ -4807,4 +4813,292 @@ test "GIF and JPEG pictures in the widgets" {
     defer symbol.deinit(testing.allocator);
     try expectEqual(61, symbol.symbol.vtable.measure(&symbol.symbol, .{ .w = 0, .h = 0 }).w);
     try expectEqual(error.UnknownFormat, fltk.ImageSymbol.init(testing.allocator, "BM"));
+}
+
+test "a label that belongs to another widget" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(300, 100, "test");
+    defer window.destroy();
+    const g = &window.group;
+    const check: *fltk.Button = try .createCheck(g, .init(0, 0, 20, 20), "");
+    check.widget.setCallback(countCall, null);
+    check.widget.tooltip = "Says more";
+    const input: *fltk.Input = try .create(g, .init(0, 30, 60, 20), "");
+    const a: *fltk.Label = try .create(g, "&Agree", &check.widget);
+    a.widget.rect = .init(100, 0, 100, 20);
+    const b: *fltk.Label = try .createLeading(g, "&Name", &input.widget);
+    b.widget.rect = .init(100, 30, 100, 20);
+    calls = 0;
+    try window.show();
+    try s.headless.post(window, .focus_in);
+    try s.headless.click(window, 150, 10);
+    try app.check();
+    try expectEqual(1, calls);
+    try expect(check.value());
+    try s.headless.click(window, 150, 40);
+    try app.check();
+    try expect(input.widget.isFocused());
+    try expect(check.widget.takeFocus());
+    try s.headless.post(window, .{ .key = .{ .key = .char('n'), .down = true, .modifiers = .{ .alt = true } } });
+    try app.check();
+    try expect(input.widget.isFocused());
+    try s.headless.post(window, .{ .key = .{ .key = .char('a'), .down = true, .modifiers = .{ .alt = true } } });
+    try app.check();
+    try expectEqual(2, calls);
+    try expect(!check.value());
+
+    // Letting go somewhere else is no click.
+    const inside: fltk.platform.Incoming.Pointer = .{ .x = 150, .y = 10 };
+    const outside: fltk.platform.Incoming.Pointer = .{ .x = 250, .y = 90 };
+    try s.headless.post(window, .{ .button = .{ .at = inside, .button = .left, .down = true, .time_ms = 0 } });
+    try s.headless.post(window, .{ .button = .{ .at = outside, .button = .left, .down = false, .time_ms = 0 } });
+    try app.check();
+    try expectEqual(2, calls);
+
+    // It gets gray together with the widget.
+    const saved = fltk.Tooltip.delay;
+    fltk.Tooltip.delay = 0;
+    defer fltk.Tooltip.delay = saved;
+    const dark = darkIn(window, a.widget.rect);
+    check.widget.deactivate();
+    try app.check();
+    try expect(dark > 0 and darkIn(window, a.widget.rect) == 0);
+    try s.headless.click(window, 150, 10);
+    try app.check();
+    try expectEqual(2, calls);
+    check.widget.activate();
+    try app.check();
+    try expectEqual(dark, darkIn(window, a.widget.rect));
+    // The tooltip is that of the widget.
+    const windows = app.windows.items.len;
+    try s.headless.post(window, .{ .pointer_move = .{ .x = 150, .y = 90 } });
+    try s.headless.post(window, .{ .pointer_move = .{ .x = 151, .y = 10 } });
+    try app.check();
+    try expectEqual(windows + 1, app.windows.items.len);
+
+    check.widget.destroy();
+    try expectEqual(null, a.target);
+    try s.headless.click(window, 150, 10);
+    try app.check();
+    a.widget.destroy();
+    try s.headless.click(window, 150, 40);
+    try app.check();
+    try expect(input.widget.isFocused());
+}
+
+fn darkIn(window: *const fltk.Window, r: fltk.Rectangle) usize {
+    var n: usize = 0;
+    var y = r.y;
+    while (y < r.bottom()) : (y += 1) {
+        var x = r.x;
+        while (x < r.right()) : (x += 1) {
+            if (window.surface.at(@intCast(x), @intCast(y)) & 0xff < 0x40) n += 1;
+        }
+    }
+    return n;
+}
+
+test "color map" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(0, 0, "test");
+    defer window.destroy();
+    const m: *fltk.ColorMap = try .create(&window.group, .{}, "");
+    m.widget.setCallback(countCall, null);
+    try window.group.setLayout(fltk.layout.column(&.{fixed(m)}), .{ .border = 0 });
+    calls = 0;
+    try window.show();
+    try s.headless.post(window, .focus_in);
+    try app.check();
+    try expectEqual(null, m.color());
+    // The third in the second row. The border is one and three pixels.
+    try s.headless.click(window, 4 + 2 * 14 + 7, 4 + 14 + 7);
+    try app.check();
+    try expectEqual(1, calls);
+    try expectEqual(10, @backingInt(m.color().?));
+    for ([_]fltk.event.Key{ .down, .right, .up, .left, .end, .right, .down, .home, .left }, [_]u32{ 18, 19, 11, 10, 255, 255, 255, 0, 0 }) |key, index| {
+        try s.headless.post(window, .{ .key = .{ .key = key, .down = true } });
+        try app.check();
+        try expectEqual(index, @backingInt(m.color().?));
+    }
+    try expectEqual(7, calls);
+    m.setColor(.red);
+    try app.check();
+    try expectEqual(.red, m.color().?);
+    // The colors themselves can be seen.
+    try expectEqual(fltk.Color.red.pixel(), window.surface.at(4 + 7, 4 + 11 * 14 + 7));
+    m.setColor(.rgb(1, 2, 3));
+    try expectEqual(null, m.color());
+    try expectEqual(7, calls);
+    // Any size works.
+    for ([_][2]i32{ .{ 1, 1 }, .{ 9, 40 }, .{ 500, 300 } }) |size| {
+        m.widget.resize(.init(0, 0, size[0], size[1]));
+        try s.headless.click(window, 5, 5);
+        try app.check();
+    }
+}
+
+var asked: struct { s: *Setup, window: *fltk.Window, how: enum { click, escape, keys, close, outside }, seen: bool } = undefined;
+fn answerColors(_: ?*anyopaque) void {
+    const popup = app.windows.items[0];
+    asked.seen = popup.kind == .popup and asked.s.headless.grabbed;
+    const at: fltk.platform.Incoming.Pointer = .{ .x = 4 + 14 + 7, .y = 4 + 7 };
+    const post = struct {
+        fn post(w: *fltk.Window, incoming: fltk.platform.Incoming) void {
+            asked.s.headless.post(w, incoming) catch unreachable;
+        }
+    }.post;
+    switch (asked.how) {
+        .click => {
+            post(popup, .{ .pointer_move = at });
+            for ([_]bool{ true, false }) |down| post(popup, .{ .button = .{ .at = at, .button = .left, .down = down, .time_ms = 0 } });
+        },
+        .outside => for ([_]bool{ true, false }) |down|
+            post(asked.window, .{ .button = .{ .at = .{ .x = -500, .y = -500 }, .button = .left, .down = down, .time_ms = 0 } }),
+        .escape, .keys => {
+            post(asked.window, .{ .key = .{ .key = .right, .down = true } });
+            post(asked.window, .{ .key = .{ .key = if (asked.how == .keys) .enter else .escape, .down = true } });
+        },
+        .close => asked.window.hide(),
+    }
+}
+
+test "asking for a color of the color map" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(200, 100, "test");
+    defer window.destroy();
+    const b: *fltk.Button = try .create(&window.group, .init(0, 0, 80, 25), "");
+    asked = .{ .s = &s, .window = window, .how = .click, .seen = false };
+    inline for (.{ .click, .escape, .keys, .outside, .close }) |how| {
+        try window.show();
+        try app.check();
+        asked.how = how;
+        asked.seen = false;
+        try app.addTimeout(0, .{ .function = answerColors });
+        const got = try fltk.ColorMap.ask(&b.widget, .red);
+        try expect(asked.seen);
+        const wanted: ?u32 = switch (@as(@TypeOf(asked.how), how)) {
+            .click => 1,
+            .keys => @backingInt(fltk.Color.red) + 1,
+            else => null,
+        };
+        try expectEqual(wanted, if (got) |c| @backingInt(c) else null);
+        try expect(!s.headless.grabbed);
+        try expectEqual(null, app.modal());
+        try expectEqual(@as(usize, if (how == .close) 0 else 1), app.windows.items.len);
+    }
+}
+
+test "pictures that depend on the state, and tiles" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(120, 60, "test");
+    defer window.destroy();
+    var pixels: [3][4 * 4 * 4]u8 = undefined;
+    for (&pixels, [_][3]u8{ .{ 255, 0, 0 }, .{ 0, 255, 0 }, .{ 0, 0, 255 } }) |*p, color|
+        for (0..16) |i| {
+            p[4 * i ..][0..4].* = color ++ [1]u8{255};
+        };
+    var images: [3]fltk.ImageSymbol = undefined;
+    for (&images, &pixels) |*i, *p| i.* = .{ .image = .{ .width = 4, .height = 4, .rgba = p } };
+    const picture: fltk.StateImage = .init(&images[0].symbol, &.{
+        .{ .flags = .{ .state = true }, .symbol = &images[1].symbol },
+        .{ .flags = .{ .inactive_r = true }, .symbol = &images[2].symbol },
+    });
+    try expect(picture.current(.{}) == &images[0].symbol);
+    try expect(picture.current(.{ .state = true, .focused = true }) == &images[1].symbol);
+    try expect(picture.current(.{ .state = true, .inactive_r = true }) == &images[2].symbol);
+    try expectEqual(4, picture.symbol.measure(.{ .w = 0, .h = 0 }).w);
+
+    const b: *fltk.Button = try .create(&window.group, .init(0, 0, 40, 40), "");
+    b.widget.type = .toggle;
+    b.widget.image = &picture.symbol;
+    const tiles: fltk.TiledImage = .init(&images[0].symbol);
+    const area: *fltk.Widget = try .create(&window.group, .init(50, 10, 30, 30), "");
+    try area.setStyle(.box, &tiles.symbol);
+    try window.show();
+    try app.check();
+    try expectEqual(0xff0000, window.surface.at(20, 20));
+    _ = b.widget.setState(true);
+    try app.check();
+    try expectEqual(0x00ff00, window.surface.at(20, 20));
+    b.widget.deactivate();
+    try app.check();
+    try expectEqual(0x0000ff, window.surface.at(20, 20));
+    // Up to the edges, and not over them.
+    for ([_][2]u32{ .{ 50, 10 }, .{ 79, 39 }, .{ 65, 25 } }) |p| try expectEqual(0xff0000, window.surface.at(p[0], p[1]));
+    for ([_][2]u32{ .{ 49, 10 }, .{ 80, 39 }, .{ 65, 40 } }) |p| try expectEqual(0xe0e0e0, window.surface.at(p[0], p[1]));
+}
+
+test "shadow, round and diamond boxes" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(100, 60, "test");
+    defer window.destroy();
+    const w: *fltk.Widget = try .create(&window.group, .init(10, 10, 41, 41), "");
+    try w.setStyle(.color, .yellow);
+    try window.show();
+    const Case = struct { box: *const fltk.Symbol, corner: bool, edge: bool };
+    const boxes = fltk.boxes;
+    for ([_]Case{
+        .{ .box = &boxes.shadow.symbol, .corner = true, .edge = true },
+        .{ .box = &boxes.rounded.symbol, .corner = false, .edge = true },
+        .{ .box = &boxes.rounded_shadow.symbol, .corner = false, .edge = true },
+        .{ .box = &boxes.rounded_flat.symbol, .corner = false, .edge = false },
+        .{ .box = &boxes.diamond_up.symbol, .corner = false, .edge = true },
+        .{ .box = &boxes.diamond_down.symbol, .corner = false, .edge = true },
+        .{ .box = &boxes.oval.symbol, .corner = false, .edge = true },
+    }, 0..) |case, number| {
+        try w.setStyle(.box, case.box);
+        w.redraw();
+        for ([_]u32{ 41, 40, 9, 5, 2, 1 }) |size| {
+            w.resize(.init(10, 10, @intCast(size), @intCast(size)));
+            window.widget().redraw();
+            try app.check();
+            // Nothing outside.
+            for (0..60) |y| for (0..60) |x| {
+                if (x >= 10 and y >= 10 and x < 10 + size and y < 10 + size) continue;
+                if (window.surface.at(@intCast(x), @intCast(y)) == 0xe0e0e0) continue;
+                std.debug.print("box {d} with size {d} draws at {d}, {d}\n", .{ number, size, x, y });
+                return error.TestUnexpectedResult;
+            };
+        }
+        w.resize(.init(10, 10, 41, 41));
+        window.widget().redraw();
+        try app.check();
+        try expectEqual(fltk.Color.yellow.pixel(), window.surface.at(30, 30));
+        try expectEqual(case.corner, window.surface.at(10, 10) != 0xe0e0e0);
+        try expectEqual(case.edge, window.surface.at(30, 10) != fltk.Color.yellow.pixel());
+    }
+}
+
+test "the title of a context menu" {
+    var m: MenuTest = undefined;
+    try m.start(.context);
+    defer m.end();
+    m.menu.widget().setLabel("Choose:");
+    title_test = .{ .m = &m };
+    try app.addTimeout(0, .{ .function = lookAtTitle });
+    const at: fltk.platform.Incoming.Pointer = .{ .x = 100, .y = 100 };
+    try m.post(.{ .button = .{ .at = at, .button = .right, .down = true, .time_ms = 0 } });
+    try app.check();
+    m.menu.widget().setLabel("");
+    title_test.with = title_test.height;
+    try app.addTimeout(0, .{ .function = lookAtTitle });
+    try m.post(.{ .button = .{ .at = at, .button = .right, .down = true, .time_ms = 0 } });
+    try app.check();
+    try expect(title_test.with > title_test.height + 14);
+}
+
+var title_test: struct { m: *MenuTest, height: i32 = 0, with: i32 = 0 } = undefined;
+fn lookAtTitle(_: ?*anyopaque) void {
+    title_test.height = app.windows.items[0].widget().rect.h;
+    title_test.m.key(.escape, .{}) catch unreachable;
 }

@@ -13,6 +13,7 @@ const platform = @import("platform.zig");
 const event = @import("event.zig");
 const Event = event.Event;
 const Canvas = @import("Canvas.zig");
+const Label = @import("Label.zig");
 const Style = @import("Style.zig");
 const Symbol = @import("Symbol.zig");
 const Group = @import("Group.zig");
@@ -177,6 +178,7 @@ pub fn deinit(w: *Widget) void {
     w.removeTimeout();
     if (w.parent) |p| p.remove(w);
     app.forget(w);
+    Label.forget(w);
     _ = app.cancelPendingCallback(w);
     if (w.own_style) |s| app.gpa.destroy(s);
     if (w.flags._copied_label) app.gpa.free(w.label);
@@ -796,6 +798,7 @@ pub fn activate(w: *Widget) void {
     if (w.parent) |p| if (!p.widget.reallyActive()) return;
     w.flags.inactive_r = false;
     _ = w.handle(.activate);
+    Label.activeChanged(w);
     w.redrawLabel();
     w.redraw();
 }
@@ -809,4 +812,5 @@ pub fn deactivate(w: *Widget) void {
     w.redrawLabel();
     w.redraw();
     _ = w.handle(.deactivate);
+    Label.activeChanged(w);
 }

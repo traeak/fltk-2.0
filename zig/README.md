@@ -97,6 +97,9 @@ size and date sort the files. The name field completes names (except for saving)
 and takes paths, `~` and patterns such as `*.zig`. Saving asks before it replaces a
 file. Paths in the result are always absolute. See examples/choosers.zig.
 
+`ColorMap` shows the 256 colors that have an index, and `ColorMap.ask` opens them at the
+mouse, as `show_colormap` did. The label of a context menu is a title above its items.
+
 ## Bars
 
 ```zig
@@ -138,6 +141,11 @@ set its range to infinity. A `Clock` only wakes the program while it can be seen
 Windows, and without a C library, it shows UTC for now. `WizardGroup` has room
 for the largest of its pages. A CycleButton is a `Menu` with the look `.cycle`. See
 examples/dials.zig.
+
+`Label` is text that belongs to another widget, from fltkl: a click on it, or the letter
+after its `&`, works like one on the button, or moves the focus there. It has the
+tooltip of the widget and is gray while that is inactive. `createLeading` puts it at the
+right of its room, for in front of a field.
 
 There is no AlignGroup, as labels line up in a `column`; no InvisibleBox, as a plain
 `Widget` or `layout.space` does the same; and no Adjuster, which FLTK 2 calls
@@ -199,6 +207,10 @@ follows from its content and not from its name. Photos are turned upright as the
 data says. GIF and JPEG files that are damaged or cut off show as much as could be read.
 Pictures with more than 40 million pixels are refused. Nine-patches are PNG only.
 
+`StateImage` (MultiImage in FLTK 2) shows another symbol while a widget is on, pushed,
+inactive and so on, and `TiledImage` repeats one, as a background for example. Both take
+any symbol, and can be used for `Widget.image` and as a box. See examples/pictures.zig.
+
 ## Windows with a shape
 
 `window.setShape(.{ .draw = circle })` before `show` makes a window without a frame that
@@ -238,9 +250,9 @@ other programs go away. Set your own handler after `fltk.init` to see them.
   ValueSlider, Slider, Scrollbar, Dial, ThumbWheel, Clock, ProgressBar, ComboBox,
   PackedGroup, BarGroup, StatusBar, Browser, TextDisplay (also as an editor), Menu,
   which is a menu bar, a choice, a menu button, a cycle button or a context menu,
-  HelpView, FileInput, AnsiWidget, and the choosers above.
+  HelpView, FileInput, AnsiWidget, ColorMap, Label, and the choosers above.
 - Images other than PNG, GIF and JPEG, such as BMP and XPM; moving GIFs, which stay at their
-  first frame; and MultiImage and SharedImage.
+  first frame; and SharedImage.
 - The choosers of the system, such as the one of Windows; icons for the kinds of
   files; and favorites that are remembered. A program can keep its own and put
   them in `FileChooser.places`.
@@ -248,12 +260,11 @@ other programs go away. Set your own handler after `fltk.init` to see them.
   and a header.
 - Dragging the content of a ScrollGroup with alt and the mouse. As in FLTK 2 it
   does not follow the focus; `reveal` scrolls to a widget.
-- Titles of popup menus, and opening the menu bar by tapping alt.
+- Opening the menu bar by tapping alt.
 - Separate monitors with the X11 backend: menus treat them as one screen.
 - With the X11 backend, copying more than the X server takes in one request (it depends on the server,
   often 16 MB) to other programs. Pasting has no such limit.
-- From fltkl: `Label` and `LeadingLabel`, which attach a label with a tooltip to
-  another widget, and the preferences.
+- From fltkl: the preferences.
 - Watching file descriptors and idle callbacks in the event loop.
 - WM_CLASS, input methods and dead keys with the X11 backend.
 - Showing input methods next to the text cursor with SDL 3.
@@ -261,7 +272,6 @@ other programs go away. Set your own handler after `fltk.init` to see them.
 - Pictures as mouse cursors: there are only those in `platform.Cursor`. Tooltips for
   the items of an open menu.
 - Text shaping, and falling back to other fonts for missing characters.
-- The shadow, rounded and diamond boxes.
 
 Left out on purpose: SystemMenuBar, which only does something on macOS and is
 called a proof of concept in its own source; forms and GLUT compatibility, OpenGL, old X11 features,

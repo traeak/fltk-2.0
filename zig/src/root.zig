@@ -23,6 +23,8 @@ pub const ScrollArea = @import("ScrollArea.zig");
 pub const TabGroup = @import("TabGroup.zig");
 pub const TiledGroup = @import("TiledGroup.zig");
 pub const ColorChooser = @import("ColorChooser.zig");
+pub const ColorMap = @import("ColorMap.zig");
+pub const Label = @import("Label.zig");
 pub const ComboBox = @import("ComboBox.zig");
 pub const PackedGroup = @import("PackedGroup.zig");
 pub const BarGroup = @import("BarGroup.zig");
@@ -65,6 +67,8 @@ pub const boxes = @import("boxes.zig");
 pub const NinePatch = @import("nine_patch.zig").NinePatch;
 pub const NinePatchBox = @import("nine_patch.zig").NinePatchBox;
 pub const ImageSymbol = @import("ImageSymbol.zig");
+pub const StateImage = @import("StateImage.zig");
+pub const TiledImage = @import("TiledImage.zig");
 pub const label = @import("label.zig");
 pub const LabelType = label.LabelType;
 

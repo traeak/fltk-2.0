@@ -45,6 +45,118 @@ pub const plastic_up: Frame = .variant(.all(2), "TXSPPQQRSSTTUVS", &plastic_down
 /// An ellipse with a thin line around it, for dials and clocks.
 pub const oval: Plain = .{ .symbol = .{ .vtable = &.{ .draw = drawOval, .overlay = focusOval }, .insets = .all(1) } };
 
+/// A thin line, and a shadow at the right and below.
+pub const shadow: Plain = .{ .symbol = .{ .vtable = &.{ .draw = drawShadow }, .insets = shadow_insets } };
+/// With a thin line. Unlike `round_up` it only has round corners.
+pub const rounded: Plain = .{ .symbol = .{ .vtable = &.{ .draw = drawRounded }, .insets = .all(1) } };
+pub const rounded_shadow: Plain = .{ .symbol = .{ .vtable = &.{ .draw = drawRoundedShadow }, .insets = shadow_insets } };
+/// Without a line.
+pub const rounded_flat: Plain = .{ .symbol = .{ .vtable = &.{ .draw = drawRoundedFlat }, .insets = .all(7) } };
+
+/// As around the check marks of Motif.
+pub const diamond_down: Frame = .variant(.all(5), "2WWMMPPAA", null, &.{ .draw = drawDiamond, .inset = Frame.inset }, false);
+pub const diamond_up: Frame = .variant(.all(5), "2AAWWMMTT", &diamond_down.symbol, &.{ .draw = drawDiamond, .inset = Frame.inset }, false);
+
+const shadow_size = 3;
+const shadow_insets: Insets = .{ .left = 1, .top = 1, .right = 1 + shadow_size, .bottom = 1 + shadow_size };
+
+fn drawShadow(_: *const Symbol, c: *Canvas, area: Rectangle) Error!void {
+    const r: Rectangle = .init(area.x, area.y, area.w - shadow_size, area.h - shadow_size);
+    if (r.isEmpty()) return;
+    if (!c.flags.invisible) fillWith(c, c.background, r);
+    fillWith(c, .gray33, .init(r.x + shadow_size, r.bottom(), r.w, shadow_size));
+    fillWith(c, .gray33, .init(r.right(), r.y + shadow_size, shadow_size, r.h));
+    c.strokeRect(r);
+}
+
+fn traceRounded(c: *Canvas, r: Rectangle, inside: f32) Error!void {
+    const x = @as(f32, @floatFromInt(r.x)) + inside;
+    const y = @as(f32, @floatFromInt(r.y)) + inside;
+    const w = @as(f32, @floatFromInt(r.w)) - 2 * inside;
+    const h = @as(f32, @floatFromInt(r.h)) - 2 * inside;
+    const d = @min(30, w, h);
+    try c.addArc(x, y, d, d, 90, 180);
+    try c.addArc(x, y + h - d, d, d, 180, 270);
+    try c.addArc(x + w - d, y + h - d, d, d, 270, 360);
+    try c.addArc(x + w - d, y, d, d, 0, 90);
+    try c.closePath();
+}
+
+fn drawRounded(_: *const Symbol, c: *Canvas, r: Rectangle) Error!void {
+    if (r.w < 2 or r.h < 2) return;
+    const line = c.color;
+    const saved_width = c.line_width;
+    defer {
+        c.color = line;
+        c.line_width = saved_width;
+    }
+    // A thin line would be rounded to the wrong pixels.
+    c.line_width = 1;
+    if (!c.flags.invisible) {
+        c.color = c.background;
+        try traceRounded(c, r, 0.5);
+        try c.fillPath();
+        c.color = line;
+    }
+    try traceRounded(c, r, 0.5);
+    try c.strokePath();
+}
+
+fn drawRoundedShadow(s: *const Symbol, c: *Canvas, area: Rectangle) Error!void {
+    const r: Rectangle = .init(area.x, area.y, area.w - shadow_size, area.h - shadow_size);
+    if (r.w < 2 or r.h < 2) return;
+    if (!c.flags.invisible) {
+        const line = c.color;
+        defer c.color = line;
+        c.color = .gray33;
+        try traceRounded(c, r.moved(shadow_size, shadow_size), 0);
+        try c.fillPath();
+    }
+    try drawRounded(s, c, r);
+}
+
+fn drawRoundedFlat(_: *const Symbol, c: *Canvas, r: Rectangle) Error!void {
+    if (r.isEmpty() or c.flags.invisible) return;
+    const saved = c.color;
+    defer c.color = saved;
+    c.color = c.background;
+    try traceRounded(c, r, 0);
+    try c.fillPath();
+}
+
+fn drawDiamond(s: *const Symbol, c: *Canvas, area: Rectangle) Error!void {
+    const f = Frame.from(s);
+    if (f.downFor(c.flags)) |d| return d.draw(c, area);
+    const saved = c.color;
+    defer c.color = saved;
+    // With an odd size it has sharp corners.
+    var r: Rectangle = .init(area.x, area.y, (area.w - 1) & ~@as(i32, 1), (area.h - 1) & ~@as(i32, 1));
+    if (area.w & 1 == 0) r.x += 1;
+    if (area.h & 1 == 0) r.y += 1;
+    const x = area.centerX();
+    const y = area.centerY();
+    var buffer: [32]u8 = undefined;
+    // Pairs for below and above.
+    const levels = f.levels(c, &buffer)[1..];
+    var i: usize = 0;
+    while (i + 4 <= levels.len and r.w > 0 and r.h > 0) : (i += 4) {
+        c.color = .frame(levels[i + 2]);
+        c.drawLine(r.right(), y, x, r.y);
+        c.color = .frame(levels[i + 3]);
+        c.drawLine(x, r.y, r.x, y);
+        c.color = .frame(levels[i]);
+        c.drawLine(r.x, y, x, r.bottom());
+        c.color = .frame(levels[i + 1]);
+        c.drawLine(x, r.bottom(), r.right(), y);
+        r = .init(r.x + 1, r.y + 1, r.w - 2, r.h - 2);
+    }
+    if (r.w <= 0 or r.h <= 0 or c.flags.invisible) return;
+    c.color = c.background;
+    for ([_][2]i32{ .{ r.x, y }, .{ x, r.y }, .{ r.right(), y }, .{ x, r.bottom() } }) |p|
+        try c.addVertex(@as(f32, @floatFromInt(p[0])) + 0.5, @as(f32, @floatFromInt(p[1])) + 0.5);
+    try c.fillStrokePath(c.background);
+}
+
 fn drawNothing(_: *const Symbol, _: *Canvas, _: Rectangle) Error!void {}
 
 fn drawFlat(_: *const Symbol, c: *Canvas, r: Rectangle) Error!void {
@@ -71,6 +183,10 @@ fn drawOval(_: *const Symbol, c: *Canvas, r: Rectangle) Error!void {
         try c.fillPath();
     }
     c.color = if (c.flags.inactive_r) .gray50 else .black;
+    // A thin line would be rounded to the wrong pixels.
+    const saved_width = c.line_width;
+    defer c.line_width = saved_width;
+    c.line_width = 1;
     try traceOval(c, r, 0.5);
     try c.strokePath();
 }

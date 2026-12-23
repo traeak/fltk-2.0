@@ -25,7 +25,7 @@ fn exit(w: *fltk.Widget, _: ?*anyopaque) void {
 pub fn main(process: std.process.Init) !void {
     try common.init(process);
     defer fltk.deinit();
-    const window: *fltk.Window = try .create(440, 250, "button");
+    const window: *fltk.Window = try .create(440, 380, "button");
     defer window.destroy();
     window.group.resizable = .all;
     const g = &window.group;
@@ -48,16 +48,20 @@ pub fn main(process: std.process.Init) !void {
     }
 
     const boxes = [_]struct { []const u8, *const fltk.Symbol }{
-        .{ "up", &fltk.boxes.up.symbol },             .{ "down", &fltk.boxes.down.symbol },
-        .{ "thin_up", &fltk.boxes.thin_up.symbol },   .{ "engraved", &fltk.boxes.engraved.symbol },
-        .{ "embossed", &fltk.boxes.embossed.symbol }, .{ "border", &fltk.boxes.border.symbol },
-        .{ "round_up", &fltk.boxes.round_up.symbol }, .{ "plastic_up", &fltk.boxes.plastic_up.symbol },
+        .{ "up", &fltk.boxes.up.symbol },                           .{ "down", &fltk.boxes.down.symbol },
+        .{ "thin_up", &fltk.boxes.thin_up.symbol },                 .{ "engraved", &fltk.boxes.engraved.symbol },
+        .{ "embossed", &fltk.boxes.embossed.symbol },               .{ "border", &fltk.boxes.border.symbol },
+        .{ "round_up", &fltk.boxes.round_up.symbol },               .{ "plastic_up", &fltk.boxes.plastic_up.symbol },
+        .{ "shadow", &fltk.boxes.shadow.symbol },                   .{ "rounded", &fltk.boxes.rounded.symbol },
+        .{ "rounded_\nshadow", &fltk.boxes.rounded_shadow.symbol }, .{ "rounded_flat", &fltk.boxes.rounded_flat.symbol },
+        .{ "diamond_up", &fltk.boxes.diamond_up.symbol },           .{ "diamond_down", &fltk.boxes.diamond_down.symbol },
     };
     for (boxes, 0..) |box, i| {
         const x: i32 = @intCast(20 + i % 4 * 102);
         const y: i32 = @intCast(110 + i / 4 * 65);
         const b: *fltk.Button = try .create(g, .init(x, y, 94, 50), box[0]);
         try b.widget.setStyle(.button_box, box[1]);
+        if (box[1] == &fltk.boxes.rounded_flat.symbol) try b.widget.setStyle(.color, .gray90);
     }
     try common.run(window);
 }

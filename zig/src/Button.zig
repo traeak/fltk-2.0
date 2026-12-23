@@ -254,6 +254,16 @@ fn setDown(b: *Button, down: bool) void {
     w.redrawFor(.{ .value = true });
 }
 
+/// If the widget is a button.
+pub fn of(w: *Widget) ?*Button {
+    return if (w.vtable == &vtable) from(w) else null;
+}
+
+/// As if the user had clicked on it. It may call back, so do nothing after.
+pub fn click(b: *Button) void {
+    execute(&b.widget);
+}
+
 fn execute(w: *Widget) void {
     const changed = switch (w.type) {
         .radio => !w.flags.state,

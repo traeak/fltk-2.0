@@ -34,7 +34,7 @@ pub const Look = enum {
     /// A button that shows the current item. Each click goes to the next one, or
     /// to the one before with shift or another mouse button. Never opens.
     cycle,
-    /// Cannot be seen. Opens where `mouse_button` is pushed; other events go
+    /// Cannot be seen; the label is a title above the items. Opens where `mouse_button` is pushed; other events go
     /// to what is below.
     context,
 };

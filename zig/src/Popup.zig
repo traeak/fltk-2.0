@@ -19,6 +19,7 @@ const Widget = @import("Widget.zig");
 const Window = @import("Window.zig");
 const boxes = @import("boxes.zig");
 const items = @import("items.zig");
+const label_text = @import("label.zig");
 const Rectangle = @import("geometry.zig").Rectangle;
 const Popup = @This();
 
@@ -314,6 +315,8 @@ const Panel = struct {
     items: *Group,
     /// Relative to the window.
     rows: []Rectangle,
+    /// Above the rows.
+    title: Rectangle = .{},
 
     const vtable: Widget.VTable = .{ .draw = draw, .destroy = destroy, .handle = ignore };
 
@@ -337,6 +340,13 @@ const Panel = struct {
         var width: i32 = 0;
         var side: i32 = 0;
         var y = inside.y;
+        const heading = panel.titleText();
+        if (heading.len > 0) {
+            const size = try label_text.measureWith(style.get(.label_font), style.get(.label_size), heading, 0, .{});
+            panel.title = .init(inside.x, y, 0, size.h + 7);
+            y += panel.title.h;
+            width = size.w + 8;
+        }
         for (all, rows) |w, *row| {
             const size: Symbol.Size = if (w.visible()) try items.measure(w, style) else .{ .w = 0, .h = 0 };
             row.* = .init(inside.x, y, 0, size.h);
@@ -355,6 +365,7 @@ const Panel = struct {
         const minimum = if (level == 0) p.anchor.w else 0;
         const w = @max(width + side + 100 - inside.w, minimum);
         for (rows) |*row| row.w = w - (100 - inside.w);
+        panel.title.w = w - (100 - inside.w);
         const h = y + 100 - inside.bottom();
 
         const r = panel.place(w, h);
@@ -369,6 +380,12 @@ const Panel = struct {
         panel.window.limits = .{};
         try panel.window.show();
         return panel;
+    }
+
+    /// Menus that cannot be seen themselves have their label here.
+    fn titleText(panel: *const Panel) []const u8 {
+        const menu = panel.popup.menu;
+        return if (panel.level == 0 and menu.look == .context) menu.widget().label else "";
     }
 
     fn place(panel: *const Panel, w: i32, h: i32) Rectangle {
@@ -425,6 +442,12 @@ const Panel = struct {
         c.fillRect(all);
         c.color = color;
         try box.draw(c, all);
+        if (panel.title.h > 0) {
+            const r = panel.title;
+            c.setStyle(style, .{ .output = true });
+            try style.get(.label_type).draw(c, panel.titleText(), .init(r.x, r.y, r.w, r.h - 4), .{});
+            boxes.drawFrame(c, "HW", .init(r.x, r.bottom() - 4, r.w, 2));
+        }
         const selected = panel.popup.index[panel.level];
         // Until the next update() these may not match.
         const n = @min(panel.rows.len, panel.items.children.items.len);

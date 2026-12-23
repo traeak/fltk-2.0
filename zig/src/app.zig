@@ -519,7 +519,7 @@ pub fn dispatch(window: *Window, incoming: platform.Incoming) void {
             _ = send(.key, window);
             current.text = "";
         },
-        .grab_lost => if (Popup.active) |p| p.cancel(),
+        .grab_lost => if (Popup.active) |p| p.cancel() else if (grabbed) exitModal(),
     }
 }
 
