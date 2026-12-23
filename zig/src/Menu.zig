@@ -31,6 +31,9 @@ pub const Look = enum {
     choice,
     /// A button with the label of the menu.
     button,
+    /// A button that shows the current item. Each click goes to the next one, or
+    /// to the one before with shift or another mouse button. Never opens.
+    cycle,
     /// Cannot be seen. Opens where `mouse_button` is pushed; other events go
     /// to what is below.
     context,
@@ -77,14 +80,15 @@ pub fn create(look: Look, parent: *Group, rect: Rectangle, label: []const u8) Er
     w.style = switch (look) {
         .bar => &bar_style,
         .choice => &choice_style,
-        .button, .context => &button_style,
+        .button, .cycle, .context => &button_style,
     };
     w.flags = switch (look) {
         .bar, .context => .{},
         .choice => .{ .align_left = true, .tab_to_focus = true, .click_to_focus = true },
+        .cycle => .{ .align_left = true, .tab_to_focus = true },
         .button => .{ .tab_to_focus = true },
     };
-    if (look == .choice) m.group.focus_index = 0;
+    if (look == .choice or look == .cycle) m.group.focus_index = 0;
     errdefer w.destroy();
     try parent.add(w);
     return m;
@@ -213,7 +217,8 @@ fn measure(w: *const Widget) Error!Widget.Size {
     };
     if (m.look == .bar) return .{ .w = row, .h = most.h + 6 };
     const line: i32 = @intFromFloat(w.style.get(.text_size) + w.style.get(.leading));
-    const size = w.withPadding(.{ .w = most.w, .h = @max(most.h, line) - spacing + 2 }, w.style.get(.box));
+    const size = w.withPadding(.{ .w = most.w, .h = @max(most.h, line) - spacing + 2 }, if (m.look == .cycle) w.style.get(.button_box) else w.style.get(.box));
+    if (m.look == .cycle) return size;
     // The arrow is in a square.
     return .{ .w = size.w + size.h, .h = size.h };
 }
@@ -262,6 +267,7 @@ fn draw(w: *Widget, c: *Canvas) Error!void {
         .bar => try m.drawBar(c),
         .choice => try m.drawChoice(c),
         .button => try m.drawButton(c),
+        .cycle => try m.drawCycle(c),
         .context => {},
     }
 }
@@ -321,6 +327,28 @@ fn drawButton(m: *Menu, c: *Canvas) Error!void {
     try box.overlay(c, all);
 }
 
+fn drawCycle(m: *Menu, c: *Canvas) Error!void {
+    const w = m.widget();
+    const box = w.style.get(.button_box);
+    if (!box.fills_rectangle) try w.drawBackground(c);
+    const flags = w.flags.with(.{ .output = true });
+    const all: Rectangle = .sized(w.rect.w, w.rect.h);
+    c.setStyle(w.style, flags);
+    try box.draw(c, all);
+    const inside = box.inset(flags, all);
+    if (m.current()) |item| {
+        try c.pushClip(inside);
+        defer c.popClip();
+        c.hide_shortcuts = true;
+        defer c.hide_shortcuts = false;
+        const size = try items.measure(item, w.style);
+        // Transparent, as the button is below it.
+        try items.draw(item, c, .init(inside.x + 2, inside.y + ((inside.h - size.h) >> 1), inside.w - 4, size.h), w.style, .{ .inactive = !w.reallyActive() });
+    }
+    c.setStyle(w.style, flags);
+    try box.overlay(c, all);
+}
+
 // Events
 
 fn handle(w: *Widget, e: Event) bool {
@@ -330,6 +358,7 @@ fn handle(w: *Widget, e: Event) bool {
         .bar => m.handleBar(e),
         .choice => m.handleChoice(e),
         .button => m.handleButton(e),
+        .cycle => m.handleCycle(e),
         .context => m.handleContext(e),
     };
 }
@@ -422,6 +451,50 @@ fn handleButton(m: *Menu, e: Event) bool {
         else => return false,
     }
     return true;
+}
+
+fn handleCycle(m: *Menu, e: Event) bool {
+    const w = m.widget();
+    const k = app.current.modifiers;
+    switch (e) {
+        .focus, .unfocus => w.redrawFor(.{ .value = true }),
+        .push, .drag => {
+            if (e == .push and w.isPushed()) return true;
+            const inside = Widget.eventInside(.sized(w.rect.w, w.rect.h));
+            if (inside != w.flags.pushed) w.redrawFor(.{ .value = true });
+            w.flags.pushed = inside;
+        },
+        .hide, .deactivate => w.flags.pushed = false,
+        .release => {
+            if (w.isPushed() or !w.flags.pushed) return true;
+            w.flags.pushed = false;
+            w.redrawFor(.{ .value = true });
+            m.cycle(app.current.button != .left or k.shift or k.ctrl or k.alt or k.meta);
+        },
+        .shortcut => if (w.testShortcut()) m.cycle(false) else return m.handleShortcut(),
+        .key => switch (app.current.key) {
+            .up => m.cycle(true),
+            .down, .enter, .keypad_enter, .space => m.cycle(false),
+            else => return false,
+        },
+        else => return Widget.handleDefault(w, e),
+    }
+    return true;
+}
+
+/// Chooses the next item that can be. This may call back, so do nothing after it.
+fn cycle(m: *Menu, back: bool) void {
+    const all = m.group.children.items;
+    if (all.len == 0) return;
+    const start = m.value() orelse 0;
+    var i = start;
+    while (true) {
+        i = if (!back) (i + 1) % all.len else if (i == 0) all.len - 1 else i - 1;
+        if (i == start) return;
+        if (all[i].takesEvents() and all[i].asGroup() == null) break;
+    }
+    m.setValue(i);
+    m.pick(all[i]);
 }
 
 fn handleContext(m: *Menu, e: Event) bool {

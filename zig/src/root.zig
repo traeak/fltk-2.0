@@ -40,6 +40,12 @@ pub const Browser = @import("Browser.zig");
 pub const walk = @import("walk.zig");
 pub const ProgressBar = @import("ProgressBar.zig");
 pub const ValueInput = @import("ValueInput.zig");
+pub const ValueOutput = @import("ValueOutput.zig");
+pub const ValueSlider = @import("ValueSlider.zig");
+pub const Dial = @import("Dial.zig");
+pub const ThumbWheel = @import("ThumbWheel.zig");
+pub const Clock = @import("Clock.zig");
+pub const WizardGroup = @import("WizardGroup.zig");
 /// Rows and columns, see Group.setLayout.
 pub const layout = @import("Layout.zig");
 pub const Menu = @import("Menu.zig");

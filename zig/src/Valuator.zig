@@ -7,6 +7,7 @@
 
 const std = @import("std");
 const app = @import("app.zig");
+const Event = @import("event.zig").Event;
 const Widget = @import("Widget.zig");
 const Valuator = @This();
 
@@ -98,16 +99,51 @@ pub fn released(v: *const Valuator, w: *Widget) void {
 /// Where the current key goes, if it is one that changes the value.
 pub fn keyTarget(v: *const Valuator) ?f64 {
     const m = app.current.modifiers;
-    var change = v.line();
-    if (m.shift or m.ctrl or m.alt) change *= 10;
-    if (v.maximum < v.minimum) change = -change;
+    var by = v.line();
+    if (m.shift or m.ctrl or m.alt) by *= 10;
+    if (v.maximum < v.minimum) by = -by;
     return switch (app.current.key) {
-        .left, .down => v.value - change,
-        .right, .up => v.value + change,
-        .home => v.minimum,
-        .end => v.maximum,
+        .left, .down => v.value - by,
+        .right, .up => v.value + by,
+        .home => if (std.math.isFinite(v.minimum)) v.minimum else null,
+        .end => if (std.math.isFinite(v.maximum)) v.maximum else null,
         else => null,
     };
+}
+
+/// A change by the user. This may call back, so do nothing after it.
+pub fn change(v: *Valuator, w: *Widget, to: f64) void {
+    if (v.set(w, v.rounded(to))) notify(w);
+}
+
+/// What all widgets with a number do with the keys, the wheel and so on. This
+/// may call back, so do nothing after it.
+pub fn handle(v: *Valuator, w: *Widget, e: Event) bool {
+    switch (e) {
+        .focus, .unfocus => w.redraw(),
+        .release => {
+            w.redrawFor(.{ .highlight = true });
+            v.released(w);
+        },
+        .key => {
+            const to = v.keyTarget() orelse return false;
+            v.begin();
+            v.change(w, to);
+        },
+        .mouse_wheel => {
+            const by: f64 = app.current.dx - app.current.dy;
+            if (by == 0) return false;
+            v.change(w, v.wheelTarget(by * v.line()));
+        },
+        else => return Widget.handleDefault(w, e),
+    }
+    return true;
+}
+
+/// How far along the range the value is, from 0 to 1.
+pub fn fraction(v: *const Valuator) f64 {
+    const f = (v.value - v.minimum) / (v.maximum - v.minimum);
+    return if (std.math.isFinite(f)) std.math.clamp(f, 0, 1) else 0;
 }
 
 pub const Buffer = [400]u8;

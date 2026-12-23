@@ -46,6 +46,11 @@ pub const Rectangle = struct {
     pub fn bottom(r: Rectangle) i32 {
         return r.y + r.h;
     }
+    /// The largest square in the middle of it.
+    pub fn square(r: Rectangle) Rectangle {
+        const size = @min(r.w, r.h);
+        return .init(r.x + ((r.w - size) >> 1), r.y + ((r.h - size) >> 1), size, size);
+    }
     pub fn centerX(r: Rectangle) i32 {
         return r.x + (r.w >> 1);
     }

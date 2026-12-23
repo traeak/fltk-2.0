@@ -213,23 +213,43 @@ const libc = struct {
     extern "c" fn localtime_r(time: *const std.c.time_t, result: *Tm) ?*Tm;
 };
 
-/// As in "2026-12-22 18:30", in the time zone of the user if the C library is
-/// there to tell.
-pub fn writeTime(buffer: *[24]u8, seconds: i64) []const u8 {
+pub const LocalTime = struct { year: u32, month: u32, day: u32, hour: u32, minute: u32, second: u32 };
+
+/// In the time zone of the user if the C library is there to tell, else in UTC.
+pub fn localTime(seconds: i64) ?LocalTime {
     if (has_local_time) {
         var tm: libc.Tm = undefined;
-        const t = std.math.cast(std.c.time_t, seconds) orelse return "";
-        if (libc.localtime_r(&t, &tm) == null) return "";
-        const year = std.math.cast(u32, tm.year + 1900) orelse return "";
-        return print(buffer, year, @intCast(tm.mon + 1), @intCast(tm.mday), @intCast(tm.hour), @intCast(tm.min));
+        const t = std.math.cast(std.c.time_t, seconds) orelse return null;
+        if (libc.localtime_r(&t, &tm) == null) return null;
+        return .{
+            .year = std.math.cast(u32, @as(i64, tm.year) + 1900) orelse return null,
+            .month = @intCast(tm.mon + 1),
+            .day = @intCast(tm.mday),
+            .hour = @intCast(tm.hour),
+            .minute = @intCast(tm.min),
+            .second = @intCast(tm.sec),
+        };
     }
     // The end of the year 9999.
-    if (seconds < 0 or seconds > 253402300799) return "";
+    if (seconds < 0 or seconds > 253402300799) return null;
     const e: std.time.epoch.EpochSeconds = .{ .secs = @intCast(seconds) };
     const day = e.getEpochDay().calculateYearDay();
     const month = day.calculateMonthDay();
     const time = e.getDaySeconds();
-    return print(buffer, day.year, month.month.numeric(), month.day_index + 1, time.getHoursIntoDay(), time.getMinutesIntoHour());
+    return .{
+        .year = day.year,
+        .month = month.month.numeric(),
+        .day = month.day_index + 1,
+        .hour = time.getHoursIntoDay(),
+        .minute = time.getMinutesIntoHour(),
+        .second = time.getSecondsIntoMinute(),
+    };
+}
+
+/// As in "2026-12-22 18:30".
+pub fn writeTime(buffer: *[24]u8, seconds: i64) []const u8 {
+    const t = localTime(seconds) orelse return "";
+    return print(buffer, t.year, t.month, t.day, t.hour, t.minute);
 }
 
 fn print(buffer: *[24]u8, year: u32, month: u32, day: u32, hour: u32, minute: u32) []const u8 {

@@ -91,16 +91,21 @@ pub fn setRange(v: *ValueInput, minimum: f64, maximum: f64, step: f64) Error!voi
 
 /// Leaves the text alone if it says the same in another way.
 fn showValue(v: *ValueInput) Error!void {
+    try showIn(&v.number, v.input);
+}
+
+/// Also for other widgets with a field for a number.
+pub fn showIn(number: *const Valuator, input: *Input) Error!void {
     var buffer: Valuator.Buffer = undefined;
-    const text = v.number.format(&buffer);
-    if (parse(v.input.text())) |shown| {
-        if (v.number.step == 0 and @as(f32, @floatCast(shown)) == @as(f32, @floatCast(v.number.value))) return;
+    const text = number.format(&buffer);
+    if (parse(input.text())) |shown| {
+        if (number.step == 0 and @as(f32, @floatCast(shown)) == @as(f32, @floatCast(number.value))) return;
     }
-    if (!std.mem.eql(u8, text, v.input.text())) try v.input.setText(text);
+    if (!std.mem.eql(u8, text, input.text())) try input.setText(text);
 }
 
 /// The number that the text begins with.
-fn parse(text: []const u8) ?f64 {
+pub fn parse(text: []const u8) ?f64 {
     const t = std.mem.trimStart(u8, text, " ");
     var end: usize = 0;
     while (end < t.len and std.mem.indexOfScalar(u8, "+-.0123456789eE", t[end]) != null) end += 1;

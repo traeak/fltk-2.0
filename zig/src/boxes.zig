@@ -42,6 +42,9 @@ pub const round_up: Frame = .variant(.all(2), "AAWWMMTT", &round_down.symbol, &.
 pub const plastic_down: Frame = .variant(.all(2), "STUVWWWVT", null, &.{ .draw = drawPlastic, .inset = Frame.inset }, true);
 pub const plastic_up: Frame = .variant(.all(2), "TXSPPQQRSSTTUVS", &plastic_down.symbol, &.{ .draw = drawPlastic, .inset = Frame.inset }, true);
 
+/// An ellipse with a thin line around it, for dials and clocks.
+pub const oval: Plain = .{ .symbol = .{ .vtable = &.{ .draw = drawOval, .overlay = focusOval }, .insets = .all(1) } };
+
 fn drawNothing(_: *const Symbol, _: *Canvas, _: Rectangle) Error!void {}
 
 fn drawFlat(_: *const Symbol, c: *Canvas, r: Rectangle) Error!void {
@@ -50,6 +53,35 @@ fn drawFlat(_: *const Symbol, c: *Canvas, r: Rectangle) Error!void {
 
 fn drawBorder(_: *const Symbol, c: *Canvas, r: Rectangle) Error!void {
     c.strokeRect(r);
+}
+
+fn traceOval(c: *Canvas, r: Rectangle, inside: f32) Error!void {
+    const w: f32 = @floatFromInt(r.w);
+    const h: f32 = @floatFromInt(r.h);
+    try c.addArc(@as(f32, @floatFromInt(r.x)) + inside, @as(f32, @floatFromInt(r.y)) + inside, w - 2 * inside, h - 2 * inside, 0, 360);
+}
+
+fn drawOval(_: *const Symbol, c: *Canvas, r: Rectangle) Error!void {
+    if (r.w < 2 or r.h < 2) return;
+    const saved = c.color;
+    defer c.color = saved;
+    if (!c.flags.invisible) {
+        c.color = c.background;
+        try traceOval(c, r, 0.5);
+        try c.fillPath();
+    }
+    c.color = if (c.flags.inactive_r) .gray50 else .black;
+    try traceOval(c, r, 0.5);
+    try c.strokePath();
+}
+
+fn focusOval(_: *const Symbol, c: *Canvas, r: Rectangle) Error!void {
+    if (!c.flags.focused or r.w < 9 or r.h < 9) return;
+    const saved = c.color;
+    defer c.color = saved;
+    c.color = c.color.lerp(c.background, 0.5);
+    try traceOval(c, r, 2.5);
+    try c.strokePath();
 }
 
 fn fillWith(c: *Canvas, color: Color, r: Rectangle) void {

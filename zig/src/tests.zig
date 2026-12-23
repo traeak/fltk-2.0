@@ -1340,10 +1340,26 @@ test "layout: every kind of widget gets the size it measures" {
     const edited: *fltk.TextDisplay = try .createEditor(g, .{}, "");
     edited.rows = 4;
     edited.showLineNumbers(true);
+    const dial: *fltk.Dial = try .create(.knob, g, .{}, "Dial");
+    const roller: *fltk.ThumbWheel = try .create(.vertical, g, .{}, "");
+    const flat_roller: *fltk.ThumbWheel = try .create(.horizontal, g, .{}, "");
+    const plain_number: *fltk.ValueOutput = try .create(g, .{}, "Number:");
+    const both: *fltk.ValueSlider = try .create(.horizontal, g, .{}, "Both:");
+    const both_upright: *fltk.ValueSlider = try .create(.vertical, g, .{}, "");
+    const clock: *fltk.Clock = try .create(g, .{}, "");
+    const light: *fltk.Button = try .createLight(g, .{}, "Light");
+    const flat: *fltk.Button = try .createHighlight(g, .{}, "Flat");
+    const again: *fltk.Button = try .createRepeat(g, .{}, "Again");
+    const cycle: *fltk.Menu = try .create(.cycle, g, .{}, "Cycle:");
+    _ = try cycle.add("something", null, null);
+    const wizard: *fltk.WizardGroup = try .create(g, .{});
+    _ = try fltk.Button.create(&wizard.group, .{}, "Page");
     const cells = [_]fltk.layout.Cell{
-        fixed(shown),  fixed(edited), fixed(combo),  fixed(around),  fixed(closing), fixed(status),
-        fixed(down),   fixed(across), fixed(slider), fixed(upright), fixed(bar),     fixed(number),
-        fixed(scroll), fixed(check),  fixed(radio),  fixed(ok),
+        fixed(dial),   fixed(roller), fixed(flat_roller), fixed(plain_number), fixed(both),    fixed(both_upright),
+        fixed(clock),  fixed(light),  fixed(flat),        fixed(again),        fixed(cycle),   fixed(wizard),
+        fixed(shown),  fixed(edited), fixed(combo),       fixed(around),       fixed(closing), fixed(status),
+        fixed(down),   fixed(across), fixed(slider),      fixed(upright),      fixed(bar),     fixed(number),
+        fixed(scroll), fixed(check),  fixed(radio),       fixed(ok),
     };
     try g.setLayout(fltk.layout.column(&cells), .{});
     try window.show();
@@ -1356,7 +1372,7 @@ test "layout: every kind of widget gets the size it measures" {
         try expectEqual(y, w.rect.y);
         try expectEqual(size.h, w.rect.h);
         try expect(w.rect.w >= size.w);
-        y += size.h + 5;
+        y += size.h + 5 + (try w.labelMargins()).bottom;
     }
     try expectEqual(y, window.widget().rect.h);
     try expectEqual(fltk.Scrollbar.thickness, (try across.slider.widget.measure()).h);
@@ -3610,4 +3626,470 @@ test "hooks of a text editor" {
     d.group.widget.callback = .{ .function = destroyIt };
     try hold(&s, window, .char('v'), ctrl);
     try expectEqual(0, window.group.children.items.len);
+}
+
+fn dialWindow(s: *Setup, look: fltk.Dial.Look) !struct { *fltk.Window, *fltk.Dial } {
+    const window: *fltk.Window = try .create(200, 120, "test");
+    errdefer window.destroy();
+    const d: *fltk.Dial = try .create(look, &window.group, .init(0, 0, 101, 101), "");
+    d.setRange(0, 100, 0);
+    d.widget.setCallback(countCall, null);
+    try window.show();
+    try s.headless.post(window, .focus_in);
+    try app.check();
+    calls = 0;
+    return .{ window, d };
+}
+
+test "dial" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window, const d = try dialWindow(&s, .knob);
+    defer window.destroy();
+    const near = std.testing.expectApproxEqAbs;
+    // Lower left, left, top, right and lower right, also from the other end.
+    const places = [_]struct { i32, i32, f64 }{
+        .{ 20, 80, 0 }, .{ 10, 50, 100.0 / 6.0 }, .{ 50, 10, 50 }, .{ 90, 50, 500.0 / 6.0 }, .{ 80, 80, 100 }, .{ 20, 80, 0 }, .{ 80, 80, 100 },
+        // Between the ends.
+        .{ 45, 90, 0 }, .{ 55, 90, 100 },
+    };
+    for (places) |p| {
+        try single(&s, window, p[0], p[1], .{});
+        try near(p[2], d.value(), 0.01);
+    }
+    // The first one was there already.
+    try expectEqual(places.len - 1, calls);
+    // Dragging on past an end stays there.
+    try single(&s, window, 20, 80, .{});
+    try mouse(&s, window, 20, 80, true);
+    for ([_][2]i32{ .{ 45, 90 }, .{ 55, 90 }, .{ 78, 80 } }) |to| {
+        try moveTo(&s, window, to[0], to[1]);
+        try expectEqual(0, d.value());
+    }
+    try moveTo(&s, window, 10, 50);
+    try near(100.0 / 6.0, d.value(), 0.01);
+    // The center says nothing.
+    try moveTo(&s, window, 50, 50);
+    try near(100.0 / 6.0, d.value(), 0.01);
+    try mouse(&s, window, 50, 50, false);
+    // The other way around.
+    d.first_angle = 315;
+    d.last_angle = 45;
+    try single(&s, window, 80, 80, .{});
+    try near(0, d.value(), 0.01);
+    try single(&s, window, 10, 50, .{});
+    try near(500.0 / 6.0, d.value(), 0.01);
+    d.first_angle = 45;
+    d.last_angle = 315;
+    // Keys and the wheel.
+    d.setRange(0, 100, 1);
+    d.setValue(50);
+    try expect(d.widget.takeFocus());
+    try press(&s, window, .up, "");
+    try expectEqual(51, d.value());
+    try press(&s, window, .home, "");
+    try expectEqual(0, d.value());
+    try wheel(&s, window, 50, 20, -1);
+    try expectEqual(1, d.value());
+    // A range that is empty, or has no end.
+    d.setRange(5, 5, 0);
+    d.setValue(5);
+    try single(&s, window, 90, 50, .{});
+    try expectEqual(5, d.value());
+    d.setRange(0, std.math.inf(f64), 1);
+    try press(&s, window, .end, "");
+    try expectEqual(5, d.value());
+    try app.check();
+}
+
+test "a dial points to its value" {
+    for ([_]fltk.Dial.Look{ .knob, .line, .fill }) |look| {
+        var s: Setup = undefined;
+        try s.start();
+        defer fltk.deinit();
+        const window, const d = try dialWindow(&s, look);
+        defer window.destroy();
+        try d.widget.setStyle(.selection_color, .black);
+        // Ink at the left, the top and the right, without the edge.
+        const parts = [_]fltk.Rectangle{ .init(12, 42, 25, 17), .init(42, 12, 17, 25), .init(64, 42, 25, 17) };
+        for ([_]f64{ 100.0 / 6.0, 50, 500.0 / 6.0 }, 0..) |v, i| {
+            d.setValue(v);
+            try app.check();
+            for (parts, 0..) |part, k| {
+                const ink = try countDark(window, part);
+                // The pie has all up to the value, and half of the last part.
+                const wanted = if (look == .fill) k <= i else k == i;
+                try expectEqual(wanted, ink > 15);
+            }
+        }
+    }
+}
+
+test "dials and clocks stay round" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(200, 200, "test");
+    defer window.destroy();
+    const d: *fltk.Dial = try .create(.knob, &window.group, .init(0, 0, 200, 50), "");
+    const k: *fltk.Clock = try .create(&window.group, .init(0, 100, 50, 100), "");
+    k.setTime(.{});
+    try window.show();
+    try app.check();
+    // The edges are at the sides of a square in the middle.
+    const edge = firstInk(window, 0, 200, 24, 26).?;
+    try expect(edge >= 75 and edge <= 77);
+    try expect(try countDark(window, .init(0, 100, 50, 25)) == 0);
+    try expect(try countDark(window, .init(0, 125, 50, 50)) > 0);
+    // The mouse goes by the same center.
+    try single(&s, window, 100, 3, .{});
+    try std.testing.expectApproxEqAbs(0.5, d.value(), 0.01);
+}
+
+test "thumb wheel" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(200, 200, "test");
+    defer window.destroy();
+    const inf = std.math.inf(f64);
+    const across: *fltk.ThumbWheel = try .create(.horizontal, &window.group, .init(0, 0, 100, 20), "");
+    const upright: *fltk.ThumbWheel = try .create(.vertical, &window.group, .init(0, 50, 20, 100), "");
+    across.setRange(-inf, inf, 0.5);
+    upright.setRange(-inf, inf, 1);
+    try window.show();
+    try s.headless.post(window, .focus_in);
+    try app.check();
+    // It has no place for a value, so a click changes nothing.
+    try single(&s, window, 70, 10, .{});
+    try expectEqual(0, across.value());
+    try dragTo(&s, window, 50, 10, 60, 10);
+    try expectEqual(5, across.value());
+    // From there on, and past the edge.
+    try dragTo(&s, window, 50, 10, 190, 10);
+    try expectEqual(75, across.value());
+    try dragTo(&s, window, 10, 100, 10, 90);
+    try expectEqual(10, upright.value());
+    try expect(upright.widget.takeFocus());
+    try press(&s, window, .up, "");
+    try expectEqual(11, upright.value());
+    try press(&s, window, .home, "");
+    try expectEqual(11, upright.value());
+    // A long one does not show the back of the wheel.
+    window.widget().resize(.init(0, 0, 1600, 200));
+    across.widget.resize(.init(0, 0, 1500, 20));
+    for (0..24) |i| {
+        across.setValue(@as(f64, @floatFromInt(i)) * 7);
+        try app.check();
+        var ridges: u32 = 0;
+        for (4..1496) |x| ridges += @intFromBool(window.surface.at(@intCast(x), 10) == fltk.Color.gray33.pixel() and window.surface.at(@intCast(x - 1), 10) != fltk.Color.gray33.pixel());
+        try expect(ridges >= 12 and ridges <= 18);
+    }
+    // Any value can be drawn.
+    for ([_]f64{ -1e300, 1e300, -3, inf, std.math.nan(f64) }) |v| {
+        across.setValue(v);
+        try app.check();
+    }
+}
+
+test "a slider with a field" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(300, 200, "test");
+    defer window.destroy();
+    const v: *fltk.ValueSlider = try .create(.horizontal, &window.group, .init(50, 0, 250, 24), "&Size:");
+    try v.setRange(0, 100, 1);
+    v.group.widget.setCallback(countCall, null);
+    try window.show();
+    try s.headless.post(window, .focus_in);
+    try app.check();
+    calls = 0;
+    const r = v.slider.widget.rect;
+    try expect(r.w >= 120);
+    // Only the field gets the focus.
+    try expect(v.input.widget.isFocused());
+    try single(&s, window, 50 + r.right() - 2, 12, .{});
+    try expectEqual(100, v.value());
+    try expectText("100", v.input.text());
+    try expectEqual(1, calls);
+    try press(&s, window, .down, "");
+    try expectText("99", v.input.text());
+    try expectEqual(2, calls);
+    try hold(&s, window, .char('a'), ctrl);
+    try hold(&s, window, .home, .{ .shift = true });
+    v.input.select(0, v.input.text().len);
+    try typeText(&s, window, "7");
+    try expectEqual(7, v.value());
+    try expectEqual(3, calls);
+    try typeText(&s, window, "5");
+    try expectEqual(75, v.value());
+    try expectEqual(4, calls);
+    // Only at the end.
+    v.group.widget.when = .{ .release = true };
+    try mouse(&s, window, 50 + r.x + 60, 12, true);
+    try moveTo(&s, window, 50 + r.x + 40, 12);
+    try moveTo(&s, window, 50 + r.x + 30, 12);
+    try expectEqual(4, calls);
+    try mouse(&s, window, 50 + r.x + 30, 12, false);
+    try expectEqual(5, calls);
+    try press(&s, window, .up, "");
+    try expectEqual(6, calls);
+    // The one at the end may destroy it.
+    v.group.widget.setCallback(destroyIt, null);
+    try single(&s, window, 50 + r.right() - 2, 12, .{});
+    try expectEqual(0, window.group.children.items.len);
+}
+
+test "a repeating button" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(200, 100, "test");
+    defer window.destroy();
+    const b: *fltk.Button = try .createRepeat(&window.group, .init(0, 0, 50, 20), "&More");
+    b.repeats = .{ .first = 0.03, .next = 0.01 };
+    b.widget.setCallback(countCall, null);
+    try window.show();
+    try s.headless.post(window, .focus_in);
+    try app.check();
+    calls = 0;
+    try mouse(&s, window, 10, 10, true);
+    try expectEqual(1, calls);
+    for (0..10) |_| try app.wait(0.02);
+    try expect(calls > 3);
+    // Not while the mouse is somewhere else.
+    try moveTo(&s, window, 100, 50);
+    var before = calls;
+    for (0..3) |_| try app.wait(0.02);
+    try expectEqual(before, calls);
+    try moveTo(&s, window, 10, 10);
+    try expect(calls > before);
+    try mouse(&s, window, 10, 10, false);
+    before = calls;
+    for (0..3) |_| try app.wait(0.02);
+    try expectEqual(before, calls);
+    try hold(&s, window, .char('m'), .{ .alt = true });
+    try expectEqual(before + 1, calls);
+    // Hiding it stops it.
+    try mouse(&s, window, 10, 10, true);
+    b.widget.hide();
+    before = calls;
+    for (0..3) |_| try app.wait(0.02);
+    try expectEqual(before, calls);
+    try mouse(&s, window, 10, 10, false);
+    b.widget.show();
+    // The callback may destroy it when it repeats.
+    try mouse(&s, window, 10, 10, true);
+    b.widget.setCallback(destroyIt, null);
+    for (0..5) |_| try app.wait(0.02);
+    try expectEqual(0, window.group.children.items.len);
+    try mouse(&s, window, 10, 10, false);
+}
+
+test "a button that goes through its items" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(200, 100, "test");
+    defer window.destroy();
+    const m: *fltk.Menu = try .create(.cycle, &window.group, .init(50, 0, 80, 24), "C&ycle:");
+    var all: [4]*fltk.Widget = undefined;
+    for (&all, [_][]const u8{ "One", "Two", "Three", "Four" }) |*item, name| item.* = try m.add(name, null, null);
+    all[1].deactivate();
+    all[2].hide();
+    m.widget().setCallback(countCall, null);
+    try window.show();
+    try s.headless.post(window, .focus_in);
+    try app.check();
+    calls = 0;
+    try expectEqual(0, m.value());
+    try single(&s, window, 60, 10, .{});
+    try expectEqual(3, m.value());
+    try expectEqual(1, calls);
+    try single(&s, window, 60, 10, .{});
+    try expectEqual(0, m.value());
+    try single(&s, window, 60, 10, shift);
+    try expectEqual(3, m.value());
+    for ([_]bool{ true, false }) |down| try s.headless.post(window, .{ .button = .{ .at = .{ .x = 60, .y = 10 }, .button = .right, .down = down, .time_ms = 9000 } });
+    try app.check();
+    try expectEqual(0, m.value());
+    try single(&s, window, 60, 10, shift);
+    // Not if it is let go somewhere else.
+    try dragTo(&s, window, 60, 10, 150, 50);
+    try expectEqual(3, m.value());
+    all[1].activate();
+    try expect(m.widget().takeFocus());
+    try press(&s, window, .up, "");
+    try expectEqual(1, m.value());
+    try hold(&s, window, .char('y'), .{ .alt = true });
+    try expectEqual(3, m.value());
+    try expectEqual(7, calls);
+    // With nothing else to choose.
+    for (all[0..3]) |item| item.hide();
+    try single(&s, window, 60, 10, .{});
+    try expectEqual(7, calls);
+    all[0].show();
+    m.widget().setCallback(destroyIt, null);
+    try single(&s, window, 60, 10, .{});
+    try expectEqual(0, window.group.children.items.len);
+}
+
+test "buttons with a light, and flat ones" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(200, 100, "test");
+    defer window.destroy();
+    const light: *fltk.Button = try .createLight(&window.group, .init(0, 0, 80, 24), "Light");
+    const flat: *fltk.Button = try .createHighlight(&window.group, .init(0, 50, 80, 24), "Flat");
+    try window.show();
+    try app.check();
+    const yellow = fltk.Color.yellow.pixel();
+    try expect(window.surface.at(11, 12) != yellow);
+    try single(&s, window, 40, 12, .{});
+    try expect(light.value());
+    try expectEqual(yellow, window.surface.at(11, 12));
+    try single(&s, window, 40, 12, .{});
+    try expect(!light.value());
+    // As radio buttons.
+    var pair: [2]*fltk.Button = undefined;
+    for (&pair, 0..) |*b, i| {
+        b.* = try .createLight(&window.group, .init(100, @intCast(25 * i), 80, 24), "One");
+        b.*.widget.type = .radio;
+    }
+    try single(&s, window, 140, 12, .{});
+    try expect(pair[0].value());
+    try single(&s, window, 140, 37, .{});
+    try expect(pair[1].value() and !pair[0].value());
+    for (pair) |b| b.widget.destroy();
+    // The edge only appears below the mouse.
+    try moveTo(&s, window, 190, 90);
+    const behind = window.surface.at(100, 60);
+    try expectEqual(behind, window.surface.at(0, 60));
+    try moveTo(&s, window, 40, 60);
+    try expect(flat.widget.flags.highlight);
+    try expect(window.surface.at(0, 60) != behind);
+}
+
+test "clock" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(120, 120, "test");
+    defer window.destroy();
+    const k: *fltk.Clock = try .create(&window.group, .init(0, 0, 113, 113), "");
+    try k.widget.setStyle(.selection_color, .black);
+    k.setTime(.{ .hour = 15 });
+    try window.show();
+    try app.check();
+    // Around the middle, up to the end of the short hand, and past that.
+    const right: fltk.Rectangle = .init(62, 53, 16, 7);
+    const left: fltk.Rectangle = .init(35, 53, 14, 7);
+    const above: fltk.Rectangle = .init(54, 22, 6, 12);
+    const below: fltk.Rectangle = .init(54, 80, 6, 12);
+    const far_right: fltk.Rectangle = .init(86, 53, 7, 7);
+    const ink = struct {
+        fn f(window_: *fltk.Window, r: fltk.Rectangle) !bool {
+            return try countDark(window_, r) > 5;
+        }
+    }.f;
+    try expect(try ink(window, right) and try ink(window, above));
+    try expect(!try ink(window, left) and !try ink(window, below) and !try ink(window, far_right));
+    k.setTime(.{ .hour = 21, .minute = 30, .second = 30 });
+    try app.check();
+    try expect(try ink(window, left) and try ink(window, below));
+    try expect(!try ink(window, right) and !try ink(window, above));
+    // The time of the system goes on, but not if the window is hidden.
+    k.run();
+    try app.check();
+    const first = k.time;
+    const done = struct {
+        fn f(data: ?*anyopaque) void {
+            const flag: *bool = @ptrCast(@alignCast(data.?));
+            flag.* = true;
+        }
+    }.f;
+    var late = false;
+    try app.addTimeout(1.3, .{ .function = done, .data = &late });
+    while (!late) try app.wait(null);
+    try expect(!std.meta.eql(first, k.time));
+    try expect(k.time.hour < 24 and k.time.minute < 60 and k.time.second < 61);
+}
+
+test "one page at a time" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(0, 0, "test");
+    defer window.destroy();
+    const z: *fltk.WizardGroup = try .create(&window.group, .{});
+    try window.group.setLayout(layout.column(&.{grow(z)}), .{ .border = 0 });
+    try expectEqual(null, z.value());
+    z.next();
+    var buttons: [3]*fltk.Button = undefined;
+    var pages: [3]*fltk.Group = undefined;
+    for (&pages, &buttons, [_][]const u8{ "A", "B is wider\nand higher", "C" }) |*page, *b, name| {
+        page.* = try .create(&z.group, .{}, "");
+        b.* = try .createReturn(page.*, .{}, name);
+        b.*.widget.setCallback(countCall, null);
+        try page.*.setLayout(layout.column(&.{fixed(b.*)}), .{});
+    }
+    try window.show();
+    try s.headless.post(window, .focus_in);
+    try app.check();
+    calls = 0;
+    try expectEqual(0, z.value());
+    const size = window.widget().rect;
+    const largest = try pages[1].widget.measure();
+    try expect(size.w >= largest.w and size.h >= largest.h);
+    try expect(buttons[0].widget.takeFocus());
+    z.previous();
+    try expectEqual(0, z.value());
+    z.next();
+    try app.check();
+    try expectEqual(1, z.value());
+    // The focus went along.
+    try expect(buttons[1].widget.isFocused());
+    try expect(size.eql(window.widget().rect));
+    // Only the button that can be seen gets the enter key.
+    app.setFocus(null);
+    buttons[1].widget.setCallback(destroyNothing, null);
+    try press(&s, window, .enter, "");
+    try expectEqual(0, calls);
+    z.next();
+    z.next();
+    try expectEqual(2, z.value());
+    try app.check();
+    try press(&s, window, .enter, "");
+    try expectEqual(1, calls);
+}
+fn destroyNothing(_: *fltk.Widget, _: ?*anyopaque) void {}
+
+test "an upright slider with a field, and the enter key" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(200, 200, "test");
+    defer window.destroy();
+    const v: *fltk.ValueSlider = try .create(.vertical, &window.group, .init(0, 0, 60, 180), "");
+    try v.setRange(0, 10, 1);
+    v.group.widget.setCallback(countCall, null);
+    try window.show();
+    try s.headless.post(window, .focus_in);
+    try app.check();
+    const r = v.slider.widget.rect;
+    try expect(v.input.widget.rect.y >= r.bottom());
+    try dragTo(&s, window, 30, r.bottom() - 6, 30, r.y + 2);
+    try expectEqual(10, v.value());
+    try expectText("10", v.input.text());
+    v.group.widget.when = .{ .enter_key = true };
+    calls = 0;
+    v.input.select(0, v.input.text().len);
+    try typeText(&s, window, "4");
+    try expectEqual(0, calls);
+    try press(&s, window, .enter, "");
+    try expectEqual(1, calls);
+    try expectEqual(4, v.value());
 }

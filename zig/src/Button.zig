@@ -4,7 +4,7 @@
 // see COPYING at the top of the repository.
 
 //! Calls back when clicked. As a .toggle or .radio it also stays on. Check,
-//! radio and return buttons are buttons with a mark next to the label.
+//! radio, light and return buttons are buttons with a mark next to the label.
 
 const app = @import("app.zig");
 const Event = @import("event.zig").Event;
@@ -22,11 +22,23 @@ pub var default_style: Style = .{ .parent = &Style.default };
 pub var check_style: Style = .{ .parent = &Style.default, .button_box = &boxes.none.symbol };
 pub var radio_style: Style = .{ .parent = &Style.default, .button_box = &boxes.none.symbol, .box = &boxes.round_down.symbol };
 
-pub const Mark = enum { none, check, radio, enter };
+/// The light has the selection color while it is on, and `color` if that is set
+/// while it is off.
+pub var light_style: Style = .{ .parent = &Style.default, .selection_color = .yellow };
+/// Flat until the mouse points at it, as in toolbars.
+pub var highlight_style: Style = .{ .parent = &Style.default, .box = &boxes.highlight_up.symbol, .highlight_color = .gray85 };
+
+pub const Mark = enum { none, check, radio, light, enter };
+
+/// In seconds.
+pub const Repeat = struct { first: f64 = 0.5, next: f64 = 0.1 };
 
 widget: Widget,
 mark: Mark = .none,
 state_before_push: bool = false,
+/// Calls back when it is pushed, and again and again until it goes up. The
+/// callback must not destroy the button at the push itself, as for when.changed.
+repeats: ?Repeat = null,
 
 const vtable: Widget.VTable = .{ .draw = draw, .handle = handle, .measure = measure, .destroy = destroy };
 
@@ -57,6 +69,24 @@ pub fn createReturn(group: *Group, rect: Rectangle, label: []const u8) Widget.Er
     return b;
 }
 
+/// Stays on or off, and has a light that shows it.
+pub fn createLight(group: *Group, rect: Rectangle, label: []const u8) Widget.Error!*Button {
+    return createMarked(group, rect, label, .light);
+}
+
+pub fn createHighlight(group: *Group, rect: Rectangle, label: []const u8) Widget.Error!*Button {
+    const b = try create(group, rect, label);
+    b.widget.style = &highlight_style;
+    return b;
+}
+
+/// See `repeats`.
+pub fn createRepeat(group: *Group, rect: Rectangle, label: []const u8) Widget.Error!*Button {
+    const b = try create(group, rect, label);
+    b.repeats = .{};
+    return b;
+}
+
 fn createMarked(group: *Group, rect: Rectangle, label: []const u8, mark: Mark) Widget.Error!*Button {
     const b = try create(group, rect, label);
     b.mark = mark;
@@ -66,6 +96,10 @@ fn createMarked(group: *Group, rect: Rectangle, label: []const u8, mark: Mark) W
         .check => {
             w.type = .toggle;
             w.style = &check_style;
+        },
+        .light => {
+            w.type = .toggle;
+            w.style = &light_style;
         },
         .radio => {
             w.type = .radio;
@@ -92,7 +126,7 @@ fn measure(w: *const Widget) Widget.Error!Widget.Size {
     var size = try w.measureLabel();
     const mark = b.markSize();
     size.w += if (b.mark == .none) 0 else mark + 3;
-    if (b.mark == .check or b.mark == .radio) size.h = @max(size.h, mark);
+    if (b.mark != .none and b.mark != .enter) size.h = @max(size.h, mark);
     const box = if (b.mark != .none) w.style.get(.button_box) else w.style.box orelse w.style.get(.button_box);
     if (box != &boxes.none.symbol) return w.withPadding(size, box);
     return .{ .w = size.w + 3, .h = size.h + 4 };
@@ -102,7 +136,7 @@ fn markSize(b: *const Button) i32 {
     const text: i32 = @intFromFloat(b.widget.style.get(.text_size));
     return switch (b.mark) {
         .none => 0,
-        .check, .radio => text + 2,
+        .check, .radio, .light => text + 2,
         .enter => 2 * text,
     };
 }
@@ -116,6 +150,7 @@ pub fn value(b: *const Button) bool {
 // the button is still pushed.
 fn handle(w: *Widget, e: Event) bool {
     const b = from(w);
+    if (b.repeats) |r| if (b.handleRepeat(r, e)) return true;
     switch (e) {
         .enter, .leave => {
             w.redrawHighlight();
@@ -181,6 +216,42 @@ fn handle(w: *Widget, e: Event) bool {
         },
         else => return false,
     }
+}
+
+fn handleRepeat(b: *Button, times: Repeat, e: Event) bool {
+    const w = &b.widget;
+    const down = switch (e) {
+        .push, .drag => Widget.eventInside(.sized(w.rect.w, w.rect.h)),
+        .release => w.isPushed() and w.flags.pushed,
+        .hide, .deactivate => false,
+        .timeout => {
+            // Something else may have taken the mouse.
+            if (!w.flags.pushed or !w.isPushed()) {
+                b.setDown(false);
+                return true;
+            }
+            w.repeatTimeout(times.next) catch |err| app.fail(err);
+            w.doCallback();
+            return true;
+        },
+        else => return false,
+    };
+    if (e == .push and w.isPushed()) return true;
+    const starts = down and !w.flags.pushed;
+    b.setDown(down);
+    if (starts) {
+        w.addTimeout(times.first) catch |err| app.fail(err);
+        w.doCallback();
+    }
+    return true;
+}
+
+fn setDown(b: *Button, down: bool) void {
+    const w = &b.widget;
+    if (w.flags.pushed == down) return;
+    w.flags.pushed = down;
+    if (!down) w.removeTimeout();
+    w.redrawFor(.{ .value = true });
 }
 
 fn execute(w: *Widget) void {
@@ -255,6 +326,12 @@ fn drawMark(b: *const Button, c: *Canvas, r: Rectangle) Widget.Error!void {
         c.background = selection;
         c.color = w.style.get(.selection_text_color).contrast(selection);
     };
+    if (b.mark == .light) {
+        // Only the border if there is no color for it.
+        c.flags = .{ .invisible = !w.flags.state and w.style.color == null, .inactive_r = w.flags.inactive_r };
+        const wide = @divTrunc(r.w, 2) + 1;
+        return boxes.thin_down.symbol.draw(c, .init(r.x + ((r.w - wide) >> 1), r.y, wide, r.h));
+    }
     if (w.flags.pushed) c.background = .gray50;
     const box = w.style.get(.box);
     if (b.mark == .radio) return items.drawRadioIn(c, r, w.flags.state, box);

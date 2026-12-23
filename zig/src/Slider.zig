@@ -194,42 +194,28 @@ fn handle(w: *Widget, e: Event) bool {
 pub fn handleIn(s: *Slider, e: Event, area: Rectangle) bool {
     const w = &s.widget;
     switch (e) {
-        .focus, .unfocus => w.redraw(),
         .push, .drag => {
             if (e == .push) {
                 w.redrawFor(.{ .highlight = true });
                 s.number.begin();
             }
             s.drag(area, e == .push);
+            return true;
         },
-        .release => {
-            w.redrawFor(.{ .highlight = true });
-            s.number.released(w);
+        .key => switch (app.current.key) {
+            // The others move the focus.
+            .up, .down => if (s.direction == .horizontal) return false,
+            .left, .right => if (s.direction == .vertical) return false,
+            else => {},
         },
-        .key => {
-            switch (app.current.key) {
-                // The others move the focus.
-                .up, .down => if (s.direction == .horizontal) return false,
-                .left, .right => if (s.direction == .vertical) return false,
-                else => {},
-            }
-            const to = s.number.keyTarget() orelse return false;
-            s.number.begin();
-            s.change(to);
-        },
-        .mouse_wheel => {
-            const turned: f64 = app.current.dx - app.current.dy;
-            if (turned == 0) return false;
-            s.change(s.number.wheelTarget(turned * s.number.line()));
-        },
-        else => return Widget.handleDefault(w, e),
+        else => {},
     }
-    return true;
+    return s.number.handle(w, e);
 }
 
 /// This may call back, so do nothing after it.
 pub fn change(s: *Slider, to: f64) void {
-    if (s.number.set(&s.widget, s.number.rounded(to))) Valuator.notify(&s.widget);
+    s.number.change(&s.widget, to);
 }
 
 fn drag(s: *Slider, area: Rectangle, push: bool) void {

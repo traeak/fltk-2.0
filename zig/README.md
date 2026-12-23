@@ -130,6 +130,19 @@ same as before. `TextBuffer` has undo and redo, searching, loading and saving. A
 secondary selections, several of the cursor shapes, and styles in a second
 buffer. See examples/editor.zig.
 
+## Dials, clocks and pages
+
+`Dial` has three looks, and like `Clock` stays round if there is more room to one
+side; in FLTK 2 they became ellipses. A `ThumbWheel` is for numbers without an end:
+set its range to infinity. A `Clock` only wakes the program while it can be seen. On
+Windows, and without a C library, it shows UTC for now. `WizardGroup` has room
+for the largest of its pages. A CycleButton is a `Menu` with the look `.cycle`. See
+examples/dials.zig.
+
+There is no AlignGroup, as labels line up in a `column`; no InvisibleBox, as a plain
+`Widget` or `layout.space` does the same; and no Adjuster, which FLTK 2 calls
+deprecated.
+
 ## Nine patch images
 
 `NinePatch.initPng` reads an image with a border of one pixel that marks which
@@ -166,11 +179,15 @@ other programs go away. Set your own handler after `fltk.init` to see them.
 ## Not there yet
 
 - There are Widget, Group, ScrollGroup, TabGroup, TiledGroup,
-  Window, Button (also as a check, radio or return button), Input (also as an
-  output field), ValueInput, Slider, Scrollbar, ProgressBar, ComboBox,
+  WizardGroup, Window, Button (also as a check, radio, light, highlight, repeat or
+  return button), Input (also as an output field), ValueInput, ValueOutput,
+  ValueSlider, Slider, Scrollbar, Dial, ThumbWheel, Clock, ProgressBar, ComboBox,
   PackedGroup, BarGroup, StatusBar, Browser, TextDisplay (also as an editor), Menu,
-  which is a menu bar, a choice, a menu button or a context menu, and the choosers
-  above. The other widgets of FLTK 2 are missing.
+  which is a menu bar, a choice, a menu button, a cycle button or a context menu,
+  and the choosers above. Missing are HelpView
+  and HelpDialog, AnsiWidget, ShapedWindow, SystemMenuBar, FileInput (which completes
+  names of files) and NumericInput (where the arrow keys change single digits).
+- Images other than PNG, and MultiImage and SharedImage.
 - The choosers of the system, such as the one of Windows; icons for the kinds of
   files; and favorites that are remembered. A program can keep its own and put
   them in `FileChooser.places`.
@@ -191,7 +208,7 @@ other programs go away. Set your own handler after `fltk.init` to see them.
 - Pictures as mouse cursors: there are only those in `platform.Cursor`. Tooltips for
   the items of an open menu.
 - Text shaping, and falling back to other fonts for missing characters.
-- The shadow, rounded, oval and diamond boxes.
+- The shadow, rounded and diamond boxes.
 
 Left out on purpose: forms and GLUT compatibility, OpenGL, old X11 features,
 themes and plugins.
