@@ -34,7 +34,7 @@ pub const Size = struct {
     }
 };
 
-/// GIF and JPEG pictures with more are refused.
+/// Pictures with more are refused.
 pub const most_pixels = 40_000_000;
 
 pub const Format = enum { png, gif, jpeg };
@@ -90,6 +90,28 @@ fn expectLike(comptime name: []const u8, comptime reference: []const u8, toleran
     }
 }
 
+test "PNG pictures" {
+    try expectLike("interlaced.png", "plain.png", 0);
+    try expectLike("rgb16.png", "plain.png", 0);
+    // With alpha.
+    try expectLike("alpha16_interlaced.png", "frames.png", 0);
+    try expectLike("gray16.png", "gray.png", 0);
+    // Few bits, and one of the grays is transparent.
+    inline for (.{ "gray1", "gray2", "gray4", "gray4_interlaced", "gray16_clear" }) |name| {
+        const got = try decode(testing.allocator, @embedFile("testdata/" ++ name ++ ".png"));
+        defer got.deinit(testing.allocator);
+        const most: usize = if (name[4] == '1' and name.len == 5) 1 else if (name[4] == '2') 3 else 15;
+        try testing.expectEqual(19, got.width);
+        try testing.expectEqual(11, got.height);
+        for (0..11) |y| for (0..19) |x| {
+            const v = (x + 3 * y) % (most + 1);
+            const gray: u8 = @intCast(v * 255 / most);
+            const alpha: u8 = if (v == 1) 0 else 255;
+            try testing.expectEqualSlices(u8, &.{ gray, gray, gray, alpha }, got.rgba[(y * 19 + x) * 4 ..][0..4]);
+        };
+    }
+}
+
 test "GIF pictures" {
     try expectLike("plain.gif", "plain.png", 0);
     try expectLike("interlaced.gif", "plain.png", 0);
@@ -142,7 +164,7 @@ test "damaged pictures" {
     const gpa = testing.allocator;
     var prng: std.Random.DefaultPrng = .init(6);
     const random = prng.random();
-    inline for (.{ "plain.gif", "frames.gif", "420.jpg", "restart.jpg", "progressive.jpg", "cmyk.jpg", "plain.png" }) |name| {
+    inline for (.{ "interlaced.png", "gray4_interlaced.png", "alpha16_interlaced.png", "plain.gif", "frames.gif", "420.jpg", "restart.jpg", "progressive.jpg", "cmyk.jpg", "plain.png" }) |name| {
         const good = @embedFile("testdata/" ++ name);
         for (0..150) |round| {
             const copy = try gpa.dupe(u8, good);

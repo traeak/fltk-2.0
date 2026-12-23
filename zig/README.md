@@ -196,7 +196,8 @@ so src/digits.zig must stay under this license. See examples/terminal.zig.
 `fltk.image.decode` reads PNG, GIF and JPEG (baseline and progressive, also CMYK), as
 do `ImageSymbol.init`, HelpView and the preview of the file chooser. What a file is
 follows from its content and not from its name. Photos are turned upright as their Exif
-data says. GIF and JPEG files that are damaged or cut off show as much as could be read. Nine-patches are PNG only.
+data says. GIF and JPEG files that are damaged or cut off show as much as could be read.
+Pictures with more than 40 million pixels are refused. Nine-patches are PNG only.
 
 ## Windows with a shape
 
