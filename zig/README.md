@@ -155,9 +155,53 @@ mark fixed parts, those with the color of the top right corner one repeat of a
 tile, and all others stretch. Tiles only repeat in directions where nothing
 stretches.
 
+## Help
+
+`HelpDialog` is a window with a `HelpView`, back and forward buttons, two for the size
+of the text, and a field to find something:
+
+```zig
+const help: *fltk.HelpDialog = try .create();
+defer help.destroy();
+try help.load("doc/index.html#start"); // or help.setText(html)
+try help.show();
+```
+
+HelpView shows simple HTML: headings, paragraphs, lists, tables, `pre`, fonts, colors,
+links and images. It reads the page once into blocks and only breaks the lines again
+when the width or the text size changes. There are no style sheets, no forms and no
+`rowspan`, percentages only count for the width of tables, and images other than PNG
+are shown as a frame with their `alt` text or name. `follow` gets every page before it
+is loaded, to fetch it from elsewhere or to open a web browser. See examples/help.zig.
+
+## Terminal text, files and digits
+
+`AnsiWidget.print` takes text with the escape sequences of terminals: colors (also 256
+and all), bold, italic, underlined and inverse text, moving the cursor and erasing. A
+sequence may be split between two calls. It keeps a picture and no text, so `canvas`
+lets one draw on it, but nothing scrolls back. Unlike in FLTK 2, `\r` only erases the
+line when something is written after it, so that lines may end with `\r\n`; `G` counts
+characters, not pixels; and there is no beep.
+
+`FileInput` has a button above the field for each directory in the name. A click goes
+there and keeps the last part, unless that is a directory.
+
+`Input.createNumeric` makes a field where the up and down keys, the wheel, or dragging
+with alt change the digit at the cursor. The text may be more than a number. This user
+interface is by Digital Domain, who allow it for GPL, LGPL and FLTK licensed code only;
+so src/digits.zig must stay under this license. See examples/terminal.zig.
+
+## Windows with a shape
+
+`window.setShape(.{ .draw = circle })` before `show` makes a window without a frame that
+is only there where the function draws; `Shape.fromImage` takes the shape from the
+transparency of a picture. It is drawn again when the size changes. The X11 backend
+loads libXext when the first shape is needed; without it the window is a
+rectangle. See examples/shape.zig.
+
 ## Backends
 
-src/platform.zig is all that a backend has to implement: fourteen functions, plus a
+src/platform.zig is all that a backend has to implement: fifteen functions and an optional one for shapes, plus a
 call to `app.dispatch` for each event. There are X11 (src/X11.zig), SDL 3
 (src/Sdl3.zig) and one without a screen (src/Headless.zig) for tests and
 pictures. Others can be passed to `fltk.init` without changing the library.
@@ -169,6 +213,8 @@ monitors. What to know about it:
 - It was tested on Linux, with X11 and Wayland, but not yet on Windows and macOS.
 - With Wayland, menus that are taller than the screen cannot be scrolled, and a
   click on the empty desktop may not close a menu.
+- With SDL on X11, a window with a shape needs a compositor. Without one the rest of
+  its rectangle is black. The X11 backend does not need one.
 - A key that is held while the program starts counts as pressed.
 - On X11 this turns off SDL's use of XInput2, which reported some clicks twice.
   Set SDL_VIDEO_X11_XINPUT2=1 in the environment to get it back.
@@ -180,13 +226,11 @@ other programs go away. Set your own handler after `fltk.init` to see them.
 
 - There are Widget, Group, ScrollGroup, TabGroup, TiledGroup,
   WizardGroup, Window, Button (also as a check, radio, light, highlight, repeat or
-  return button), Input (also as an output field), ValueInput, ValueOutput,
+  return button), Input (also as an output field or for digits), ValueInput, ValueOutput,
   ValueSlider, Slider, Scrollbar, Dial, ThumbWheel, Clock, ProgressBar, ComboBox,
   PackedGroup, BarGroup, StatusBar, Browser, TextDisplay (also as an editor), Menu,
   which is a menu bar, a choice, a menu button, a cycle button or a context menu,
-  and the choosers above. Missing are HelpView
-  and HelpDialog, AnsiWidget, ShapedWindow, SystemMenuBar, FileInput (which completes
-  names of files) and NumericInput (where the arrow keys change single digits).
+  HelpView, FileInput, AnsiWidget, and the choosers above.
 - Images other than PNG, and MultiImage and SharedImage.
 - The choosers of the system, such as the one of Windows; icons for the kinds of
   files; and favorites that are remembered. A program can keep its own and put
@@ -210,7 +254,8 @@ other programs go away. Set your own handler after `fltk.init` to see them.
 - Text shaping, and falling back to other fonts for missing characters.
 - The shadow, rounded and diamond boxes.
 
-Left out on purpose: forms and GLUT compatibility, OpenGL, old X11 features,
+Left out on purpose: SystemMenuBar, which only does something on macOS and is
+called a proof of concept in its own source; forms and GLUT compatibility, OpenGL, old X11 features,
 themes and plugins.
 
 ## Planned: a table

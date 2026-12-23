@@ -14,6 +14,7 @@ const Codepoints = @import("fonts.zig").Codepoints;
 const Font = @import("fonts.zig").Font;
 const Group = @import("Group.zig");
 const Style = @import("Style.zig");
+const digits = @import("digits.zig");
 const Widget = @import("Widget.zig");
 const Rectangle = @import("geometry.zig").Rectangle;
 const Input = @This();
@@ -56,6 +57,12 @@ read_only: bool = false,
 accepts: Accepts = .anything,
 /// How much text it should have room for, see Widget.measure.
 columns: u16 = 20,
+/// The up and down keys, the wheel, and dragging with alt change the digit at the
+/// cursor. The other text can be anything, such as a formula.
+changes_digits: bool = false,
+/// Where dragging a digit has got to.
+digit_x: ?i32 = null,
+turned: f64 = 0,
 rows: u16 = 1,
 buffer: std.ArrayList(u8) = .empty,
 /// Byte offsets into the text. What is between them is selected.
@@ -100,6 +107,14 @@ pub fn createOutput(group: *Group, rect: Rectangle, label: []const u8) Error!*In
     i.read_only = true;
     i.widget.vtable = &output_vtable;
     i.widget.style = &output_style;
+    return i;
+}
+
+/// See `changes_digits`. Set `accepts` to allow only numbers.
+pub fn createNumeric(group: *Group, rect: Rectangle, label: []const u8) Error!*Input {
+    const i = try create(group, rect, label);
+    i.changes_digits = true;
+    i.columns = 10;
     return i;
 }
 
@@ -153,6 +168,11 @@ pub fn select(i: *Input, cursor: usize, mark: usize) void {
 /// editing goes through this. The new text must not be part of this field.
 pub fn replace(i: *Input, a: usize, b: usize, new: []const u8) Error!void {
     if (i.read_only or !i.accepts.allows(new)) return;
+    i.changed(try i.exchange(a, b, new));
+}
+
+/// Without telling anybody. Returns the end of the new text.
+fn exchange(i: *Input, a: usize, b: usize, new: []const u8) Error!usize {
     const start = @min(a, b, i.buffer.items.len);
     const end = @min(@max(a, b), i.buffer.items.len);
     const n = end - start;
@@ -186,7 +206,7 @@ pub fn replace(i: *Input, a: usize, b: usize, new: []const u8) Error!void {
     u.at = start + new.len;
 
     i.buffer.replaceRangeAssumeCapacity(start, n, new);
-    i.changed(start + new.len);
+    return start + new.len;
 }
 
 /// Replaces what is selected.
@@ -230,10 +250,40 @@ pub fn undo(i: *Input) Error!void {
 /// This may call back, so do nothing after it.
 fn changed(i: *Input, cursor: usize) void {
     i.select(cursor, cursor);
+    i.tell();
+}
+
+fn tell(i: *Input) void {
     const w = &i.widget;
     w.flags.changed = true;
     if (w.when.changed) return w.doCallback();
     if (w.when.release or w.when.enter_key) app.setPendingCallback(w);
+}
+
+/// Makes the digit at the cursor larger or smaller by so many. This may call back,
+/// so do nothing after it.
+pub fn changeDigit(i: *Input, by: i32) Error!void {
+    if (i.read_only or by == 0) return;
+    var new: std.ArrayList(u8) = .empty;
+    defer new.deinit(app.gpa);
+    try new.appendSlice(app.gpa, i.text());
+    // The digit is selected afterwards.
+    var at = if (i.mark > i.cursor) i.mark - 1 else if (i.mark < i.cursor) i.cursor - 1 else i.cursor;
+    for (0..@abs(by)) |_| at = try digits.step(app.gpa, &new, at, by > 0, i.accepts != .integer) orelse return;
+    const old = i.text();
+    // Only what is different, for undo.
+    const start = std.mem.indexOfDiff(u8, old, new.items) orelse return i.select(at, at + 1);
+    var same: usize = 0;
+    while (same < @min(old.len, new.items.len) - start and old[old.len - 1 - same] == new.items[new.items.len - 1 - same]) same += 1;
+    _ = try i.exchange(start, old.len - same, new.items[start .. new.items.len - same]);
+    i.select(at, at + 1);
+    const w = &i.widget;
+    if (!w.when.changed and w.when.enter_key) {
+        // The number is complete.
+        _ = app.cancelPendingCallback(w);
+        return w.doCallback();
+    }
+    i.tell();
 }
 
 fn update(i: *Input) void {
@@ -548,7 +598,29 @@ fn handleEvent(i: *Input, e: Event) app.Error!bool {
             i.select(i.buffer.items.len, 0);
             return true;
         },
+        .mouse_wheel => {
+            // Scrolling past it should not change it.
+            if (!i.changes_digits or i.read_only or !i.widget.isFocused() or app.current.dy == 0) return false;
+            const all = i.turned - app.current.dy;
+            i.turned = all - @trunc(all);
+            try i.changeDigit(@intFromFloat(std.math.clamp(@trunc(all), -10, 10)));
+            return true;
+        },
         .push, .drag => {
+            const m = app.current.modifiers;
+            if (e == .push) i.digit_x = if (i.changes_digits and !i.read_only and (m.alt or m.meta)) app.current.x else null;
+            if (i.digit_x) |x| {
+                if (e == .push) {
+                    const at = try i.mousePosition();
+                    i.select(at, at);
+                    return true;
+                }
+                // Five pixels for each step.
+                const by = @divTrunc(app.current.x - x, 5);
+                i.digit_x = x + by * 5;
+                try i.changeDigit(std.math.clamp(by, -1000, 1000));
+                return true;
+            }
             try i.handleMouse(e);
             return true;
         },
@@ -693,8 +765,10 @@ fn handleKey(i: *Input) app.Error!bool {
     switch (app.current.key) {
         .left => if (low != high and !m.shift and !m.ctrl) i.move(low) else i.moveLeft(m.ctrl),
         .right => if (low != high and !m.shift and !m.ctrl) i.move(high) else i.moveRight(m.ctrl),
-        .up => if (i.isMultiline()) try i.moveLines(-1) else return false,
-        .down => if (i.isMultiline()) try i.moveLines(1) else return false,
+        .up, .down => |key| {
+            const by: i32 = if (key == .up) -1 else 1;
+            if (i.changes_digits and !i.read_only) try i.changeDigit(-by) else if (i.isMultiline()) try i.moveLines(by) else return false;
+        },
         .page_up, .page_down => |key| {
             if (!i.isMultiline()) return false;
             const page: i32 = @max(1, @divFloor(i.textArea().h, i.lineHeight()) - 1);

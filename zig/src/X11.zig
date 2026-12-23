@@ -36,6 +36,10 @@ incoming_active: bool = false,
 /// Which keys are down, to tell when one repeats.
 keys_down: std.StaticBitSet(256) = .empty,
 
+/// Opened when a window first needs a shape, such that programs without one do
+/// not depend on it. Never closed, as the display still uses it.
+shape_function: ?*const x.ShapeCombineMask = null,
+
 /// Made when they are first needed.
 cursors: std.EnumArray(platform.Cursor, x.Id) = .initFill(0),
 
@@ -54,6 +58,7 @@ const Atoms = struct {
     _NET_WM_WINDOW_TYPE: x.Atom,
     _NET_WM_WINDOW_TYPE_POPUP_MENU: x.Atom,
     _NET_WM_WINDOW_TYPE_TOOLTIP: x.Atom,
+    _MOTIF_WM_HINTS: x.Atom,
 };
 
 pub fn create(gpa: std.mem.Allocator) app.InitError!platform.Backend {
@@ -116,6 +121,7 @@ pub fn create(gpa: std.mem.Allocator) app.InitError!platform.Backend {
         .requestClipboard = requestClipboard,
         .grab = grab,
         .setCursor = setCursor,
+        .setShape = setShape,
         .screen = screenAt,
         .wait = wait,
         .wake = wake,
@@ -181,6 +187,11 @@ fn createWindow(context: *anyopaque, options: platform.Options) Error!platform.H
         .tooltip => b.atoms._NET_WM_WINDOW_TYPE_TOOLTIP,
     };
     if (type_atom) |atom| _ = x.XChangeProperty(b.display, id, b.atoms._NET_WM_WINDOW_TYPE, x.XA_ATOM, 32, 0, &atom, 1);
+    if (options.is_shaped) {
+        // Only the second one counts: no decorations.
+        const hints = [5]c_long{ 2, 0, 0, 0, 0 };
+        _ = x.XChangeProperty(b.display, id, b.atoms._MOTIF_WM_HINTS, b.atoms._MOTIF_WM_HINTS, 32, 0, &hints, hints.len);
+    }
     b.writeTitle(id, title);
     b.writeLimits(id, options.limits, options.position != null);
     return @fromBackingInt(@intCast(id));
@@ -202,6 +213,31 @@ fn destroyWindow(context: *anyopaque, handle: platform.Handle) void {
 
 fn show(context: *anyopaque, handle: platform.Handle) void {
     _ = x.XMapRaised(from(context).display, @backingInt(handle));
+}
+
+fn setShape(context: *anyopaque, handle: platform.Handle, mask: platform.Mask) Error!void {
+    const b = from(context);
+    const combine = b.shape_function orelse find: {
+        var library = for ([_][]const u8{ "libXext.so.6", "libXext.so" }) |name| {
+            break std.DynLib.open(name) catch continue;
+        } else return;
+        b.shape_function = library.lookup(*const x.ShapeCombineMask, "XShapeCombineMask");
+        break :find b.shape_function orelse return;
+    };
+    const stride = (mask.width + 7) / 8;
+    const bits = try b.gpa.alloc(u8, stride * mask.height);
+    defer b.gpa.free(bits);
+    @memset(bits, 0);
+    for (mask.pixels, 0..) |on, i| if (on) {
+        const column = i % mask.width;
+        bits[i / mask.width * stride + column / 8] |= @as(u8, 1) << @intCast(column % 8);
+    };
+    const id = @backingInt(handle);
+    const bitmap = x.XCreateBitmapFromData(b.display, id, bits.ptr, mask.width, mask.height);
+    if (bitmap == 0) return;
+    // Bounding and set are both zero.
+    combine(b.display, id, 0, 0, 0, bitmap, 0);
+    _ = x.XFreePixmap(b.display, bitmap);
 }
 
 fn setTitle(context: *anyopaque, handle: platform.Handle, title: []const u8) Error!void {
@@ -982,6 +1018,7 @@ const x = struct {
     extern fn XDisplayHeight(*Display, c_int) c_int;
     extern fn XEventsQueued(*Display, c_int) c_int;
     extern fn XSetErrorHandler(*const fn (*Display, *anyopaque) callconv(.c) c_int) ?*const anyopaque;
+    const ShapeCombineMask = fn (*Display, Id, c_int, c_int, c_int, Id, c_int) callconv(.c) void;
     extern fn XFlush(*Display) c_int;
     extern fn XPending(*Display) c_int;
     extern fn XNextEvent(*Display, *Event) c_int;

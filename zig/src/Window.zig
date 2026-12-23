@@ -11,6 +11,8 @@ const app = @import("app.zig");
 const platform = @import("platform.zig");
 const Event = @import("event.zig").Event;
 const Canvas = @import("Canvas.zig");
+const Color = @import("color.zig").Color;
+const png = @import("png.zig");
 const Group = @import("Group.zig");
 const Style = @import("Style.zig");
 const Surface = @import("Surface.zig");
@@ -39,6 +41,33 @@ surface: Surface = .{},
 redraw_area: Rectangle = .{},
 /// What the backend was told last, or told us.
 system_rect: Rectangle = .{},
+
+/// See setShape().
+shape: ?Shape = null,
+shape_changed: bool = false,
+/// How large it was drawn.
+shape_size: Rectangle = .{},
+
+/// Draws all that is part of the window. Any colors but white will do, on a white
+/// canvas of this size.
+pub const Shape = struct {
+    draw: *const fn (canvas: *Canvas, size: Rectangle, data: ?*anyopaque) error{OutOfMemory}!void,
+    data: ?*anyopaque = null,
+
+    /// The part of a picture that is not transparent, at the top left. The picture
+    /// must stay in its place.
+    pub fn fromImage(image: *const png.Image) Shape {
+        return .{ .draw = drawImage, .data = @constCast(image) };
+    }
+
+    fn drawImage(c: *Canvas, _: Rectangle, data: ?*anyopaque) error{OutOfMemory}!void {
+        const image: *const png.Image = @ptrCast(@alignCast(data.?));
+        c.color = .black;
+        for (0..image.height) |y| for (0..image.width) |x| {
+            if (image.rgba[4 * (y * image.width + x) + 3] >= 128) c.fillRect(.init(@intCast(x), @intCast(y), 1, 1));
+        };
+    }
+};
 
 const vtable: Widget.VTable = .{
     .draw = Group.drawWidget,
@@ -97,6 +126,39 @@ fn destroyWidget(base: *Widget) void {
     app.gpa.destroy(w);
 }
 
+/// Makes a window that is no rectangle and has no frame. Set it before showing the
+/// window; after that only another shape has an effect. It is drawn again when
+/// the size changes. The widgets know nothing about it. Without a frame the user
+/// needs another way to close the window; the escape key does that by default.
+pub fn setShape(w: *Window, shape: ?Shape) void {
+    w.shape = shape;
+    w.shape_changed = true;
+    w.widget().redraw();
+}
+
+fn sendShape(w: *Window, h: platform.Handle) Error!void {
+    w.shape_changed = false;
+    const set = app.backend.vtable.setShape orelse return;
+    const shape = w.shape orelse return;
+    const size: Rectangle = .sized(@max(1, w.widget().rect.w), @max(1, w.widget().rect.h));
+    w.shape_size = size;
+    var surface: Surface = .{};
+    defer surface.deinit(app.gpa);
+    try surface.resize(app.gpa, @intCast(size.w), @intCast(size.h));
+    @memset(surface.pixels, Color.white.pixel());
+    {
+        var canvas: Canvas = .init(app.gpa, &surface, &app.fonts);
+        defer canvas.deinit();
+        canvas.color = .black;
+        try shape.draw(&canvas, size, shape.data);
+    }
+    const pixels = try app.gpa.alloc(bool, surface.pixels.len);
+    defer app.gpa.free(pixels);
+    // More than half of it is covered, if the edges are smooth.
+    for (pixels, surface.pixels) |*p, v| p.* = (v & 0xff) + (v >> 8 & 0xff) + (v >> 16) < 3 * 128;
+    try set(app.backend.context, h, .{ .width = surface.width, .height = surface.height, .pixels = pixels });
+}
+
 pub fn widget(w: *Window) *Widget {
     return &w.group.widget;
 }
@@ -131,6 +193,7 @@ pub fn show(w: *Window) Error!void {
         .kind = w.kind,
         .parent = parent,
         .limits = limits,
+        .is_shaped = w.shape != null and vt.setShape != null,
     });
     w.handle = h;
     w.system_rect = base.rect;
@@ -138,6 +201,7 @@ pub fn show(w: *Window) Error!void {
     base.flags.invisible = false;
     base.redraw();
     for (w.group.children.items) |child| _ = child.send(.show);
+    try w.sendShape(h);
     vt.show(app.backend.context, h);
 }
 
@@ -256,6 +320,7 @@ pub fn flush(w: *Window) Error!void {
         app.backend.vtable.setRect(app.backend.context, h, base.rect);
     }
     try w.render();
+    if (w.shape != null and (w.shape_changed or !w.shape_size.eql(w.surface.bounds()))) try w.sendShape(h);
     const dirty = w.surface.dirty.intersect(w.surface.bounds());
     w.surface.dirty = .{};
     if (!dirty.isEmpty()) try app.backend.vtable.present(app.backend.context, h, &w.surface, dirty);

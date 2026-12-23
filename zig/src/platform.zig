@@ -70,6 +70,16 @@ pub const Options = struct {
     /// Stay above this one. Always given for popups and tooltips.
     parent: ?Handle,
     limits: SizeLimits,
+    /// setShape() comes before show(). Without a frame, and with a way to leave
+    /// pixels out if the system needs to know that before.
+    is_shaped: bool = false,
+};
+
+/// Which pixels of a window are there.
+pub const Mask = struct {
+    width: u32,
+    height: u32,
+    pixels: []const bool,
 };
 
 pub const VTable = struct {
@@ -96,6 +106,10 @@ pub const VTable = struct {
     /// For when the pointer is over this window. Takes effect at once, even if
     /// the program does not wait for events soon.
     setCursor: *const fn (*anyopaque, Handle, Cursor) void,
+    /// Leaves out the other pixels of the window, also for the mouse. The mask is as
+    /// large as the window is going to be. Copy it. Null if the system cannot do
+    /// that; then the windows are ordinary ones.
+    setShape: ?*const fn (*anyopaque, Handle, Mask) Error!void = null,
     /// The part of the screen around this point that menus may cover.
     screen: *const fn (*anyopaque, x: i32, y: i32) Rectangle,
     /// Dispatches what has arrived. If nothing has, waits until something

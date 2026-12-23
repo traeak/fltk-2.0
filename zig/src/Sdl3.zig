@@ -47,6 +47,9 @@ const Shown = struct {
     /// Relative to the screen, as the toolkit knows it.
     rect: Rectangle,
     visible: bool = false,
+    is_shaped: bool = false,
+    /// Freed with the window.
+    mask: platform.Mask = .{ .width = 0, .height = 0, .pixels = &.{} },
 };
 
 pub fn create(gpa: std.mem.Allocator) app.InitError!platform.Backend {
@@ -89,6 +92,7 @@ pub fn create(gpa: std.mem.Allocator) app.InitError!platform.Backend {
         .requestClipboard = requestClipboard,
         .grab = grab,
         .setCursor = setCursor,
+        .setShape = setShape,
         .screen = screenAt,
         .wait = wait,
         .wake = wake,
@@ -101,6 +105,7 @@ fn from(context: *anyopaque) *Sdl3 {
 
 fn deinit(context: *anyopaque) void {
     const b = from(context);
+    for (b.shown.items) |s| b.gpa.free(s.mask.pixels);
     b.shown.deinit(b.gpa);
     sdl.SDL_QuitSubSystem(sdl.INIT_VIDEO);
     b.gpa.destroy(b);
@@ -159,6 +164,10 @@ fn createWindow(context: *anyopaque, options: platform.Options) Error!platform.H
     _ = sdl.SDL_SetNumberProperty(p, "SDL.window.create.height", size(r.h));
     _ = sdl.SDL_SetBooleanProperty(p, "SDL.window.create.hidden", true);
     if (parent) |s| _ = sdl.SDL_SetPointerProperty(p, "SDL.window.create.parent", s.sdl_window);
+    if (options.is_shaped) {
+        _ = sdl.SDL_SetBooleanProperty(p, "SDL.window.create.borderless", true);
+        _ = sdl.SDL_SetBooleanProperty(p, "SDL.window.create.transparent", true);
+    }
     if (options.kind == .normal) {
         _ = sdl.SDL_SetBooleanProperty(p, "SDL.window.create.resizable", !isFixed(options.limits));
         _ = sdl.SDL_SetNumberProperty(p, "SDL.window.create.x", if (options.position) |o| o.x else sdl.WINDOWPOS_UNDEFINED);
@@ -185,6 +194,7 @@ fn createWindow(context: *anyopaque, options: platform.Options) Error!platform.H
         .kind = options.kind,
         .parent = if (parent) |s| s.id else 0,
         .rect = r,
+        .is_shaped = options.is_shaped,
     });
     if (options.kind == .normal) {
         writeLimits(window, options.limits);
@@ -202,6 +212,7 @@ fn destroyWindow(context: *anyopaque, handle: platform.Handle) void {
     const b = from(context);
     for (b.shown.items, 0..) |s, i| if (s.id == @backingInt(handle)) {
         _ = b.shown.swapRemove(i);
+        b.gpa.free(s.mask.pixels);
         sdl.SDL_DestroyWindow(s.sdl_window);
         break;
     };
@@ -215,6 +226,21 @@ fn show(context: *anyopaque, handle: platform.Handle) void {
         s.visible = true;
         _ = sdl.SDL_ShowWindow(s.sdl_window);
     }
+}
+
+fn setShape(context: *anyopaque, handle: platform.Handle, mask: platform.Mask) Error!void {
+    const b = from(context);
+    const s = b.get(handle) orelse return;
+    const kept = try b.gpa.dupe(bool, mask.pixels);
+    b.gpa.free(s.mask.pixels);
+    s.mask = .{ .width = mask.width, .height = mask.height, .pixels = kept };
+    const pixels = try b.gpa.alloc(u32, kept.len);
+    defer b.gpa.free(pixels);
+    for (pixels, kept) |*p, on| p.* = if (on) 0xffffffff else 0;
+    const surface = sdl.SDL_CreateSurfaceFrom(@intCast(mask.width), @intCast(mask.height), sdl.PIXELFORMAT_ARGB8888, pixels.ptr, @intCast(mask.width * 4)) orelse return error.OutOfMemory;
+    defer sdl.SDL_DestroySurface(surface);
+    // If the system has no shapes the rest may still be transparent.
+    _ = sdl.SDL_SetWindowShape(s.sdl_window, surface);
 }
 
 fn setTitle(context: *anyopaque, handle: platform.Handle, title: []const u8) Error!void {
@@ -286,17 +312,27 @@ fn checkRect(b: *Sdl3, s: *Shown) void {
 }
 
 fn present(context: *anyopaque, handle: platform.Handle, surface: *const Surface, r: Rectangle) Error!void {
-    const s = from(context).get(handle) orelse return;
+    const b = from(context);
+    const s = b.get(handle) orelse return;
     // Has to be asked for each time: resizing the window makes a new one.
     const target = sdl.SDL_GetWindowSurface(s.sdl_window) orelse return error.BackendFailed;
+    // Where a window with a shape is not, its pixels have to be transparent.
+    const cut: ?[]u32 = if (s.is_shaped) try b.gpa.dupe(u32, surface.pixels) else null;
+    defer if (cut) |pixels| b.gpa.free(pixels);
+    if (cut) |pixels| {
+        const fits = s.mask.pixels.len == pixels.len and s.mask.width == surface.width;
+        for (pixels, 0..) |*p, i| p.* = if (fits and !s.mask.pixels[i]) 0 else p.* | 0xff000000;
+    }
     const source = sdl.SDL_CreateSurfaceFrom(
         @intCast(surface.width),
         @intCast(surface.height),
-        sdl.PIXELFORMAT_XRGB8888,
-        surface.pixels.ptr,
+        if (cut != null) sdl.PIXELFORMAT_ARGB8888 else sdl.PIXELFORMAT_XRGB8888,
+        if (cut) |pixels| pixels.ptr else surface.pixels.ptr,
         @intCast(surface.width * 4),
     ) orelse return error.OutOfMemory;
     defer sdl.SDL_DestroySurface(source);
+    // Copies the transparency instead of using it.
+    if (cut != null) _ = sdl.SDL_SetSurfaceBlendMode(source, 0);
     var part: sdl.Rect = .{ .x = r.x, .y = r.y, .w = r.w, .h = r.h };
     // A new one is empty, so it needs everything.
     const properties = sdl.SDL_GetSurfaceProperties(target);
@@ -660,6 +696,7 @@ const sdl = struct {
     const INIT_VIDEO: u32 = 0x20;
     const WINDOWPOS_UNDEFINED = 0x1FFF0000;
     const PIXELFORMAT_XRGB8888: c_uint = 0x16161804;
+    const PIXELFORMAT_ARGB8888: c_uint = 0x16362004;
     const PEEKEVENT: c_uint = 1;
     const GETEVENT: c_uint = 2;
 
@@ -806,6 +843,8 @@ const sdl = struct {
     extern fn SDL_UpdateWindowSurfaceRects(*sdl.Window, *const Rect, c_int) bool;
     extern fn SDL_CreateSurfaceFrom(c_int, c_int, c_uint, *anyopaque, c_int) ?*WindowSurface;
     extern fn SDL_DestroySurface(*WindowSurface) void;
+    extern fn SDL_SetSurfaceBlendMode(*WindowSurface, u32) bool;
+    extern fn SDL_SetWindowShape(*sdl.Window, *WindowSurface) bool;
     extern fn SDL_GetSurfaceProperties(*WindowSurface) PropertiesId;
     extern fn SDL_BlitSurface(*WindowSurface, *const Rect, *WindowSurface, *const Rect) bool;
 

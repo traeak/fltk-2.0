@@ -28,6 +28,8 @@ clipboards: std.EnumArray(event.Clipboard, std.ArrayList(u8)) = .initFill(.empty
 grabbed: bool = false,
 cursor: platform.Cursor = .default,
 screen_rect: Rectangle = .sized(1920, 1080),
+/// What setShape() was last called with. The pixels are ours.
+mask: platform.Mask = .{ .width = 0, .height = 0, .pixels = &.{} },
 
 const Posted = struct { window: *Window, incoming: platform.Incoming };
 
@@ -50,6 +52,7 @@ pub fn backend(h: *Headless) platform.Backend {
         .requestClipboard = requestClipboard,
         .grab = grab,
         .setCursor = setCursor,
+        .setShape = setShape,
         .screen = screen,
         .wait = wait,
         .wake = wake,
@@ -74,6 +77,7 @@ fn from(context: *anyopaque) *Headless {
 fn deinit(context: *anyopaque) void {
     const h = from(context);
     h.queue.deinit(h.gpa);
+    h.gpa.free(h.mask.pixels);
     for (&h.clipboards.values) |*text| text.deinit(h.gpa);
 }
 
@@ -91,6 +95,12 @@ fn grab(context: *anyopaque, handle: ?platform.Handle) void {
 }
 fn setCursor(context: *anyopaque, _: platform.Handle, cursor: platform.Cursor) void {
     from(context).cursor = cursor;
+}
+fn setShape(context: *anyopaque, _: platform.Handle, mask: platform.Mask) Error!void {
+    const h = from(context);
+    const copy = try h.gpa.dupe(bool, mask.pixels);
+    h.gpa.free(h.mask.pixels);
+    h.mask = .{ .width = mask.width, .height = mask.height, .pixels = copy };
 }
 fn screen(context: *anyopaque, _: i32, _: i32) Rectangle {
     return from(context).screen_rect;

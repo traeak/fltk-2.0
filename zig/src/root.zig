@@ -33,6 +33,10 @@ pub const TextDisplay = @import("TextDisplay.zig");
 pub const FileChooser = @import("FileChooser.zig");
 pub const FilePreview = @import("FilePreview.zig");
 pub const PathBar = @import("PathBar.zig");
+pub const FileInput = @import("FileInput.zig");
+pub const AnsiWidget = @import("AnsiWidget.zig");
+pub const HelpView = @import("HelpView.zig");
+pub const HelpDialog = @import("HelpDialog.zig");
 /// Messages and questions.
 pub const dialog = @import("dialog.zig");
 pub const files = @import("files.zig");
@@ -84,6 +88,8 @@ test {
     @import("std").testing.refAllDecls(@This());
     _ = @import("color.zig");
     _ = @import("fonts.zig");
+    _ = @import("digits.zig");
+    _ = @import("html.zig");
     _ = @import("nine_patch.zig");
     _ = @import("nine_patch_scale.zig");
     // Only what needs no SDL.

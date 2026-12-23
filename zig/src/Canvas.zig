@@ -413,6 +413,20 @@ pub fn drawText(c: *Canvas, text: []const u8, x: f32, y: f32) Error!void {
 
 // Images
 
+/// Copies all of the other one. Not scaled.
+pub fn drawSurface(c: *Canvas, other: *const Surface, x: i32, y: i32) void {
+    const at = c.transform(.init(x, y, 1, 1));
+    const all: Rectangle = .init(at.x, at.y, @intCast(other.width), @intCast(other.height));
+    const v = all.intersect(c.clip);
+    if (v.isEmpty()) return;
+    var row = v.y;
+    while (row < v.bottom()) : (row += 1) {
+        const from = @as(usize, @intCast(row - all.y)) * other.width + @as(usize, @intCast(v.x - all.x));
+        @memcpy(c.surface.row(v.x, row, v.w), other.pixels[from..][0..@intCast(v.w)]);
+    }
+    c.touch(v);
+}
+
 /// Four bytes per pixel, alpha not premultiplied. Not scaled.
 pub fn drawImage(c: *Canvas, rgba: []const u8, width: u32, x: i32, y: i32) void {
     if (width == 0) return;
