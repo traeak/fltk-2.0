@@ -3,7 +3,8 @@
 // Licensed under the FLTK Library License (GNU LGPL v2 with exceptions);
 // see COPYING at the top of the repository.
 
-//! Buttons drawn from images that grow without distorting their corners.
+//! Buttons drawn from images that grow without distorting their corners, on a
+//! background that repeats.
 
 const std = @import("std");
 const fltk = @import("fltk");
@@ -42,6 +43,34 @@ fn paint(top: [3]f32, bottom: [3]f32) [size * size * 4]u8 {
     return out;
 }
 
+const period = 12;
+
+/// Paints one repeat of a weave between fixed edges of two pixels.
+fn paintBackground() [(period + 6) * (period + 6) * 4]u8 {
+    const all = period + 6;
+    const inner = all - 1;
+    var out: [all * all * 4]u8 = @splat(0);
+    for (0..all) |y| {
+        for (0..all) |x| {
+            const p = out[(y * all + x) * 4 ..][0..4];
+            if (x == 0 or y == 0 or x == inner or y == inner) {
+                const along = if (y == 0) x else y;
+                p.* = if (along < 3 or (along > inner - 3 and along < inner)) .{ 255, 0, 0, 255 } else .{ 0, 0, 0, 255 };
+                continue;
+            }
+            const on_edge = @min(x, y) < 3 or @max(x, y) > inner - 3;
+            // Threads that go over and below each other by turns.
+            const tx = (x - 1) % period;
+            const ty = (y - 1) % period;
+            const across = (tx < period / 2) == (ty < period / 2);
+            const in_thread = (if (across) ty else tx) % (period / 2);
+            const shade: u8 = if (on_edge) 120 else ([_]u8{ 196, 214, 222, 222, 214, 196 })[in_thread];
+            p.* = .{ shade, shade, shade - 10, 255 };
+        }
+    }
+    return out;
+}
+
 pub fn main(process: std.process.Init) !void {
     try common.init(process);
     defer fltk.deinit();
@@ -62,8 +91,13 @@ pub fn main(process: std.process.Init) !void {
         .inactive = &inactive,
     });
 
+    var weave: fltk.NinePatch = try .init(gpa, &paintBackground(), period + 6, period + 6);
+    defer weave.deinit();
+    const background: fltk.NinePatchBox = .init(.{ .normal = &weave });
+
     const window: *fltk.Window = try .create(400, 200, "nine patch");
     defer window.destroy();
+    try window.widget().setStyle(.box, &background.symbol);
     window.group.resizable = .all;
     // For every button at once.
     const saved = fltk.Button.default_style;

@@ -1,3 +1,7 @@
+//! From the zninepatch project, see nine_patch_scale.LICENSE. Unlike there, tiles
+//! repeat, by the rules of its design for tiling (2026-10-17). That design's
+//! version marker is not here, so all images are still accepted.
+
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const testing = std.testing;
@@ -132,8 +136,8 @@ pub fn parseAll(
 /// A scaled RGBA image plus its true dimensions.
 ///
 /// The size is returned because it is NOT always what the caller asked for:
-/// downscaling inflates the target to preserve aspect ratio, and a patch with no
-/// `stretch` pieces cannot grow past its native size at all. Returning a bare
+/// downscaling inflates the target to preserve aspect ratio, and an axis with
+/// only `fixed` pieces cannot grow past its native size at all. Returning a bare
 /// buffer hid this and made callers shear the pixels.
 pub const Image = struct {
     px: []u8,
@@ -148,10 +152,13 @@ const Span = struct {
 
 /// Lay pieces out into destination spans along one axis.
 ///
-/// `fixed` and `tile` pieces keep their native length -- a tile is never
-/// resampled (JS-faithful). Only `stretch` pieces share the remaining space,
-/// split equally. Rounding error is carried across the axis so the spans tile
-/// the destination exactly: no gaps, no overflow.
+/// `fixed` pieces keep their native length. `stretch` pieces share the
+/// remaining space, split equally. Rounding error is carried across the axis so
+/// the spans tile the destination exactly: no gaps, no overflow.
+///
+/// `tile` pieces are one period long and never resampled. They grow only if
+/// nothing stretches: all of them by the same number of whole repeats, and the
+/// last one also by what is left, so its final repeat may be cut off.
 fn layoutAxis(
     allocator: Allocator,
     pieces: []const Piece,
@@ -162,10 +169,12 @@ fn layoutAxis(
     const spans = try allocator.alloc(Span, pieces.len);
     errdefer allocator.free(spans);
 
+    if (stretch_count == 0) return .{ .spans = spans, .total = repeatTiles(pieces, spans, dest_len, native_total) };
+
     // Saturating: if the native pieces already exceed the target there is no
     // room left to stretch into.
     const slack: u32 = dest_len -| native_total;
-    const share: f64 = if (stretch_count == 0) 0 else @as(f64, @floatFromInt(slack)) / @as(f64, @floatFromInt(stretch_count));
+    const share: f64 = @as(f64, @floatFromInt(slack)) / @as(f64, @floatFromInt(stretch_count));
 
     var cursor: f64 = 0;
     for (pieces, spans) |piece, *span| {
@@ -181,6 +190,34 @@ fn layoutAxis(
     }
 
     return .{ .spans = spans, .total = @intFromFloat(@round(cursor)) };
+}
+
+fn repeatTiles(pieces: []const Piece, spans: []Span, dest_len: u32, native_total: u32) u32 {
+    var period: u32 = 0;
+    var last_tile: usize = 0;
+    for (pieces, 0..) |piece, i| if (piece.kind == .tile) {
+        period += piece.len_px;
+        last_tile = i;
+    };
+    const slack: u32 = if (period == 0) 0 else dest_len -| native_total;
+    const repeats: u32 = if (period == 0) 0 else slack / period;
+
+    var cursor: u32 = 0;
+    for (pieces, spans, 0..) |piece, *span, i| {
+        var len = piece.len_px;
+        if (piece.kind == .tile) {
+            len += repeats * piece.len_px;
+            if (i == last_tile) len += slack % period;
+        }
+        span.* = .{ .start = cursor, .len = len };
+        cursor += len;
+    }
+    return cursor;
+}
+
+fn hasTile(pieces: []const Piece) bool {
+    for (pieces) |piece| if (piece.kind == .tile) return true;
+    return false;
 }
 
 /// Source coordinate, relative to the cell and in `[0, cell_len - 1]`, for dest
@@ -271,10 +308,19 @@ pub fn scale(
     const content_w = src_size.wide - 2;
     const content_h = src_size.high - 2;
 
-    // Handle down-scale ratio (matching JS logic).
+    const parsed = try parseAll(allocator, src_rgba, src_size);
+    defer {
+        allocator.free(parsed.h_pieces);
+        allocator.free(parsed.v_pieces);
+    }
+
+    // Handle down-scale ratio (matching JS logic). Not with tiles: those lose
+    // repeats instead, so that the texture never shrinks. Such an axis is only
+    // larger than asked if not even one repeat of each fits.
     var dest_w = dest_size.wide;
     var dest_h = dest_size.high;
-    if (dest_size.wide < content_w or dest_size.high < content_h) {
+    const tiled = hasTile(parsed.h_pieces) or hasTile(parsed.v_pieces);
+    if (!tiled and (dest_size.wide < content_w or dest_size.high < content_h)) {
         const ratio_x: f64 = @as(f64, @floatFromInt(content_w)) /
             @as(f64, @floatFromInt(dest_size.wide));
         const ratio_y: f64 = @as(f64, @floatFromInt(content_h)) /
@@ -284,14 +330,8 @@ pub fn scale(
         dest_h = @intFromFloat(@ceil(@as(f64, @floatFromInt(dest_size.high)) * ratio));
     }
 
-    const parsed = try parseAll(allocator, src_rgba, src_size);
-    defer {
-        allocator.free(parsed.h_pieces);
-        allocator.free(parsed.v_pieces);
-    }
-
-    // Fixed and tile pieces are paid out at native size; only stretch pieces
-    // draw from the remaining pool.
+    // Fixed pieces and one repeat of each tile are always there; the rest of the
+    // space goes to stretch pieces, or else to more repeats.
     var native_w: u32 = 0;
     var stretch_w: usize = 0;
     for (parsed.h_pieces) |piece| {
@@ -501,18 +541,55 @@ test "scale: stretch regions grow and the reported size is authoritative" {
     try testing.expectEqual(@as(usize, 12) * 12 * 4, img.px.len);
 }
 
-test "scale: tile keeps native size -- a patch with no stretch cannot grow" {
+test "scale: tiles repeat, the last one is cut off" {
     const content: u32 = 4;
     const src = try makeUniformSrc(testing.allocator, content, content, .tile, .tile);
     defer testing.allocator.free(src);
 
-    const img = try scale(testing.allocator, src, WideHigh.init(content + 2, content + 2), WideHigh.init(100, 100));
+    const img = try scale(testing.allocator, src, WideHigh.init(content + 2, content + 2), WideHigh.init(101, 50));
     defer testing.allocator.free(img.px);
 
-    // Native-tile policy: nothing is stretchable, so the image stays at native size.
-    try testing.expectEqual(@as(u32, content), img.size.wide);
-    try testing.expectEqual(@as(u32, content), img.size.high);
-    try testing.expectEqual(@as(usize, content) * content * 4, img.px.len);
+    try testing.expectEqual(WideHigh.init(101, 50), img.size);
+    for (0..50) |y| for (0..101) |x| {
+        const expected = contentColor(x % content + 1, y % content + 1);
+        try testing.expectEqualSlices(u8, &expected, img.px[(y * 101 + x) * 4 ..][0..4]);
+    };
+}
+
+test "scale: tiles between fixed ends, several of them" {
+    // 1 fixed, 2 tile, 1 fixed, 3 tile, 1 fixed.
+    const h_border = [_]BorderKind{ .fixed, .tile, .tile, .fixed, .tile, .tile, .tile, .fixed };
+    const v_border = [_]BorderKind{.fixed};
+    const src = try makeSrc(testing.allocator, 8, 1, &h_border, &v_border);
+    defer testing.allocator.free(src);
+    const cases = [_]struct { wide: u32, columns: []const u8 }{
+        .{ .wide = 8, .columns = "01234567" },
+        // One more repeat of each.
+        .{ .wide = 13, .columns = "0121234564567" },
+        // What is left goes to the last one.
+        .{ .wide = 15, .columns = "012123456456457" },
+        // Less than one repeat of each is not possible.
+        .{ .wide = 5, .columns = "01234567" },
+    };
+    for (cases) |case| {
+        const img = try scale(testing.allocator, src, WideHigh.init(10, 3), WideHigh.init(case.wide, 1));
+        defer testing.allocator.free(img.px);
+        try testing.expectEqual(case.columns.len, img.size.wide);
+        for (case.columns, 0..) |column, x| {
+            const expected = contentColor(column - '0' + 1, 1);
+            try testing.expectEqualSlices(u8, &expected, img.px[x * 4 ..][0..4]);
+        }
+    }
+}
+
+test "scale: a tile keeps its texture when the other axis is too small" {
+    const h_border = [_]BorderKind{ .tile, .tile };
+    const v_border = [_]BorderKind{ .fixed, .fixed, .fixed, .fixed };
+    const src = try makeSrc(testing.allocator, 2, 4, &h_border, &v_border);
+    defer testing.allocator.free(src);
+    const img = try scale(testing.allocator, src, WideHigh.init(4, 6), WideHigh.init(9, 2));
+    defer testing.allocator.free(img.px);
+    try testing.expectEqual(WideHigh.init(9, 4), img.size);
 }
 
 test "scale: mixed fixed + tile + stretch accounts exactly" {

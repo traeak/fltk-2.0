@@ -9,6 +9,11 @@
 //! picture says what each row and column does. Border pixels with the color
 //! of the top left corner mark parts that keep their size, the color of the
 //! top right corner marks tiles, and any other color marks parts that stretch.
+//!
+//! A run of tile pixels is one repeat of a pattern. If something in the same
+//! direction stretches then that gets all of the room and tiles are shown
+//! once. Otherwise they repeat, and the last one is cut off where it ends. An
+//! image that is all tile makes a plain repeated background.
 
 const std = @import("std");
 const scaler = @import("nine_patch_scale.zig");

@@ -71,12 +71,14 @@ which is under the MIT license like fltkl.
 ## Nine patch images
 
 `NinePatch.initPng` reads an image with a border of one pixel that marks which
-parts are fixed or stretched, and `NinePatchBox` makes a box of up to
+parts are fixed, stretched or repeated, and `NinePatchBox` makes a box of up to
 five of them (normal, pushed, highlight, inactive, focus). Such a box can be
 used in any style, and `Popup.box` for menus. The scaling is
 src/nine_patch_scale.zig, a copy from the zninepatch project with its own
-license. The border can also mark parts as tiles, but those are not repeated
-yet: they keep their size, like fixed ones.
+license, plus repeating tiles. Border pixels with the color of the top left corner
+mark fixed parts, those with the color of the top right corner one repeat of a
+tile, and all others stretch. Tiles only repeat in directions where nothing
+stretches.
 
 ## Backends
 
