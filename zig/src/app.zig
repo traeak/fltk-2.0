@@ -128,6 +128,8 @@ pub fn init(allocator: std.mem.Allocator, io_: std.Io, options: Options) InitErr
     pointer_window = null;
     cursor_override = null;
     shown_cursor = null;
+    text_spot = null;
+    sent_spot = null;
     last_push = .{};
     grabbed = false;
     paste_target = null;
@@ -240,6 +242,31 @@ pub fn flush() Error!void {
     if (!damaged) return;
     damaged = false;
     for (windows.items) |w| try w.flush();
+    sendTextSpot();
+}
+
+/// For widgets that take text: where the cursor is, from their own corner. Call it from draw().
+/// It only counts for the widget with the focus.
+pub fn setTextSpot(w: *Widget, r: Rectangle) void {
+    if (focus_widget == w) text_spot = .{ .widget = w, .rect = r };
+}
+
+var text_spot: ?struct { widget: *Widget, rect: Rectangle } = null;
+var sent_spot: ?struct { window: *Window, rect: Rectangle } = null;
+
+/// After all is in its place.
+fn sendTextSpot() void {
+    const send_to = backend.vtable.setTextSpot orelse return;
+    const spot = text_spot orelse return;
+    if (focus_widget != spot.widget) return;
+    const window = spot.widget.topWindow() orelse return;
+    const handle = window.handle orelse return;
+    var r = spot.rect;
+    var w = spot.widget;
+    while (w.parentWidget()) |p| : (w = p) r = r.moved(w.rect.x, w.rect.y);
+    if (sent_spot) |s| if (s.window == window and s.rect.eql(r)) return;
+    sent_spot = .{ .window = window, .rect = r };
+    send_to(backend.context, handle, r);
 }
 
 pub fn redraw() void {
@@ -265,7 +292,7 @@ var timeouts: std.ArrayList(Timeout) = .empty;
 var last_deadline: ?i96 = null;
 var checks: std.ArrayList(Callback) = .empty;
 
-fn now() i96 {
+pub fn now() i96 {
     return std.Io.Clock.awake.now(io).nanoseconds;
 }
 fn toNs(seconds: f64) i96 {
@@ -564,6 +591,9 @@ pub fn forget(w: *Widget) void {
         if (focus_window == window) focus_window = null;
         if (event_window == window) event_window = null;
         if (pointer_window == window) pointer_window = null;
+        if (sent_spot) |s| if (s.window == window) {
+            sent_spot = null;
+        };
         if (shown_cursor) |s| if (s.window == window) {
             shown_cursor = null;
         };

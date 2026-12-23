@@ -174,6 +174,9 @@ pub const VTable = struct {
     setState: ?*const fn (*anyopaque, Handle, State) void = null,
     /// For the title bar and lists of windows. Copy it.
     setIcon: ?*const fn (*anyopaque, Handle, *const @import("image.zig").Image) Error!void = null,
+    /// Where the text cursor is, in units from the corner of the window. Input methods show
+    /// what is being typed next to it. Null if the system has none.
+    setTextSpot: ?*const fn (*anyopaque, Handle, Rectangle) void = null,
     /// What happens to text that the user drags out of a widget. Null if it cannot
     /// leave the program; app then finds the window below the pointer itself. The
     /// result only counts for `move`.

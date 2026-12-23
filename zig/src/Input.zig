@@ -517,6 +517,7 @@ fn draw(w: *Widget, c: *Canvas) Error!void {
     const selection = w.style.get(.selection_color);
     const selected_text = w.style.get(.selection_text_color).contrast(selection);
 
+    if (focused) app.setTextSpot(w, .init(left + @as(i32, @intFromFloat(cursor_x + 0.5)) - 1, r.y - i.scroll_y + @as(i32, @intCast(cursor_line.number)) * height, 2, height));
     const caret: ?usize = i.drop_at orelse if (focused and i.cursor == i.mark) i.cursor else null;
     const caret_line = if (i.drop_at) |at| try i.lineAt(at) else cursor_line;
     var line: ?Line = try i.lineFrom(0, 0);

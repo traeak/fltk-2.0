@@ -6538,3 +6538,44 @@ test "favorites in the file chooser" {
     try expectText("/no/such/place", prefs.root.text("favorite00").?);
     try app.check();
 }
+
+test "where the text cursor is" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(300, 200, "test");
+    defer window.destroy();
+    const inner: *fltk.Group = try .create(&window.group, .init(20, 30, 260, 160), "");
+    const input: *fltk.Input = try .create(inner, .init(10, 5, 200, 24), "");
+    const editor: *fltk.TextDisplay = try .createEditor(inner, .init(0, 40, 260, 120), "");
+    try input.setText("abc");
+    try editor.setText("one\ntwo\nthree");
+    try window.show();
+    try s.headless.post(window, .focus_in);
+    try app.check();
+    _ = input.widget.takeFocus();
+    input.select(0, 0);
+    try app.check();
+    const first = s.headless.text_spot;
+    try expect(first.x >= 30 and first.x < 36 and first.y >= 35 and first.bottom() <= 59);
+    // Also with a selection, as it will be replaced.
+    input.select(3, 0);
+    try app.check();
+    try expect(s.headless.text_spot.x > first.x + 10);
+    _ = editor.group.widget.takeFocus();
+    try app.check();
+    const top = s.headless.text_spot;
+    try expect(top.x >= 20 and top.x < 40 and top.y >= 70 and top.y < 80);
+    try s.headless.post(window, .{ .key = .{ .key = .down, .down = true } });
+    try app.check();
+    try expectEqual(top.y + editor.line_height, s.headless.text_spot.y);
+    // It moves with the widgets around it.
+    inner.widget.resize(.init(25, 30, 260, 160));
+    try app.check();
+    try expectEqual(top.x + 5, s.headless.text_spot.x);
+    // Nobody else can say where it is.
+    app.setTextSpot(&input.widget, .init(1, 2, 3, 4));
+    window.widget().redraw();
+    try app.check();
+    try expectEqual(top.x + 5, s.headless.text_spot.x);
+}

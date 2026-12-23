@@ -101,6 +101,7 @@ pub fn create(gpa: std.mem.Allocator) app.InitError!platform.Backend {
         .setShape = setShape,
         .setState = setState,
         .setIcon = setIcon,
+        .setTextSpot = setTextSpot,
         .screen = screenAt,
         .wait = wait,
         .wake = wake,
@@ -310,6 +311,14 @@ fn stateOf(s: *const Shown) platform.State {
     if (flags & sdl.WINDOW_MINIMIZED != 0) return .minimized;
     if (flags & sdl.WINDOW_FULLSCREEN != 0) return .fullscreen;
     return if (flags & sdl.WINDOW_MAXIMIZED != 0) .maximized else .normal;
+}
+
+fn setTextSpot(context: *anyopaque, handle: platform.Handle, r: Rectangle) void {
+    const b = from(context);
+    const s = b.get(handle) orelse return;
+    const u = b.unitsOf(s);
+    const area: sdl.Rect = .{ .x = u.length(r.x), .y = u.length(r.y), .w = size(u.length(r.w)), .h = size(u.length(r.h)) };
+    _ = sdl.SDL_SetTextInputArea(s.sdl_window, &area, 0);
 }
 
 fn setIcon(context: *anyopaque, handle: platform.Handle, icon: *const @import("image.zig").Image) Error!void {
@@ -1072,6 +1081,7 @@ const sdl = struct {
     extern fn SDL_free(?*anyopaque) void;
 
     extern fn SDL_StartTextInput(*sdl.Window) bool;
+    extern fn SDL_SetTextInputArea(*sdl.Window, *const sdl.Rect, c_int) bool;
     extern fn SDL_GetModState() u16;
     extern fn SDL_GetMouseState(*f32, *f32) u32;
     extern fn SDL_GetGlobalMouseState(?*f32, ?*f32) u32;

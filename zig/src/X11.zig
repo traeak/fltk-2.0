@@ -43,6 +43,23 @@ dropping: Transfer = .{},
 time: x.Time = x.CurrentTime,
 /// Which keys are down, to tell when one repeats.
 keys_down: std.StaticBitSet(256) = .empty,
+/// Presses and releases that an input method has taken. It may give them back later, after
+/// others that it did not want.
+taken: [2][256]Taken = @splat(@splat(.{})),
+
+/// The input method, or Xlib's own for dead keys and the compose key. Null if there is neither.
+im: ?*x.IM = null,
+/// The one the user wants is not there, so this is Xlib's own.
+im_is_substitute: bool = false,
+/// It has ended, and another one is needed.
+im_lost: bool = false,
+im_style: c_ulong = 0,
+im_fonts: ?*x.FontSet = null,
+/// The window that has the keyboard, or zero.
+focused: x.Id = 0,
+/// When a key or text last came, by app.now().
+last_key: i96 = 0,
+grabbed: bool = false,
 
 /// Opened when a window first needs a shape, such that programs without one do
 /// not depend on it. Never closed, as the display still uses it.
@@ -54,7 +71,20 @@ monitors_function: ??*const x.XineramaQueryScreens = null,
 cursors: std.EnumArray(platform.Cursor, x.Id) = .initFill(0),
 
 /// The rectangle is as the toolkit knows it.
-const Shown = struct { id: x.Id, window: *Window, kind: platform.Kind, rect: Rectangle, mapped: bool = false };
+const Shown = struct {
+    id: x.Id,
+    window: *Window,
+    kind: platform.Kind,
+    rect: Rectangle,
+    mapped: bool = false,
+    /// Made when it first gets the keyboard.
+    ic: ?*x.IC = null,
+    /// Of the text cursor, in pixels: its left end at the bottom.
+    spot: x.Point = .{ .x = 0, .y = 0 },
+    spot_changed: bool = false,
+};
+
+const Taken = struct { time: x.Time = 0, repeated: bool = false };
 
 /// Text that arrives, maybe in pieces.
 const Transfer = struct {
@@ -177,6 +207,7 @@ pub fn create(gpa: std.mem.Allocator) app.InitError!platform.Backend {
         .atoms = atoms,
         .pipe = pipe,
     };
+    b.openInput();
     return .{ .context = b, .vtable = &.{
         .waits_for_files = true,
         .deinit = deinit,
@@ -195,6 +226,7 @@ pub fn create(gpa: std.mem.Allocator) app.InitError!platform.Backend {
         .setShape = setShape,
         .setState = setState,
         .setIcon = setIcon,
+        .setTextSpot = setTextSpot,
         .drag = drag,
         .screen = screenAt,
         .wait = wait,
@@ -225,6 +257,8 @@ fn from(context: *anyopaque) *X11 {
 
 fn deinit(context: *anyopaque) void {
     const b = from(context);
+    b.closeInput();
+    if (b.im_fonts) |f| x.XFreeFontSet(b.display, f);
     _ = x.XFreeGC(b.display, b.gc);
     _ = x.XCloseDisplay(b.display);
     for (b.pipe) |fd| _ = std.c.close(fd);
@@ -235,6 +269,10 @@ fn deinit(context: *anyopaque) void {
     b.dragged.deinit(b.gpa);
     b.gpa.destroy(b);
 }
+
+const window_events: c_long = x.ExposureMask | x.StructureNotifyMask | x.FocusChangeMask | x.KeyPressMask |
+    x.KeyReleaseMask | x.ButtonPressMask | x.ButtonReleaseMask | x.EnterWindowMask |
+    x.LeaveWindowMask | x.PointerMotionMask | x.PropertyChangeMask;
 
 fn createWindow(context: *anyopaque, options: platform.Options) Error!platform.Handle {
     const b = from(context);
@@ -247,9 +285,7 @@ fn createWindow(context: *anyopaque, options: platform.Options) Error!platform.H
         // No background, or else it would flicker when resized.
         .bit_gravity = x.NorthWestGravity,
         .override_redirect = @intFromBool(!managed),
-        .event_mask = x.ExposureMask | x.StructureNotifyMask | x.FocusChangeMask | x.KeyPressMask |
-            x.KeyReleaseMask | x.ButtonPressMask | x.ButtonReleaseMask | x.EnterWindowMask |
-            x.LeaveWindowMask | x.PointerMotionMask | x.PropertyChangeMask,
+        .event_mask = window_events,
     };
     const id = x.XCreateWindow(
         b.display,
@@ -301,9 +337,11 @@ fn size(v: i32) c_uint {
 fn destroyWindow(context: *anyopaque, handle: platform.Handle) void {
     const b = from(context);
     for (b.shown.items, 0..) |s, i| if (s.id == @backingInt(handle)) {
+        if (s.ic) |ic| x.XDestroyIC(ic);
         _ = b.shown.swapRemove(i);
         break;
     };
+    if (b.focused == @backingInt(handle)) b.focused = 0;
     _ = x.XDestroyWindow(b.display, @backingInt(handle));
     _ = x.XFlush(b.display);
 }
@@ -503,13 +541,15 @@ fn wake(context: *anyopaque) void {
 
 fn wait(context: *anyopaque, timeout_ns: ?u64) Error!void {
     const b = from(context);
+    const until_pause = b.sendSpots();
     const fds = try app.listFiles(&.{
         .{ .fd = x.XConnectionNumber(b.display), .events = std.posix.POLL.IN, .revents = 0 },
         .{ .fd = b.pipe[0], .events = std.posix.POLL.IN, .revents = 0 },
     });
     defer app.gpa.free(fds);
     // Rounded up, or else it would spin until the time is over.
-    var ms: i32 = if (timeout_ns) |ns| std.math.lossyCast(i32, (ns +| 999_999) / 1_000_000) else -1;
+    const limit = if (until_pause) |p| @min(p, timeout_ns orelse p) else timeout_ns;
+    var ms: i32 = if (limit) |ns| std.math.lossyCast(i32, (ns +| 999_999) / 1_000_000) else -1;
     // This also flushes the requests made so far.
     if (x.XPending(b.display) > 0) ms = 0;
     _ = std.posix.poll(fds, ms) catch return error.BackendFailed;
@@ -523,8 +563,174 @@ fn wait(context: *anyopaque, timeout_ns: ?u64) Error!void {
         if (x.XEventsQueued(b.display, x.QueuedAlready) == 0) break;
         var e: x.Event = undefined;
         _ = x.XNextEvent(b.display, &e);
-        b.dispatch(&e);
+        if (!b.takenByInput(&e)) b.dispatch(&e);
+        if (b.im_lost) {
+            b.im_lost = false;
+            b.openInput();
+            b.focusInput(b.focused, true);
+        }
     }
+}
+
+// Input methods
+
+/// They depend on the locale, which this changes only for a moment: the rest of the program
+/// may count on numbers and texts being those of C.
+fn openInput(b: *X11) void {
+    const old = useLocale(b.gpa) catch return;
+    defer restoreLocale(b.gpa, old);
+    if (x.XSupportsLocale() == 0) return;
+    // This one comes from XMODIFIERS in the environment.
+    for ([_][*:0]const u8{ "", "@im=none" }, [_]bool{ false, true }) |modifiers_text, substitute| {
+        _ = x.XSetLocaleModifiers(modifiers_text);
+        const im = x.XOpenIM(b.display, null, null, null) orelse continue;
+        if (b.useInput(im)) {
+            b.im_is_substitute = substitute;
+            return;
+        }
+        _ = x.XCloseIM(im);
+    }
+}
+
+fn useLocale(gpa: std.mem.Allocator) error{OutOfMemory}!?[:0]u8 {
+    const old: ?[:0]u8 = if (x.setlocale(x.LC_CTYPE, null)) |name| try gpa.dupeSentinel(u8, std.mem.span(name), 0) else null;
+    const new = x.setlocale(x.LC_CTYPE, "");
+    // In these there are only letters without accents, and no dead keys.
+    const is_plain = if (new) |name| std.mem.eql(u8, std.mem.span(name), "C") or std.mem.eql(u8, std.mem.span(name), "POSIX") else true;
+    if (is_plain) for ([_][*:0]const u8{ "C.UTF-8", "en_US.UTF-8" }) |name| {
+        if (x.setlocale(x.LC_CTYPE, name) != null and x.XSupportsLocale() != 0) break;
+    };
+    return old;
+}
+
+fn restoreLocale(gpa: std.mem.Allocator, old: ?[:0]u8) void {
+    const name = old orelse return;
+    _ = x.setlocale(x.LC_CTYPE, name);
+    gpa.free(name);
+}
+
+/// Finds the best way to work with it.
+fn useInput(b: *X11, im: *x.IM) bool {
+    var styles: ?*x.IMStyles = null;
+    if (x.XGetIMValues(im, "queryInputStyle", &styles, end_of_list) != null) return false;
+    const list = styles orelse return false;
+    defer _ = x.XFree(list);
+    if (b.im_fonts == null) {
+        // Xlib wants it for the first style, though the input method uses its own fonts.
+        var missing: ?[*]?[*:0]u8 = null;
+        var count: c_int = 0;
+        var default: ?[*:0]u8 = null;
+        b.im_fonts = x.XCreateFontSet(b.display, "-*-fixed-medium-r-normal--14-*,-*-*-*-r-*--*,*", &missing, &count, &default);
+        if (missing) |m| x.XFreeStringList(m);
+    }
+    const wanted = [_]c_ulong{ x.IMPreeditPosition | x.IMStatusNothing, x.IMPreeditNothing | x.IMStatusNothing, x.IMPreeditNone | x.IMStatusNone };
+    const style = for (wanted[if (b.im_fonts == null) 1 else 0..]) |style| {
+        if (std.mem.indexOfScalar(c_ulong, list.supported[0..list.count], style) != null) break style;
+    } else return false;
+    const gone: x.IMCallback = .{ .data = b, .function = inputGone };
+    _ = x.XSetIMValues(im, "destroyCallback", &gone, end_of_list);
+    b.im = im;
+    b.im_style = style;
+    return true;
+}
+
+const end_of_list: ?*const anyopaque = null;
+
+/// The server of the input method has ended. All of its things are gone already.
+fn inputGone(_: ?*x.IM, data: ?*anyopaque, _: ?*anyopaque) callconv(.c) void {
+    const b = from(data.?);
+    b.im = null;
+    for (b.shown.items) |*s| s.ic = null;
+    b.im_lost = true;
+}
+
+fn closeInput(b: *X11) void {
+    for (b.shown.items) |*s| {
+        if (s.ic) |ic| x.XDestroyIC(ic);
+        s.ic = null;
+    }
+    if (b.im) |im| _ = x.XCloseIM(im);
+    b.im = null;
+    b.im_lost = false;
+}
+
+/// It may have been started, or started again, after the program.
+fn findInputAgain(b: *X11) void {
+    const old = useLocale(b.gpa) catch return;
+    defer restoreLocale(b.gpa, old);
+    _ = x.XSetLocaleModifiers("");
+    const im = x.XOpenIM(b.display, null, null, null) orelse return;
+    b.closeInput();
+    b.im_is_substitute = false;
+    if (!b.useInput(im)) _ = x.XCloseIM(im);
+}
+
+fn focusInput(b: *X11, id: x.Id, on: bool) void {
+    if (on) b.focused = id else if (b.focused == id) b.focused = 0;
+    if (on and b.im_is_substitute) b.findInputAgain();
+    const s = for (b.shown.items) |*s| {
+        if (s.id == id) break s;
+    } else return;
+    if (!on) return if (s.ic) |ic| x.XUnsetICFocus(ic);
+    if (s.ic == null) b.makeContext(s);
+    if (s.ic) |ic| x.XSetICFocus(ic);
+}
+
+fn makeContext(b: *X11, s: *Shown) void {
+    const im = b.im orelse return;
+    if (s.kind != .normal) return;
+    if (b.im_style & x.IMPreeditPosition != 0) {
+        const list = x.XVaCreateNestedList(0, "spotLocation", &s.spot, "fontSet", b.im_fonts, end_of_list) orelse return;
+        defer _ = x.XFree(list);
+        s.ic = x.XCreateIC(im, "inputStyle", b.im_style, "clientWindow", s.id, "focusWindow", s.id, "preeditAttributes", list, end_of_list);
+    } else s.ic = x.XCreateIC(im, "inputStyle", b.im_style, "clientWindow", s.id, "focusWindow", s.id, end_of_list);
+    var events: c_long = 0;
+    if (x.XGetICValues(s.ic orelse return, "filterEvents", &events, end_of_list) == null)
+        _ = x.XSelectInput(b.display, s.id, window_events | events);
+}
+
+fn setTextSpot(context: *anyopaque, handle: platform.Handle, r: Rectangle) void {
+    const b = from(context);
+    const s = for (b.shown.items) |*s| {
+        if (s.id == @backingInt(handle)) break s;
+    } else return;
+    s.spot = .{ .x = std.math.lossyCast(c_short, b.units.length(r.x)), .y = std.math.lossyCast(c_short, b.units.length(r.bottom())) };
+    s.spot_changed = true;
+}
+
+/// Xlib mixes up keys that arrive while it does this, as it waits for an answer. So this is only
+/// for pauses in typing. The result is how long to wait until then, if there is something to do.
+fn sendSpots(b: *X11) ?u64 {
+    if (b.im_style & x.IMPreeditPosition == 0) return null;
+    for (b.shown.items) |*s| {
+        if (!s.spot_changed) continue;
+        const ic = s.ic orelse continue;
+        const pause = 100 * std.time.ns_per_ms;
+        const passed = app.now() - b.last_key;
+        if (passed < pause) return @intCast(pause - @max(passed, 0));
+        if (x.XPending(b.display) > 0) return 0;
+        s.spot_changed = false;
+        const list = x.XVaCreateNestedList(0, "spotLocation", &s.spot, end_of_list) orelse return null;
+        defer _ = x.XFree(list);
+        _ = x.XSetICValues(ic, "preeditAttributes", list, end_of_list);
+    }
+    return null;
+}
+
+/// Offers it to the input method, which also needs messages to windows of its own.
+fn takenByInput(b: *X11, e: *x.Event) bool {
+    const is_key = e.type == x.KeyPress or e.type == x.KeyRelease;
+    if (is_key) b.last_key = app.now();
+    // Letters choose from a menu then.
+    if (is_key and b.grabbed) return false;
+    if (x.XFilterEvent(e, 0) == 0) return false;
+    if (is_key and e.key.keycode != 0) {
+        const code: u8 = @truncate(e.key.keycode);
+        const down = e.type == x.KeyPress;
+        b.taken[@intFromBool(down)][code] = .{ .time = e.key.time, .repeated = down and b.keys_down.isSet(code) };
+        b.keys_down.setValue(code, down);
+    }
+    return true;
 }
 
 fn find(b: *const X11, id: x.Id) ?Shown {
@@ -581,6 +787,7 @@ fn dispatch(b: *X11, e: *x.Event) void {
             var held: [32]u8 = @splat(0);
             if (e.type == x.FocusIn) _ = x.XQueryKeymap(b.display, &held);
             for (0..256) |i| b.keys_down.setValue(i, held[i / 8] >> @intCast(i % 8) & 1 != 0);
+            b.focusInput(shown.id, e.type == x.FocusIn);
             break :focus if (e.type == x.FocusIn) .focus_in else .focus_out;
         },
         x.EnterNotify => .{ .pointer_enter = b.at(e.crossing.x, e.crossing.y, e.crossing.state) },
@@ -604,7 +811,7 @@ fn dispatch(b: *X11, e: *x.Event) void {
             };
             break :press .{ .button = .{ .at = p, .button = button, .down = down, .time_ms = e.button.time } };
         },
-        x.KeyPress, x.KeyRelease => return b.dispatchKey(shown.window, &e.key),
+        x.KeyPress, x.KeyRelease => return b.dispatchKey(shown, &e.key),
         else => return,
     };
     if (shown.kind == .tooltip) switch (incoming) {
@@ -992,6 +1199,7 @@ fn deliver(b: *X11, d: DragIn, bytes: []const u8) error{OutOfMemory}!bool {
 
 fn grab(context: *anyopaque, handle: ?platform.Handle) void {
     const b = from(context);
+    b.grabbed = handle != null;
     if (handle) |h| {
         const id: x.Id = @backingInt(h);
         const mask = x.ButtonPressMask | x.ButtonReleaseMask | x.PointerMotionMask | x.EnterWindowMask | x.LeaveWindowMask;
@@ -1140,24 +1348,49 @@ fn modifiers(state: c_uint) event.Modifiers {
     };
 }
 
-fn dispatchKey(b: *X11, window: *Window, e: *x.KeyEvent) void {
+fn dispatchKey(b: *X11, shown: Shown, e: *x.KeyEvent) void {
+    const window = shown.window;
     const down = e.type == x.KeyPress;
     const code: u8 = @truncate(e.keycode);
-    const repeated = down and b.keys_down.isSet(code);
-    b.keys_down.setValue(code, down);
 
-    var bytes: [32]u8 = undefined;
+    var bytes: [64]u8 = undefined;
     var typed: x.KeySym = 0;
-    const len = x.XLookupString(e, &bytes, bytes.len, &typed, null);
     var utf8: [4]u8 = undefined;
     var text: []const u8 = "";
-    if (e.state & 4 != 0 and len == 1) {
-        // Control characters, which have no keysym of their own.
-        text = bytes[0..1];
-    } else if (character(typed)) |c| {
-        const n = std.unicode.utf8Encode(c, &utf8) catch 0;
-        text = utf8[0..n];
+    var large: []u8 = &.{};
+    defer b.gpa.free(large);
+    if (down and shown.ic != null) {
+        const ic = shown.ic.?;
+        var status: c_int = 0;
+        var len = x.Xutf8LookupString(ic, e, &bytes, bytes.len, &typed, &status);
+        var buffer: []u8 = &bytes;
+        if (status == x.BufferOverflow) {
+            large = b.gpa.alloc(u8, @intCast(len)) catch |err| return app.fail(err);
+            buffer = large;
+            len = x.Xutf8LookupString(ic, e, buffer.ptr, len, &typed, &status);
+        }
+        if (status == x.LookupChars or status == x.LookupBoth) text = buffer[0..@intCast(len)];
+        if (!std.unicode.utf8ValidateSlice(text)) text = "";
+    } else {
+        const len = x.XLookupString(e, &bytes, bytes.len, &typed, null);
+        if (e.state & 4 != 0 and len == 1) {
+            // Control characters, which have no keysym of their own.
+            text = bytes[0..1];
+        } else if (character(typed)) |c| {
+            const n = std.unicode.utf8Encode(c, &utf8) catch 0;
+            text = utf8[0..n];
+        }
     }
+    // What comes from an input method, dead keys or the compose key belongs to no key.
+    if (code == 0) {
+        if (text.len > 0) app.dispatch(window, .{ .text = text });
+        return;
+    }
+
+    const taken = b.taken[@intFromBool(down)][code];
+    const is_back = taken.time != 0 and taken.time == e.time;
+    const repeated = if (is_back) taken.repeated else down and b.keys_down.isSet(code);
+    if (!is_back) b.keys_down.setValue(code, down);
 
     // The key without shift, so that shortcuts work the same everywhere.
     var key = x.XkbKeycodeToKeysym(b.display, code, 0, 0);
@@ -1186,7 +1419,7 @@ fn dispatchKey(b: *X11, window: *Window, e: *x.KeyEvent) void {
     } });
 }
 
-/// What a key types. Input methods and dead keys are not supported yet.
+/// What a key types, for when there is no input method.
 fn character(key: x.KeySym) ?u21 {
     return switch (key) {
         0x20...0x7e, 0xa0...0xff => @intCast(key),
@@ -1555,6 +1788,40 @@ const x = struct {
     extern fn XFreePixmap(*Display, Id) c_int;
     extern fn XDefineCursor(*Display, Id, Id) c_int;
     extern fn XQueryKeymap(*Display, *[32]u8) c_int;
+    const IM = opaque {};
+    const IC = opaque {};
+    const FontSet = opaque {};
+    const Point = extern struct { x: c_short, y: c_short };
+    const IMStyles = extern struct { count: c_ushort, supported: [*]c_ulong };
+    const IMCallback = extern struct { data: ?*anyopaque, function: *const fn (?*IM, ?*anyopaque, ?*anyopaque) callconv(.c) void };
+    const IMPreeditPosition: c_ulong = 0x4;
+    const IMPreeditNothing: c_ulong = 0x8;
+    const IMPreeditNone: c_ulong = 0x10;
+    const IMStatusNothing: c_ulong = 0x400;
+    const IMStatusNone: c_ulong = 0x800;
+    const BufferOverflow = -1;
+    const LookupChars = 2;
+    const LookupBoth = 4;
+    const LC_CTYPE: c_int = if (@import("builtin").os.tag == .linux) 0 else 2;
+    extern fn setlocale(c_int, ?[*:0]const u8) ?[*:0]u8;
+    extern fn XSupportsLocale() Bool;
+    extern fn XSetLocaleModifiers([*:0]const u8) ?[*:0]u8;
+    extern fn XOpenIM(*Display, ?*anyopaque, ?[*:0]u8, ?[*:0]u8) ?*IM;
+    extern fn XCloseIM(*IM) c_int;
+    extern fn XGetIMValues(*IM, ...) ?[*:0]u8;
+    extern fn XSetIMValues(*IM, ...) ?[*:0]u8;
+    extern fn XCreateIC(*IM, ...) ?*IC;
+    extern fn XDestroyIC(*IC) void;
+    extern fn XGetICValues(*IC, ...) ?[*:0]u8;
+    extern fn XSetICValues(*IC, ...) ?[*:0]u8;
+    extern fn XSetICFocus(*IC) void;
+    extern fn XUnsetICFocus(*IC) void;
+    extern fn XVaCreateNestedList(c_int, ...) ?*anyopaque;
+    extern fn XFilterEvent(*Event, Id) Bool;
+    extern fn Xutf8LookupString(*IC, *KeyEvent, [*]u8, c_int, *KeySym, *c_int) c_int;
+    extern fn XCreateFontSet(*Display, [*:0]const u8, *?[*]?[*:0]u8, *c_int, *?[*:0]u8) ?*FontSet;
+    extern fn XFreeFontSet(*Display, *FontSet) void;
+    extern fn XFreeStringList([*]?[*:0]u8) void;
     extern fn XLookupString(*KeyEvent, [*]u8, c_int, *KeySym, ?*anyopaque) c_int;
     extern fn XkbKeycodeToKeysym(*Display, u8, c_uint, c_uint) KeySym;
     extern fn XkbSetDetectableAutoRepeat(*Display, Bool, ?*Bool) Bool;

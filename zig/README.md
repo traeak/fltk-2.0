@@ -294,6 +294,21 @@ Besides timeouts and checks there are:
 
 See examples/loop.zig.
 
+## Input methods
+
+Accents with dead keys, the compose key and input methods such as ibus and fcitx work in all text
+fields, with both backends. A widget of your own that takes text calls `app.setTextSpot` when
+it draws its cursor, so that the input method can show its window there. What to know about the X11
+backend:
+
+- It uses the input method in XMODIFIERS. If that is not running there are still dead keys and the
+  compose key, and it looks again each time a window gets the keyboard.
+- They depend on the locale of the user. If there is none it takes C.UTF-8 or en_US.UTF-8.
+  The locale of the program itself does not change.
+- It tells the input method where the cursor is when typing pauses for 0.1 seconds, because
+  Xlib mixes up the keys if that happens while they arrive.
+- While a menu is open the keys go to the menu and not to the input method.
+
 ## Windows with a shape
 
 `window.setShape(.{ .draw = circle })` before `show` makes a window without a frame that
@@ -348,15 +363,15 @@ goes before both. It is never less than 1.
 
 ## Backends
 
-src/platform.zig is all that a backend has to implement: fifteen functions, five optional
-ones for the scale, shapes, states such as fullscreen, icons and dragging to other programs, plus a call to `app.dispatch` for each
+src/platform.zig is all that a backend has to implement: fifteen functions, six optional
+ones for the scale, shapes, states such as fullscreen, icons, the place of the text cursor and dragging to other programs, plus a call to `app.dispatch` for each
 event and to `app.dragOver`, `app.dragLeave` and `app.dropped` for what comes from them. There are X11 (src/X11.zig), SDL 3
 (src/Sdl3.zig) and one without a screen (src/Headless.zig) for tests and
 pictures. Others can be passed to `fltk.init` without changing the library. One that can wait for
 files too sets `waits_for_files`, takes them from `app.listFiles` and calls `app.filesReady`.
 
 `zig build -Dbackend=x11|sdl3|none` chooses. The default is x11 on Linux and BSD,
-and none elsewhere. SDL 3 also gives input methods and dead keys. What to know about it:
+and none elsewhere. What to know about SDL 3:
 
 - It was tested on Linux, with X11 and Wayland, but not yet on Windows and macOS.
 - With Wayland, menus that are taller than the screen cannot be scrolled, and a
@@ -386,8 +401,8 @@ other programs go away. Set your own handler after `fltk.init` to see them.
 - Widgets that take clicks in rows of a Browser that come from a `source`.
 - With the X11 backend, copying or dragging more than the X server takes in one request (it depends on the server,
   often 16 MB) to other programs. Pasting and dropping has no such limit.
-- Input methods and dead keys with the X11 backend.
-- Showing input methods next to the text cursor with SDL 3.
+- Showing what is being composed with an input method within the text field. It is in a window of the
+  input method, next to the cursor.
 - Dragging files or pictures out, and dragging to windows that only have an XdndProxy, such as
   some desktops.
 - Pictures as mouse cursors: there are only those in `platform.Cursor`.

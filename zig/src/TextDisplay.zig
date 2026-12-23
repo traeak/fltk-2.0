@@ -900,6 +900,10 @@ fn drawText(d: *TextDisplay, c: *Canvas) Error!void {
     }
 
     const cursor: ?Place = if (d.drop_at) |at| try d.placeOf(at) else if (d.editable and focused) try d.placeOf(d.cursor) else null;
+    if (d.drop_at == null) if (cursor) |p| {
+        const spot = d.cursorRect(p.x, v.y + d.pixels(p.row) - d.area.y, false);
+        if (!spot.intersect(v).isEmpty()) app.setTextSpot(w, spot);
+    };
     const block = d.drop_at == null and (d.cursor_shape == .block or d.overstrike);
     var at = d.lineOfRow(@intCast(@divTrunc(d.area.y, d.line_height)));
     var row = d.firstRow(at.line);
@@ -938,9 +942,13 @@ fn drawText(d: *TextDisplay, c: *Canvas) Error!void {
 
 fn drawCursor(d: *const TextDisplay, c: *Canvas, x: f32, y: i32, block: bool, color: Color) void {
     c.color = color;
+    c.fillRect(d.cursorRect(x, y, block));
+}
+
+fn cursorRect(d: *const TextDisplay, x: f32, y: i32, block: bool) Rectangle {
     const left = d.area.view.x + margin - d.area.x + @as(i32, @intFromFloat(@min(x, 1e9) + 0.5));
     const width: i32 = if (block) @intFromFloat(@ceil(d.looks[0].ascii['0'])) else 2;
-    c.fillRect(.init(if (block) left else left - 1, y, width, d.line_height));
+    return .init(if (block) left else left - 1, y, width, d.line_height);
 }
 
 const Kind = enum { normal, marked, selected };

@@ -32,6 +32,8 @@ screen_rect: Rectangle = .sized(1920, 1080),
 scale: f32 = 1,
 /// What a window was last asked to be. Post a `state` to make it happen.
 state: platform.State = .normal,
+/// Where the text cursor was last, in its window.
+text_spot: Rectangle = .{},
 /// The size of the last icon.
 icon_size: Rectangle = .{},
 /// What setShape() was last called with. The pixels are ours.
@@ -62,6 +64,7 @@ pub fn backend(h: *Headless) platform.Backend {
         .setShape = setShape,
         .setState = setState,
         .setIcon = setIcon,
+        .setTextSpot = setTextSpot,
         .screen = screen,
         .wait = wait,
         .wake = wake,
@@ -113,6 +116,9 @@ fn setShape(context: *anyopaque, _: platform.Handle, mask: platform.Mask) Error!
 }
 fn setState(context: *anyopaque, _: platform.Handle, state: platform.State) void {
     from(context).state = state;
+}
+fn setTextSpot(context: *anyopaque, _: platform.Handle, r: Rectangle) void {
+    from(context).text_spot = r;
 }
 fn setIcon(context: *anyopaque, _: platform.Handle, icon: *const @import("image.zig").Image) Error!void {
     from(context).icon_size = .sized(@intCast(icon.width), @intCast(icon.height));
