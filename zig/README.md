@@ -106,7 +106,8 @@ other programs go away. Set your own handler after `fltk.init` to see them.
   Window, Button (also as a check, radio or return button), Input (also as an
   output field), ValueInput, Slider, Scrollbar, ProgressBar, Browser and Menu,
   which is a menu bar, a choice, a menu button or a context menu.
-- Columns with a header in a Browser, and widgets in its rows that take clicks.
+- Widgets in the rows of a Browser that take clicks. `setColumns` gives it columns
+  and a header, but the mouse cursor does not change at the edges of the header.
 - Dragging the content of a ScrollGroup with alt and the mouse. As in FLTK 2 it
   does not follow the focus; `reveal` scrolls to a widget.
 - Titles of popup menus, and opening the menu bar by tapping alt.

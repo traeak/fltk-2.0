@@ -1656,6 +1656,12 @@ test "a browser only asks for rows that can be seen" {
         if (key == .end) try expectEqual(Endless.count - 1, rows.selected);
     }
     try expectEqual(1, rows.selected);
+    // Nor with columns.
+    try b.setColumns(&.{ .{ .label = "A", .width = 50 }, .{ .label = "B", .grow = 1 } });
+    rows.asked = 0;
+    rows.counted = 0;
+    try app.check();
+    try expect(rows.asked > 0 and rows.asked < 80 and rows.counted < 300);
 }
 
 test "tabs" {
@@ -1783,4 +1789,143 @@ test "a key in a browser may destroy it" {
         try press(&s, window, key, "");
         try expectEqual(0, window.group.children.items.len);
     }
+}
+
+/// The first dark pixel of a part of a line, which is not part of a box.
+fn firstInk(window: *fltk.Window, from: u32, to: u32, top: u32, bottom: u32) ?u32 {
+    for (from..to) |x| for (top..bottom) |y| {
+        if (window.surface.at(@intCast(x), @intCast(y)) & 0xff < 0x60) return @intCast(x);
+    };
+    return null;
+}
+
+test "columns are at the same place on all levels" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(300, 200, "test");
+    defer window.destroy();
+    const b: *fltk.Browser = try .create(&window.group, .init(0, 0, 300, 200), "");
+    b.row_height = 20;
+    for ([_][]const u8{ "a/b/c\tHH\t@r;HH", "d\tHH\t@r;HH", "WWWWWWWWWWWWWWWWWWWWWWWWWWWW\tHH" }) |path| _ = try b.add(path);
+    _ = try b.setOpen(.init(&.{0}), true);
+    _ = try b.setOpen(.init(&.{ 0, 0 }), true);
+    // Without labels there is no header.
+    try b.setColumns(&.{ .{ .width = 100 }, .{ .width = 60 }, .{ .width = 60 } });
+    try window.show();
+    try app.check();
+    try expectEqual(0, b.header_area.h);
+    try expectEqual(null, b.header(0));
+    const deep = firstInk(window, 102, 160, 42, 61).?;
+    try expectEqual(deep, firstInk(window, 102, 160, 62, 81).?);
+    // The long text ends where its column does.
+    try expectEqual(deep, firstInk(window, 102, 160, 82, 101).?);
+    try expect(deep >= 102 + 3 and deep < 102 + 8);
+    // At the right of its column.
+    const right = firstInk(window, 163, 230, 42, 61).?;
+    try expect(right > 190 and right < 222);
+    try expectEqual(right, firstInk(window, 163, 230, 62, 81).?);
+}
+
+test "the header of a browser" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(0, 0, "test");
+    defer window.destroy();
+    const b: *fltk.Browser = try .create(&window.group, .{}, "");
+    const plain = try b.group.widget.measure();
+    for (0..4) |_| _ = try b.add("a\tb\tc");
+    b.group.widget.setCallback(countCall, null);
+    try b.setColumns(&.{ .{ .label = "One", .width = 100 }, .{ .label = "Two", .width = 60 }, .{ .label = "Three", .width = 80 } });
+    const size = try b.group.widget.measure();
+    try expect(size.h > plain.h + 10 and size.w >= 240);
+    try window.group.setLayout(fltk.layout.column(&.{fltk.layout.grow(b)}), .{ .border = 0 });
+    try window.show();
+    try s.headless.post(window, .focus_in);
+    try app.check();
+    try expectEqual(b.area.view.y, b.header_area.bottom());
+    try expect(!b.area.horizontal_bar.slider.widget.visible());
+    const y = b.header_area.y + 5;
+    const left = b.area.view.x;
+
+    // Clicks, also when double, are only for the column.
+    _ = try b.selectOnly(.init(&.{2}));
+    calls = 0;
+    try single(&s, window, left + 130, y, .{});
+    try expectEqual(1, calls);
+    try expectEqual(.column, b.reason);
+    try expectEqual(1, b.chosen_column);
+    try s.headless.click(window, left + 130, y);
+    try app.check();
+    try expectEqual(2, calls);
+    try expectEqual(.column, b.reason);
+    // Dragging an edge does not select anything or call back.
+    try mouse(&s, window, left + 101, y, true);
+    try moveTo(&s, window, left + 121, y + 60);
+    try expectEqual(120, b.columnWidth(0));
+    try expectEqual(60, b.columnWidth(1));
+    try moveTo(&s, window, left - 50, y + 60);
+    try expectEqual(4, b.columnWidth(0));
+    try moveTo(&s, window, left + 301, y);
+    try mouse(&s, window, left + 301, y, false);
+    try expectEqual(300, b.columnWidth(0));
+    try expectEqual(2, calls);
+    try expectEqualSlices(u32, &.{2}, b.current.?.path());
+    try expectEqual(size, try b.group.widget.measure());
+    try expectEqual(size.w, window.widget().rect.w);
+    // Now they do not fit, and the header scrolls along.
+    try expect(b.area.horizontal_bar.slider.widget.visible());
+    b.area.scrollTo(50, 0);
+    try app.check();
+    try expectEqual(left - 50, b.header(0).?.widget.rect.x);
+    try expectEqual(left + 250, b.header(1).?.widget.rect.x);
+
+    // Above the vertical bar there is nothing to click or drag.
+    for (0..40) |_| _ = try b.add("a");
+    try app.check();
+    try expect(b.area.vertical_bar.slider.widget.visible());
+    b.area.scrollTo(300 - b.area.view.w - 5, 0);
+    try app.check();
+    const corner = b.area.view.right() + 5;
+    try expectEqual(corner, b.header(0).?.widget.rect.right());
+    calls = 0;
+    try mouse(&s, window, corner, y, true);
+    try moveTo(&s, window, corner + 9, y);
+    try mouse(&s, window, corner, y, false);
+    try expectEqual(300, b.columnWidth(0));
+    try expectEqual(0, calls);
+    b.items.clear();
+
+    // One that grows takes what is left.
+    try b.setColumns(&.{ .{ .label = "One", .width = 20, .grow = 1 }, .{ .label = "Two", .width = 60 }, .{ .label = "Three", .width = 80 } });
+    try app.check();
+    try expect(!b.area.horizontal_bar.slider.widget.visible());
+    const all = b.area.view.w;
+    try expectEqual(all - 140, b.columnWidth(0));
+    try mouse(&s, window, left + all - 140, y, true);
+    try moveTo(&s, window, left + all - 120, y);
+    try expectEqual(all - 120, b.columnWidth(0));
+    try expectEqual(40, b.columnWidth(1));
+    try moveTo(&s, window, left + all + 500, y);
+    try expectEqual(4, b.columnWidth(1));
+    try mouse(&s, window, left + all - 120, y, false);
+    try expectEqual(80, b.columnWidth(2));
+    try expectEqual(all, b.columnWidth(0) + b.columnWidth(1) + b.columnWidth(2));
+    // It still grows and shrinks after that.
+    const wide = window.widget().rect;
+    window.widget().resize(.init(wide.x, wide.y, wide.w + 70, wide.h));
+    try app.check();
+    try expectEqual(all + 70, b.columnWidth(0) + b.columnWidth(1) + b.columnWidth(2));
+    try expectEqual(80, b.columnWidth(2));
+
+    try b.setColumns(&.{});
+    try app.check();
+    try expectEqual(0, b.header_area.h);
+    // The callback may destroy the browser.
+    try b.setColumns(&.{.{ .label = "One", .width = 100 }});
+    b.group.widget.setCallback(destroyIt, null);
+    try app.check();
+    try single(&s, window, left + 40, y, .{});
+    try expectEqual(0, window.group.children.items.len);
 }

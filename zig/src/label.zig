@@ -27,6 +27,13 @@ const Font = @import("fonts.zig").Font;
 
 const Error = Canvas.Error;
 
+/// Where the tabs go, if a widget such as Browser has columns. It sets this
+/// while it draws a row. Text is cut off at the end of its column.
+pub var column_widths: []const i32 = &.{};
+/// Between the text and both edges of its column. Widget.drawLabelIn has
+/// already moved the text by this much.
+const column_margin = 3;
+
 pub const LabelType = enum {
     none,
     normal,
@@ -98,6 +105,8 @@ pub fn drawText(c: *Canvas, text: []const u8, area: Rectangle, flags: Flags) Err
     const dy: f32 = @floatFromInt(y);
     for (layout.segments.items) |s| {
         const x = s.x + dx;
+        if (s.column) |k| try c.pushClip(.init(r.x + k.x, c.clip.y, k.w, c.clip.h));
+        defer if (s.column != null) c.popClip();
         switch (s.item) {
             .text => |t| try c.drawText(t, x, s.y + dy),
             .shape => |shape| {
@@ -157,6 +166,10 @@ const Segment = struct {
     width: f32,
     ascent: f32,
     height: f32,
+    /// What it must stay inside of.
+    column: ?Extent = null,
+
+    const Extent = struct { x: i32, w: i32 };
 };
 
 const Layout = struct {
@@ -168,6 +181,7 @@ const Layout = struct {
     max_x: f32 = 0,
     max_y: f32 = 0,
     background: ?Color = null,
+    column: ?Segment.Extent = null,
 
     fn init(c: *Canvas, flags: Flags) Layout {
         return .{ .c = c, .flags = flags, .font = c.font, .size = c.size };
@@ -200,17 +214,28 @@ const Layout = struct {
         var y: f32 = 0;
         var line: usize = 0;
         var start: usize = 0;
+        var column: usize = 0;
         while (true) {
             const end = std.mem.indexOfAnyPos(u8, text, start, "\n\t") orelse text.len;
             const tab = end < text.len and text[end] == '\t';
             const columns: f32 = @floatFromInt((end - line + 4) / 4 * 4);
-            const w = if (tab) columns * try l.c.textWidth("2") else width - x;
-            try l.wrap(text[start..end], x, y, w);
+            var w = if (tab) columns * try l.c.textWidth("2") else width - x;
+            var room = w;
+            l.column = null;
+            if (column < column_widths.len) {
+                // Less than nothing if the row begins after the first column.
+                w = @floatFromInt(column_widths[column]);
+                room = @max(0, w - 2 * column_margin);
+                l.column = .{ .x = @intFromFloat(x), .w = @max(0, column_widths[column] - column_margin) };
+            }
+            try l.wrap(text[start..end], x, y, room);
             if (end == text.len) return;
             start = end + 1;
             if (tab) {
                 x += w;
+                column += 1;
             } else {
+                column = 0;
                 x = 0;
                 y = l.max_y;
                 line = start;
@@ -410,7 +435,9 @@ const Layout = struct {
     }
 
     fn add(l: *Layout, s: Segment) Error!void {
-        try l.segments.append(l.c.gpa, s);
+        var placed = s;
+        placed.column = l.column;
+        try l.segments.append(l.c.gpa, placed);
     }
 
     /// Returns the width.
@@ -431,7 +458,7 @@ const Layout = struct {
             dx = spare / 2;
         }
         // Do not run into the column to the left.
-        if (x > 0) dx = @max(dx, 0);
+        if (x > 0 or l.column != null) dx = @max(dx, 0);
         const line = l.segments.items[first..];
         var ascent: f32 = 0;
         for (line) |s| ascent = @max(ascent, s.ascent);

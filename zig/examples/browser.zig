@@ -19,17 +19,21 @@ var status: *fltk.Input = undefined;
 fn report(w: *fltk.Widget, data: ?*anyopaque) void {
     const b: *fltk.Browser = @ptrCast(@alignCast(data.?));
     _ = w;
+    var buffer: [200]u8 = undefined;
+    if (b.reason == .column) {
+        const text = std.fmt.bufPrint(&buffer, "column: {s}", .{b.header(b.chosen_column).?.widget.label}) catch return;
+        return status.setText(text) catch {};
+    }
     const chosen = if (b.reason == .opened) b.item(b.toggled) catch null else b.currentItem() catch null;
     const item = chosen orelse return status.setText("nothing") catch {};
-    var buffer: [200]u8 = undefined;
-    const text = std.fmt.bufPrint(&buffer, "{s}: {s}", .{ @tagName(b.reason), item.label }) catch return;
+    const text = std.fmt.bufPrint(&buffer, "{s}: {s}", .{ @tagName(b.reason), std.mem.sliceTo(item.label, '\t') }) catch return;
     status.setText(text) catch {};
 }
 
 /// Makes up its rows. One widget is enough for all of them.
 const Numbers = struct {
     item: fltk.Widget,
-    text: [40]u8 = undefined,
+    text: [80]u8 = undefined,
     selected: std.DynamicBitSetUnmanaged,
 
     const count = 1_000_000;
@@ -42,7 +46,7 @@ const Numbers = struct {
     }
     fn get(context: *anyopaque, path: []const u32) error{OutOfMemory}!*fltk.Widget {
         const n = from(context);
-        n.item.label = std.fmt.bufPrint(&n.text, "Row {d} of {d}", .{ path[0] + 1, count }) catch unreachable;
+        n.item.label = std.fmt.bufPrint(&n.text, "Row {d}\t@r;{d}\t@l;{s}", .{ path[0] + 1, @as(u64, path[0] + 1) * (path[0] + 1), if (path[0] % 2 == 0) "odd" else "even" }) catch unreachable;
         n.item.flags.selected = n.selected.isSet(path[0]);
         return &n.item;
     }
@@ -97,7 +101,11 @@ pub fn main(process: std.process.Init) !void {
     const list: *fltk.Browser = try .create(list_card, .{}, "");
     list.source = .{ .context = &numbers, .vtable = &Numbers.vtable, .flat = true };
     list.row_height = 16;
-    list.area.horizontal = .never;
+    try list.setColumns(&.{
+        .{ .label = "Number", .width = 80 },
+        .{ .label = "Square", .width = 90, .grow = 1 },
+        .{ .label = "Kind", .width = 45 },
+    });
     list.multiple = true;
     list.group.widget.setCallback(report, list);
     try list_card.setLayout(column(&.{grow(list)}), .{});
