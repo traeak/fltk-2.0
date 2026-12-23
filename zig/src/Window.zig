@@ -39,6 +39,8 @@ child_of: ?*Window = null,
 /// What the backend was told last.
 known_limits: platform.SizeLimits = .{},
 surface: Surface = .{},
+/// What app.restyled was when the widgets were measured.
+restyled: u32 = 0,
 /// Has to be drawn even though no widget changed.
 redraw_area: Rectangle = .{},
 /// What the backend was told last, or told us.
@@ -100,7 +102,7 @@ pub fn create(width: i32, height: i32, title: []const u8) error{OutOfMemory}!*Wi
 
 /// For structs that embed a window. They have their own vtable.
 pub fn init(own_vtable: *const Widget.VTable, width: i32, height: i32, title: []const u8) Window {
-    var w: Window = .{ .group = .init(own_vtable, .sized(width, height), title) };
+    var w: Window = .{ .group = .init(own_vtable, .sized(width, height), title), .restyled = app.restyled };
     const base = w.widget();
     base.kind = .window;
     base.style = &default_style;
@@ -189,7 +191,15 @@ pub fn show(w: *Window) Error!void {
         vt.show(app.backend.context, h);
         return;
     }
-    if (base.rect.w <= 0 or base.rect.h <= 0) try base.fit();
+    const is_new_look = w.restyled != app.restyled;
+    if (is_new_look) w.restyle();
+    if (base.rect.w <= 0 or base.rect.h <= 0) {
+        try base.fit();
+    } else if (is_new_look and w.limits == null and w.group.kept_layout != null) {
+        // As in updateLimits() for those that were open.
+        const least = try w.naturalLimits();
+        base.resize(.init(base.rect.x, base.rect.y, @max(base.rect.w, least.min_w), @max(base.rect.h, least.min_h)));
+    }
     try base.layout();
     base.layout_damage = .{};
     const limits = w.limits orelse try w.naturalLimits();
@@ -219,6 +229,18 @@ pub fn show(w: *Window) Error!void {
         if (w.state != .normal) if (vt.setState) |set| set(app.backend.context, h, w.state);
     }
     vt.show(app.backend.context, h);
+}
+
+/// Everything in it is measured and drawn again.
+pub fn restyle(w: *Window) void {
+    w.restyled = app.restyled;
+    restyleAll(w.widget());
+}
+
+fn restyleAll(w: *Widget) void {
+    w.relayout();
+    w.redraw();
+    if (w.asGroup()) |g| for (g.children.items) |child| restyleAll(child);
 }
 
 pub fn hide(w: *Window) void {

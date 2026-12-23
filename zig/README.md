@@ -4,7 +4,7 @@ A Zig library with the widget model and the look of FLTK 2. The C++ sources in
 the rest of this repository are what it is ported from.
 
     zig build                 # examples, in zig-out/bin
-    zig build run-hello       # also run-button, run-nine_patch, run-widgets, run-controls, run-table
+    zig build run-hello       # also run-button, run-nine_patch, run-theme, run-widgets, run-controls, run-table
     zig build test            # needs no display
 
 Windows are shown with Xlib on Linux and BSD, or with SDL 3 on any system:
@@ -183,6 +183,49 @@ license, plus repeating tiles. Border pixels with the color of the top left corn
 mark fixed parts, those with the color of the top right corner one repeat of a
 tile, and all others stretch. Tiles only repeat in directions where nothing
 stretches.
+
+## Themes
+
+A `Theme` gives all widgets another look, made of nine-patch images, colors, fonts and sizes. It is a
+directory with a file `theme.txt` and the images next to it:
+
+    # Names and sizes are those of the fields of Style.
+    background = #dde6f3
+    density = 2
+
+    [default]
+    box = field.png
+    button_box = button.png
+    selection_color = #3f74c8
+
+    [Button.check]
+    button_box = none
+
+    [Popup]
+    box = menu.png
+
+`Theme.load("path", &problem)` reads it, or `Theme.parse(text, files, &problem)` if text and images are
+part of the program, as from `@embedFile`. `apply()` uses it, and can be called at any time to change
+between themes: open windows are measured and drawn again. `remove()` and `deinit()` go back to the look
+from before. A theme with a mistake changes nothing, and `problem` tells the line. Call `deinit()` before
+`fltk.deinit()`.
+
+- The sections are `default`, which is for everything that has nothing of its own, and the kinds of widgets:
+  `Button` is `Button.default_style`, `Button.check` is `Button.check_style`, and `Item` is what is in
+  menus. `Theme.styles` has all of them. Many kinds set a box or color of their own, which has to
+  be changed in their section.
+- A box is an image or the name of one in `boxes`, such as `flat` or `none`. For `button.png` the files
+  `button-pushed.png`, `button-highlight.png`, `button-inactive.png` and `button-focus.png` are used, too, if
+  they are there.
+- A color is `#rgb`, `#rrggbb`, a name such as `navy`, a gray such as `gray75` that follows the background,
+  or `none`.
+- Before the first section: `background`, the `density` of the images (first, see `setDensity` above),
+  and `fade_inactive = no` to draw the boxes of inactive widgets as usual.
+
+A style that a program gives to one widget stays as it is, and so does text that an AnsiWidget has
+already printed. Windows grow if the new look needs more room, but do not shrink. Themes do not change the marks of items in menus,
+the samples in ColorChooser and the boxes of StatusBar. `run-theme` shows two
+themes, which are in examples/themes; `zig build run-theme -- path` shows another one.
 
 ## Help
 
@@ -521,4 +564,4 @@ other programs go away. Set your own handler after `fltk.init` to see them.
 
 Left out on purpose: SystemMenuBar, which only does something on macOS and is
 called a proof of concept in its own source; forms and GLUT compatibility, OpenGL, old X11 features,
-themes and plugins.
+plugins, and the themes of FLTK 2, which are compiled code or .scheme files; [Themes](#themes) are something else.

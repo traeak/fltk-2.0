@@ -62,6 +62,17 @@ const original: Style = .{
 
 pub const Field = std.meta.FieldEnum(Style);
 
+/// All but `parent`.
+pub const fields = [_][]const u8{
+    "box",             "button_box",           "label_font",   "text_font",   "label_type",      "color",                "text_color",
+    "selection_color", "selection_text_color", "button_color", "label_color", "highlight_color", "highlight_text_color", "label_size",
+    "text_size",       "leading",
+};
+
+comptime {
+    std.debug.assert(fields.len + 1 == @typeInfo(Style).@"struct".field_names.len);
+}
+
 pub fn Value(comptime field: Field) type {
     return std.meta.Child(@FieldType(Style, @tagName(field)));
 }

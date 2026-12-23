@@ -273,6 +273,15 @@ pub fn redraw() void {
     for (windows.items) |w| w.widget().redraw();
 }
 
+/// How often restyle() was called, for windows that are not shown now.
+pub var restyled: u32 = 0;
+
+/// Call this after changing styles that existing widgets have. They are measured and drawn again.
+pub fn restyle() void {
+    restyled +%= 1;
+    for (windows.items) |w| w.restyle();
+}
+
 // Timeouts and checks
 
 pub const Callback = struct {

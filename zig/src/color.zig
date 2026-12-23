@@ -130,9 +130,10 @@ pub fn resetColormap() void {
     colormap = default_colormap;
 }
 
-var colormap: [256]u32 = default_colormap;
+pub const Colormap = [256]u32;
+pub var colormap: Colormap = default_colormap;
 
-const default_colormap: [256]u32 = .{
+const default_colormap: Colormap = .{
     0x00000000, 0xff000000, 0x00ff0000, 0xffff0000, 0x0000ff00, 0xff00ff00, 0x00ffff00, 0xffffff00,
     0x55555500, 0xc6717100, 0x71c67100, 0x8e8e3800, 0x7171c600, 0x8e388e00, 0x388e8e00, 0xaaaaaa00,
     0xa8a89800, 0xe8e8d800, 0x68685800, 0x98a8a800, 0xd8e8e800, 0x58686800, 0x9c9ca800, 0xdcdce800,

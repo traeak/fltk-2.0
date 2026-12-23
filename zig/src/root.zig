@@ -65,6 +65,7 @@ pub const Submenu = @import("items.zig").Submenu;
 pub const Divider = @import("items.zig").Divider;
 
 pub const Style = @import("Style.zig");
+pub const Theme = @import("Theme.zig");
 pub const Symbol = @import("Symbol.zig");
 pub const boxes = @import("boxes.zig");
 pub const NinePatch = @import("nine_patch.zig").NinePatch;

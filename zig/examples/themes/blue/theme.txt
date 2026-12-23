@@ -1,0 +1,27 @@
+# Light blue, with rounded buttons.
+background = #dde6f3
+density = 2
+
+[default]
+box = field.png
+button_box = button.png
+selection_color = #3f74c8
+label_color = #1c2f4c
+text_color = #14233a
+
+[Popup]
+box = menu.png
+
+[Menu.bar]
+button_box = flat
+highlight_color = #c3d5f0
+
+[Item]
+selection_color = #3f74c8
+
+[ProgressBar]
+selection_color = #5b8bd8
+text_color = #14233a
+
+[Tooltip]
+color = #fffbe0

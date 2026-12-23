@@ -1,0 +1,38 @@
+# Light text on dark gray, with orange for what is chosen.
+background = #353a43
+density = 2
+fade_inactive = no
+
+[default]
+box = field.png
+button_box = button.png
+color = #24272d
+text_color = #e4e6ea
+label_color = #e4e6ea
+selection_color = #c97c28
+selection_text_color = #ffffff
+button_color = #4a505c
+
+[Popup]
+box = menu.png
+
+[Menu.bar]
+button_box = flat
+highlight_color = #4a505c
+
+[ProgressBar]
+selection_color = #c97c28
+text_color = #ffffff
+
+[TextDisplay]
+color = #24272d
+
+[HelpView]
+color = #24272d
+
+[AnsiWidget]
+color = #24272d
+
+[Tooltip]
+box = border
+color = #4a505c

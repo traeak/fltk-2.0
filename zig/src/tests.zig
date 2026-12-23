@@ -1316,6 +1316,11 @@ test "layout: every kind of widget gets the size it measures" {
     var s: Setup = undefined;
     try s.start();
     defer fltk.deinit();
+    testing.allocator.free(try checkEveryWidget(null));
+}
+
+/// Returns the pixels. A theme is used while the window is open, and taken away again if `stays` is false.
+fn checkEveryWidget(change: ?struct { theme: *fltk.Theme, stays: bool }) ![]u32 {
     const window: *fltk.Window = try .create(0, 0, "test");
     defer window.destroy();
     const g = &window.group;
@@ -1408,7 +1413,21 @@ test "layout: every kind of widget gets the size it measures" {
     };
     try g.setLayout(fltk.layout.column(&cells), .{});
     try window.show();
+    // Without a cursor that blinks.
+    _ = ok.widget.takeFocus();
     try app.check();
+    if (change) |c| {
+        c.theme.apply();
+        try app.check();
+        if (!c.stays) {
+            c.theme.remove();
+            try app.check();
+        }
+        // It does not become smaller by itself.
+        const least = try window.widget().measure();
+        window.widget().resize(.sized(least.w, least.h));
+        try app.check();
+    }
     var y: i32 = 5;
     for (cells) |cell| {
         const w = cell.layout.widget;
@@ -1421,6 +1440,11 @@ test "layout: every kind of widget gets the size it measures" {
     }
     try expectEqual(y, window.widget().rect.h);
     try expectEqual(fltk.Scrollbar.thickness, (try across.slider.widget.measure()).h);
+    // It shows what time it is.
+    const row: usize = @intCast(window.surface.width);
+    const top: usize = @intCast(clock.widget.rect.y);
+    @memset(window.surface.pixels[top * row ..][0 .. row * @as(usize, @intCast(clock.widget.rect.h))], 0);
+    return testing.allocator.dupe(u32, window.surface.pixels);
 }
 
 test "a smooth wheel gets as far as one with steps" {
@@ -7661,4 +7685,345 @@ test "the terminal does not kern" {
     const style: fltk.Style = .{ .parent = a.widget.style, .text_font = .helvetica, .text_size = 100 };
     a.widget.style = &style;
     try testing.expectApproxEqAbs(96 + 97, try a.textWidth("AV"), 0.01);
+}
+
+/// A nine-patch with edges of this many pixels, in one color.
+fn flatPatch(gpa: std.mem.Allocator, edge: u32, color: [3]u8) ![]u8 {
+    var s: fltk.Surface = .{};
+    defer s.deinit(gpa);
+    const side = 2 * edge + 4;
+    try s.resize(gpa, side, side);
+    for (0..side) |y| for (0..side) |x| {
+        const along = if (y == 0) x else y;
+        const on_border = x == 0 or y == 0 or x == side - 1 or y == side - 1;
+        const c: [3]u8 = if (!on_border)
+            color
+        else if (x == side - 1 and y == 0)
+            .{ 0, 0, 0 }
+        else if (along <= edge or along > edge + 2)
+            .{ 255, 0, 0 }
+        else
+            .{ 0, 255, 0 };
+        s.pixels[y * side + x] = @as(u32, c[0]) << 16 | @as(u32, c[1]) << 8 | c[2];
+    };
+    return fltk.png.encode(gpa, &s);
+}
+
+/// All that a theme can change.
+fn stylesNow(out: *[fltk.Theme.styles.len]fltk.Style) @TypeOf(.{ fltk.Popup.box, fltk.Color.gray75.pixel(), fltk.Style.draw_boxes_inactive }) {
+    for (fltk.Theme.styles, out) |s, *o| o.* = s.style.*;
+    return .{ fltk.Popup.box, fltk.Color.gray75.pixel(), fltk.Style.draw_boxes_inactive };
+}
+
+const theme_text =
+    \\# A comment.
+    \\background = #406080
+    \\fade_inactive = no
+    \\
+    \\[default]
+    \\button_box = button.png
+    \\box = field.PNG
+    \\text_size = 15
+    \\label_font = helvetica_bold
+    \\highlight_color = none
+    \\[Button.check]
+    \\button_box = thin_up
+    \\  [ Group ]
+    \\box=none
+    \\color = gray75
+    \\[default]
+    \\leading = -1
+    \\label_type = engraved
+    \\[Popup]
+    \\box = button.png
+    \\
+;
+
+test "a theme changes widgets that are there, and can be taken away again" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const gpa = testing.allocator;
+    const normal = try flatPatch(gpa, 9, .{ 10, 200, 30 });
+    defer gpa.free(normal);
+    const pushed = try flatPatch(gpa, 9, .{ 200, 10, 30 });
+    defer gpa.free(pushed);
+    const files = [_]fltk.Theme.File{ .{ .name = "button.png", .bytes = normal }, .{ .name = "button-pushed.png", .bytes = pushed }, .{ .name = "field.PNG", .bytes = normal } };
+
+    const window: *fltk.Window = try .create(0, 0, "test");
+    defer window.destroy();
+    const hidden: *fltk.Window = try .create(0, 0, "test");
+    defer hidden.destroy();
+    var buttons: [2]*fltk.Button = undefined;
+    for ([_]*fltk.Window{ window, hidden }, &buttons) |w, *b| {
+        b.* = try .create(&w.group, .{}, "Push");
+        try w.group.setLayout(fltk.layout.column(&.{fixed(b.*)}), .{});
+        try w.show();
+    }
+    hidden.hide();
+    try app.check();
+    var before: [fltk.Theme.styles.len]fltk.Style = undefined;
+    const others = stylesNow(&before);
+    const old_size = buttons[0].widget.rect;
+    const first = try gpa.dupe(u32, window.surface.pixels);
+    defer gpa.free(first);
+
+    const theme: *fltk.Theme = try .parse(theme_text, &files, null);
+    var is_there = true;
+    defer if (is_there) theme.deinit();
+    // Nothing has changed yet.
+    var after: [fltk.Theme.styles.len]fltk.Style = undefined;
+    try testing.expectEqual(others, stylesNow(&after));
+    try testing.expectEqualSlices(fltk.Style, &before, &after);
+
+    theme.apply();
+    try expectEqual(theme, fltk.Theme.current.?);
+    try app.check();
+    const button = buttons[0];
+    try expect(button.widget.rect.h >= 2 * 9 + 13);
+    try expectEqual(0x0ac81e, window.surface.at(@intCast(button.widget.rect.x + 2), @intCast(button.widget.rect.y + 2)));
+    _ = button.widget.setState(true);
+    try app.check();
+    try expectEqual(0xc80a1e, window.surface.at(@intCast(button.widget.rect.x + 2), @intCast(button.widget.rect.y + 2)));
+    _ = button.widget.setState(false);
+    // Sections that come twice are one.
+    try expectEqual(15, fltk.Input.default_style.get(.text_size));
+    try expectEqual(-1, fltk.Style.default.get(.leading));
+    try expectEqual(.engraved, fltk.Style.default.get(.label_type));
+    try expectEqual(&fltk.boxes.thin_up.symbol, fltk.Button.check_style.button_box.?);
+    try expectEqual(&fltk.boxes.none.symbol, fltk.Group.default_style.box.?);
+    try expectEqual(fltk.Style.default.button_box.?, fltk.Popup.box);
+    try expectEqual(0x406080, fltk.Color.gray75.pixel());
+    try expect(!fltk.Style.draw_boxes_inactive);
+    // One that was not shown meanwhile.
+    try hidden.show();
+    try app.check();
+    try expectEqual(button.widget.rect, buttons[1].widget.rect);
+
+    // Another one takes its place, and leaves nothing of it.
+    const other: *fltk.Theme = try .parse("[Input]\ncolor = #123456\n", &.{}, null);
+    var other_is_there = true;
+    defer if (other_is_there) other.deinit();
+    other.apply();
+    try expectEqual(&fltk.boxes.up.symbol, fltk.Popup.box);
+    try expectEqual(12, fltk.Style.default.get(.text_size));
+    theme.remove(); // It is not in use.
+    try expectEqual(other, fltk.Theme.current.?);
+    is_there = false;
+    theme.deinit();
+    other_is_there = false;
+    other.deinit();
+    try expectEqual(null, fltk.Theme.current);
+    try testing.expectEqual(others, stylesNow(&after));
+    try testing.expectEqualSlices(fltk.Style, &before, &after);
+    // And it looks as before if the window has its old size.
+    window.widget().resize(.init(0, 0, old_size.w + 2 * old_size.x, old_size.h + 2 * old_size.y));
+    try app.check();
+    try expectEqual(old_size, button.widget.rect);
+    try testing.expectEqualSlices(u32, first, window.surface.pixels);
+}
+
+test "layout: every kind of widget gets the size it measures in a theme" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const gpa = testing.allocator;
+    const patch = try flatPatch(gpa, 7, .{ 200, 200, 200 });
+    defer gpa.free(patch);
+    // Everywhere where there is a box.
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(gpa);
+    try text.appendSlice(gpa, "[default]\ntext_size = 17\nlabel_size = 15\nleading = 5\ntext_font = times\n");
+    for (fltk.Theme.styles) |named| {
+        // The test knows where the first widget begins.
+        if (std.mem.eql(u8, named.name, "Window")) continue;
+        try text.print(gpa, "[{s}]\n", .{named.name});
+        if (named.style.box) |b| if (b != &fltk.boxes.none.symbol) try text.appendSlice(gpa, "box = a.png\n");
+        if (named.style.button_box) |b| if (b != &fltk.boxes.none.symbol) try text.appendSlice(gpa, "button_box = a.png\n");
+    }
+    const theme: *fltk.Theme = try .parse(text.items, &.{.{ .name = "a.png", .bytes = patch }}, null);
+    defer theme.deinit();
+    const plain = try checkEveryWidget(null);
+    defer gpa.free(plain);
+    const back = try checkEveryWidget(.{ .theme = theme, .stays = false });
+    defer gpa.free(back);
+    try testing.expectEqualSlices(u32, plain, back);
+    // One that was there before looks like one that was made with it.
+    const changed = try checkEveryWidget(.{ .theme = theme, .stays = true });
+    defer gpa.free(changed);
+    const made = try checkEveryWidget(null);
+    defer gpa.free(made);
+    try expect(made.len > plain.len);
+    try testing.expectEqualSlices(u32, made, changed);
+}
+
+/// Widgets with places of their own, that nothing but the theme makes to look for theirs again.
+fn drawFixedWidgets(change: ?struct { theme: *fltk.Theme, stays: bool }) ![]u32 {
+    const window: *fltk.Window = try .create(620, 420, "test");
+    defer window.destroy();
+    const g = &window.group;
+    const inner: *fltk.Group = try .create(g, .init(0, 0, 620, 420), "");
+    const list: *fltk.Browser = try .create(inner, .init(10, 10, 140, 120), "");
+    for (0..12) |i| _ = try list.add(if (i % 2 == 0) "Even" else "Odd and longer than others");
+    const text: *fltk.TextDisplay = try .createEditor(inner, .init(160, 10, 140, 120), "");
+    text.showLineNumbers(true);
+    try text.buffer.setText("some words to wrap\nand\nmore\nlines\nthan\nfit\nin\nhere\n");
+    const table: *fltk.Table = try .create(inner, .init(310, 10, 140, 120), "");
+    try table.setColumns(&.{ .{ .label = "One", .width = 50 }, .{ .label = "Two", .width = 90 } });
+    const tabs: *fltk.TabGroup = try .create(inner, .init(460, 10, 150, 120));
+    const card: *fltk.Group = try .create(&tabs.group, .{}, "Card");
+    _ = try fltk.Button.create(card, .init(5, 5, 60, 25), "On it");
+    const scroll: *fltk.ScrollGroup = try .create(inner, .init(10, 140, 140, 120), "");
+    _ = try fltk.Button.create(scroll.content, .init(0, 0, 100, 300), "tall");
+    const combo: *fltk.ComboBox = try .create(inner, .init(160, 140, 140, 30), "");
+    try combo.add("One");
+    const number: *fltk.ValueInput = try .create(inner, .init(160, 180, 140, 30), "");
+    try number.setValue(12);
+    const both: *fltk.ValueSlider = try .create(.horizontal, inner, .init(160, 220, 140, 30), "");
+    both.slider.setValue(0.5);
+    const notes: *fltk.Input = try .create(inner, .init(310, 140, 140, 120), "");
+    notes.kind = .word_wrap;
+    try notes.setText("Some words that take more than one line of this field.");
+    const file: *fltk.FileInput = try .create(inner, .init(460, 140, 150, 45), "");
+    try file.input.setText("/a/b/c.txt");
+    const help: *fltk.HelpView = try .create(inner, .init(10, 270, 290, 140), "");
+    try help.setText("<h1>Title</h1><p>Some words that have to be wrapped in here.<ul><li>One<li>Two</ul>");
+    const terminal: *fltk.AnsiWidget = try .create(inner, .init(310, 270, 140, 140), "");
+    try terminal.print("Some text\n");
+    const ok: *fltk.Button = try .create(inner, .init(460, 270, 100, 30), "OK");
+    try window.show();
+    _ = ok.widget.takeFocus();
+    try app.check();
+    if (change) |c| {
+        c.theme.apply();
+        try app.check();
+        if (!c.stays) {
+            c.theme.remove();
+            try app.check();
+        }
+    }
+    // What has been printed stays as it is.
+    const r = terminal.widget.rect;
+    for (@intCast(r.y)..@intCast(r.bottom())) |y| @memset(window.surface.pixels[y * window.surface.width + @as(usize, @intCast(r.x)) ..][0..@intCast(r.w)], 0);
+    return testing.allocator.dupe(u32, window.surface.pixels);
+}
+
+test "a theme reaches what is in widgets that keep their size" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const gpa = testing.allocator;
+    const patch = try flatPatch(gpa, 7, .{ 200, 200, 200 });
+    defer gpa.free(patch);
+    const theme: *fltk.Theme = try .parse("[default]\ntext_size = 17\nlabel_size = 15\nleading = 5\nbox = a.png\n", &.{.{ .name = "a.png", .bytes = patch }}, null);
+    defer theme.deinit();
+    const plain = try drawFixedWidgets(null);
+    defer gpa.free(plain);
+    const back = try drawFixedWidgets(.{ .theme = theme, .stays = false });
+    defer gpa.free(back);
+    const changed = try drawFixedWidgets(.{ .theme = theme, .stays = true });
+    defer gpa.free(changed);
+    const made = try drawFixedWidgets(null);
+    defer gpa.free(made);
+    try expect(!std.mem.eql(u32, plain, made));
+    try testing.expectEqualSlices(u32, made, changed);
+    try testing.expectEqualSlices(u32, plain, back);
+}
+
+test "mistakes in themes" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const gpa = testing.allocator;
+    const patch = try flatPatch(gpa, 3, .{ 1, 2, 3 });
+    defer gpa.free(patch);
+    var tiny: fltk.Surface = .{};
+    defer tiny.deinit(gpa);
+    try tiny.resize(gpa, 2, 2);
+    @memset(tiny.pixels, 0);
+    const small = try fltk.png.encode(gpa, &tiny);
+    defer gpa.free(small);
+    const files = [_]fltk.Theme.File{
+        .{ .name = "good.png", .bytes = patch },                           .{ .name = "junk.png", .bytes = "junk" },
+        .{ .name = "small.png", .bytes = small },                          .{ .name = "half.png", .bytes = patch },
+        .{ .name = "half-focus.png", .bytes = patch[0 .. patch.len / 2] },
+    };
+    var before: [fltk.Theme.styles.len]fltk.Style = undefined;
+    const others = stylesNow(&before);
+    const Case = struct { []const u8, []const u8 };
+    for ([_]Case{
+        .{ "[default", "theme.txt:1: there is no ] after [default" },
+        .{ "\n[Buton]", "theme.txt:2: there are no widgets called Buton" },
+        .{ "[]", "theme.txt:1: there are no widgets called " },
+        .{ "what", "theme.txt:1: neither a [name] nor name = value: what" },
+        .{ "= 3", "theme.txt:1: there is no  here" },
+        .{ "color = red", "theme.txt:1: there is no color here" },
+        .{ "[default]\r\ncolor =\r\n", "theme.txt:2: color has no value" },
+        .{ "[default]\ncolor = reddish", "theme.txt:2: there is no color reddish" },
+        .{ "[default]\nparent = red", "theme.txt:2: there is no parent here" },
+        .{ "[default]\ntext_size = big", "theme.txt:2: not a number: big" },
+        .{ "[default]\ntext_size = nan", "theme.txt:2: nan is not from 1 to 200" },
+        .{ "[default]\ntext_font = arial", "theme.txt:2: there is no font arial" },
+        .{ "[default]\nbox = upp", "theme.txt:2: neither a box nor a .png file: upp" },
+        .{ "[default]\nbox = missing.png", "theme.txt:2: there is no file missing.png" },
+        .{ "[default]\nbox = junk.png", "theme.txt:2: junk.png is not a PNG file that can be read" },
+        .{ "[default]\nbox = small.png", "theme.txt:2: small.png has no border that tells its parts" },
+        .{ "[default]\nbox = half.png", "theme.txt:2: half-focus.png is not a PNG file that can be read" },
+        .{ "[default]\nbox = ../good.png", "theme.txt:2: the picture has to be next to theme.txt: ../good.png" },
+        .{ "[default]\nbox = /good.png", "theme.txt:2: the picture has to be next to theme.txt: /good.png" },
+        .{ "[Popup]\ncolor = red", "theme.txt:2: there is no color here" },
+        .{ "density = 0", "theme.txt:1: 0 is not from 0.25 to 16" },
+        .{ "fade_inactive = maybe", "theme.txt:1: neither yes nor no: maybe" },
+    }) |case| {
+        var problem: fltk.Theme.Problem = .{};
+        try testing.expectError(error.InvalidTheme, fltk.Theme.parse(case[0], &files, &problem));
+        var buffer: [300]u8 = undefined;
+        try testing.expectEqualStrings(case[1], try std.fmt.bufPrint(&buffer, "{f}", .{problem}));
+    }
+    // More than there is room for.
+    const long: [500]u8 = @splat('x');
+    var problem: fltk.Theme.Problem = .{};
+    try testing.expectError(error.InvalidTheme, fltk.Theme.parse(&long, &.{}, &problem));
+    try expect(problem.text().len > 100);
+    // Cut off anywhere, and without memory at any time.
+    const good = [_]fltk.Theme.File{ .{ .name = "button.png", .bytes = patch }, .{ .name = "field.PNG", .bytes = patch } };
+    for (0..theme_text.len) |n| if (fltk.Theme.parse(theme_text[0..n], &good, null)) |t| t.deinit() else |_| {};
+    app.gpa = gpa;
+    for (0..1000) |n| {
+        var failing: std.testing.FailingAllocator = .init(gpa, .{ .fail_index = n });
+        app.gpa = failing.allocator();
+        defer app.gpa = gpa;
+        const t = fltk.Theme.parse(theme_text, &good, null) catch |err| {
+            try expectEqual(error.OutOfMemory, err);
+            continue;
+        };
+        t.deinit();
+        break;
+    } else return error.TestUnexpectedResult;
+    var after: [fltk.Theme.styles.len]fltk.Style = undefined;
+    try testing.expectEqual(others, stylesNow(&after));
+    try testing.expectEqualSlices(fltk.Style, &before, &after);
+}
+
+test "a theme in a directory" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const patch = try flatPatch(gpa, 6, .{ 1, 2, 3 });
+    defer gpa.free(patch);
+    const path = ".zig-cache/tmp/" ++ tmp.sub_path;
+    var problem: fltk.Theme.Problem = .{};
+    try testing.expectError(error.InvalidTheme, fltk.Theme.load(path, &problem));
+    try expect(std.mem.startsWith(u8, problem.text(), "there is no theme.txt in "));
+    try testing.expectError(error.InvalidTheme, fltk.Theme.load(path ++ "/missing", &problem));
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "theme.txt", .data = "density = 2\n[default]\nbox = a.png\n" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a.png", .data = patch });
+    const theme: *fltk.Theme = try .load(path, &problem);
+    defer theme.deinit();
+    theme.apply();
+    // Two pixels for each unit.
+    try expectEqual(3, fltk.Style.default.get(.box).insets.left);
 }
