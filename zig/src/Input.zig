@@ -6,6 +6,7 @@
 //! A field for typing text into, with one line or several.
 
 const std = @import("std");
+const line_break = @import("line_break.zig");
 const app = @import("app.zig");
 const event = @import("event.zig");
 const Event = event.Event;
@@ -68,6 +69,9 @@ buffer: std.ArrayList(u8) = .empty,
 /// Byte offsets into the text. What is between them is selected.
 cursor: usize = 0,
 mark: usize = 0,
+/// Lines of Chinese and Japanese are divided without a space. Then the cursor can be in the same
+/// place at the end of a line, if this is set, and at the start of the next one.
+at_line_end: bool = false,
 /// The button went down here, on the selected text. If the mouse moves then that is
 /// dragged, or else the cursor goes here.
 drag_from: ?usize = null,
@@ -166,6 +170,7 @@ pub fn select(i: *Input, cursor: usize, mark: usize) void {
     i.wanted_x = null;
     i.cursor = @min(cursor, i.buffer.items.len);
     i.mark = @min(mark, i.buffer.items.len);
+    i.at_line_end = false;
     i.update();
 }
 
@@ -380,31 +385,46 @@ fn xOf(i: *const Input, start: usize, at: usize) Error!f32 {
     return w.x;
 }
 
-/// The end does not include the newline or space that the line is broken at.
-const Line = struct { start: usize, end: usize, number: usize = 0 };
+/// The end does not include the newline or space that the line is broken at. Between Chinese
+/// and Japanese characters there is none, and the next line starts at the end of this one.
+const Line = struct {
+    start: usize,
+    end: usize,
+    /// Null for the last one.
+    next: ?usize = null,
+    number: usize = 0,
+};
 
 fn lineFrom(i: *const Input, start: usize, number: usize) Error!Line {
     const t = i.buffer.items;
     var line: Line = .{ .start = start, .end = t.len, .number = number };
     if (!i.isMultiline()) return line;
     if (i.kind == .multiline) {
-        line.end = std.mem.indexOfScalarPos(u8, t, start, '\n') orelse t.len;
+        if (std.mem.indexOfScalarPos(u8, t, start, '\n')) |at| {
+            line.end = at;
+            line.next = at + 1;
+        }
         return line;
     }
     const width: f32 = @floatFromInt(i.textArea().w - 8);
     var w = i.walk(start, t.len);
-    var space: ?usize = null;
+    var space: ?[2]usize = null;
     while (w.pos < t.len) {
         const at = w.pos;
         if (t[at] == '\n') {
             line.end = at;
+            line.next = at + 1;
             break;
         }
         _ = try w.next();
         if (t[at] == ' ') {
-            space = at;
-        } else if (w.x > width) if (space) |s| {
-            line.end = s;
+            space = .{ at, at + 1 };
+            continue;
+        }
+        if (at > start and line_break.allowed(t, at)) space = .{ at, at };
+        if (w.x > width) if (space) |s| {
+            line.end = s[0];
+            line.next = s[1];
             break;
         };
     }
@@ -412,24 +432,33 @@ fn lineFrom(i: *const Input, start: usize, number: usize) Error!Line {
 }
 
 fn after(i: *const Input, line: Line) Error!?Line {
-    if (line.end >= i.buffer.items.len) return null;
-    return try i.lineFrom(line.end + 1, line.number + 1);
+    return try i.lineFrom(line.next orelse return null, line.number + 1);
 }
 
-fn lineAt(i: *const Input, at: usize) Error!Line {
+/// A place in the text, and if the end of a line is meant when it is also the start of the next.
+const Spot = struct { at: usize, ends: bool = false };
+
+fn cursorLine(i: *const Input) Error!Line {
+    return i.lineOf(.{ .at = i.cursor, .ends = i.at_line_end });
+}
+
+fn lineOf(i: *const Input, spot: Spot) Error!Line {
     var line = try i.lineFrom(0, 0);
-    while (line.end < at) line = try i.after(line) orelse break;
+    while (line.next) |n| {
+        if (spot.at < n or (spot.ends and spot.at == line.end)) break;
+        line = try i.lineFrom(n, line.number + 1);
+    }
     return line;
 }
 
 /// The nearest place between two characters.
-fn nearest(i: *const Input, line: Line, x: f32) Error!usize {
+fn nearest(i: *const Input, line: Line, x: f32) Error!Spot {
     var w = i.walk(line.start, line.end);
     while (true) {
         const at = w.pos;
         const left = w.x;
-        if (try w.next() == null) return at;
-        if (x < (left + w.x) / 2) return at;
+        if (try w.next() == null) return .{ .at = at, .ends = true };
+        if (x < (left + w.x) / 2) return .{ .at = at };
     }
 }
 
@@ -504,7 +533,7 @@ fn draw(w: *Widget, c: *Canvas) Error!void {
 
     const height = i.lineHeight();
     const focused = w.isFocused();
-    const cursor_line = try i.lineAt(i.cursor);
+    const cursor_line = try i.cursorLine();
     const cursor_x = try i.xOf(cursor_line.start, i.cursor);
     try i.scrollTo(r, cursor_line, @intFromFloat(cursor_x + 0.5));
 
@@ -519,13 +548,13 @@ fn draw(w: *Widget, c: *Canvas) Error!void {
 
     if (focused) app.setTextSpot(w, .init(left + @as(i32, @intFromFloat(cursor_x + 0.5)) - 1, r.y - i.scroll_y + @as(i32, @intCast(cursor_line.number)) * height, 2, height));
     const caret: ?usize = i.drop_at orelse if (focused and i.cursor == i.mark) i.cursor else null;
-    const caret_line = if (i.drop_at) |at| try i.lineAt(at) else cursor_line;
+    const caret_line = if (i.drop_at) |at| try i.lineOf(.{ .at = at }) else cursor_line;
     var line: ?Line = try i.lineFrom(0, 0);
     while (line) |l| : (line = try i.after(l)) {
         const y = r.y - i.scroll_y + @as(i32, @intCast(l.number)) * height;
         if (y >= r.bottom()) break;
         if (y + height <= r.y) continue;
-        if (from_index < to_index and from_index <= l.end and to_index > l.start) {
+        if (from_index < to_index and to_index > l.start and from_index < l.next orelse to_index) {
             const a = try i.xOf(l.start, @max(from_index, l.start));
             const start: i32 = @intFromFloat(x0 + a);
             // Goes on to the edge if the line break is selected, too.
@@ -568,12 +597,12 @@ fn scrollTo(i: *Input, r: Rectangle, line: Line, x: i32) Error!void {
 
 // Events
 
-fn mousePosition(i: *const Input) Error!usize {
+fn mousePosition(i: *const Input) Error!Spot {
     const r = i.textArea();
     var line = try i.lineFrom(0, 0);
     if (i.isMultiline()) {
         const y = app.current.y - r.y + i.scroll_y;
-        if (y < 0) return 0;
+        if (y < 0) return .{ .at = 0 };
         const wanted: usize = @intCast(@divFloor(y, i.lineHeight()));
         while (line.number < wanted) line = try i.after(line) orelse break;
     }
@@ -628,7 +657,7 @@ fn handleEvent(i: *Input, e: Event) app.Error!bool {
             if (e == .push) i.digit_x = if (i.changes_digits and !i.read_only and (m.alt or m.meta)) app.current.x else null;
             if (i.digit_x) |x| {
                 if (e == .push) {
-                    const at = try i.mousePosition();
+                    const at = (try i.mousePosition()).at;
                     i.select(at, at);
                     return true;
                 }
@@ -659,7 +688,7 @@ fn handleEvent(i: *Input, e: Event) app.Error!bool {
         },
         .dnd_drag => {
             if (i.read_only) return false;
-            i.setDrop(try i.mousePosition());
+            i.setDrop((try i.mousePosition()).at);
             return true;
         },
         .dnd_leave => {
@@ -669,7 +698,7 @@ fn handleEvent(i: *Input, e: Event) app.Error!bool {
         .dnd_drop => {
             i.setDrop(null);
             if (i.read_only) return false;
-            try i.drop(try i.mousePosition());
+            try i.drop((try i.mousePosition()).at);
             return true;
         },
         else => return false,
@@ -684,7 +713,7 @@ fn canDrag(i: *const Input) bool {
 
 /// Null if what is there is not selected.
 fn selectedAtMouse(i: *const Input) Error!?usize {
-    const at = try i.mousePosition();
+    const at = (try i.mousePosition()).at;
     return if (at >= @min(i.cursor, i.mark) and at < @max(i.cursor, i.mark)) at else null;
 }
 
@@ -726,15 +755,25 @@ fn withoutEnd(i: *const Input, new: []const u8) []const u8 {
 }
 
 fn handleMouse(i: *Input, e: Event) Error!void {
-    const at = try i.mousePosition();
+    const spot = try i.mousePosition();
+    const at = spot.at;
+    var ends = spot.ends;
     var cursor = at;
-    var mark = if (e == .drag or app.current.modifiers.shift) i.mark else at;
+    var mark = at;
+    var mark_ends = ends;
+    if (e == .drag or app.current.modifiers.shift) {
+        mark = i.mark;
+        mark_ends = i.mark > i.cursor;
+    }
     if (app.current.clicks > 0) {
         // Whole words, or lines at the third click.
         const lines = app.current.clicks > 1;
-        const low = if (lines) (try i.lineAt(@min(cursor, mark))).start else i.wordStart(@min(cursor, mark));
-        const high = if (lines) (try i.lineAt(@max(cursor, mark))).end else i.wordEnd(@max(cursor, mark));
         const backwards = cursor < mark;
+        const cursor_line = try i.lineOf(spot);
+        const mark_line = try i.lineOf(.{ .at = mark, .ends = mark_ends });
+        const low = if (!lines) i.wordStart(@min(cursor, mark)) else if (backwards) cursor_line.start else mark_line.start;
+        const high = if (!lines) i.wordEnd(@max(cursor, mark)) else if (backwards) mark_line.end else cursor_line.end;
+        ends = lines and !backwards;
         cursor = if (backwards) low else high;
         mark = if (backwards) high else low;
         // Clicking on after that starts over.
@@ -742,19 +781,28 @@ fn handleMouse(i: *Input, e: Event) Error!void {
             app.current.clicks = 0;
             cursor = at;
             mark = at;
+            ends = spot.ends;
         }
     }
     i.select(cursor, mark);
+    i.at_line_end = ends;
 }
 
 fn move(i: *Input, to: usize) void {
     i.select(to, if (app.current.modifiers.shift) i.mark else to);
 }
 
+fn moveToEnd(i: *Input) Error!void {
+    i.move((try i.cursorLine()).end);
+    i.at_line_end = true;
+}
+
 /// Up and down.
 fn moveToLine(i: *Input, line: Line) Error!void {
-    const x = i.wanted_x orelse try i.xOf((try i.lineAt(i.cursor)).start, i.cursor);
-    i.move(try i.nearest(line, x));
+    const x = i.wanted_x orelse try i.xOf((try i.cursorLine()).start, i.cursor);
+    const spot = try i.nearest(line, x);
+    i.move(spot.at);
+    i.at_line_end = spot.ends;
     i.wanted_x = x;
 }
 
@@ -762,7 +810,7 @@ fn moveLines(i: *Input, count: i32) Error!void {
     const extend = app.current.modifiers.shift;
     const down = count > 0;
     const edge = if (extend) i.cursor else if (down) @max(i.cursor, i.mark) else @min(i.cursor, i.mark);
-    const line = try i.lineAt(edge);
+    const line = try i.lineOf(.{ .at = edge, .ends = edge == i.cursor and i.at_line_end });
     const wanted = @as(i64, @intCast(line.number)) + count;
     if (wanted < 0) return i.move(0);
     var target = if (down) line else try i.lineFrom(0, 0);
@@ -806,14 +854,14 @@ fn handleKey(i: *Input) app.Error!bool {
                     i.move(0);
                     return true;
                 }
-                const start = (try i.lineAt(i.cursor)).start;
+                const start = (try i.cursorLine()).start;
                 if (start == i.cursor and start == i.mark) i.select(0, len) else i.move(start);
             },
-            'e' => i.move(if (m.alt) len else (try i.lineAt(i.cursor)).end),
+            'e' => if (m.alt) i.move(len) else try i.moveToEnd(),
             'd' => try i.remove(if (m.alt) i.wordEnd(i.next(i.cursor)) else i.next(i.cursor)),
             'h' => try i.remove(if (m.alt) i.wordStart(i.previous(i.cursor)) else i.previous(i.cursor)),
             'k' => {
-                const end = (try i.lineAt(i.cursor)).end;
+                const end = (try i.cursorLine()).end;
                 i.select(if (end == i.cursor) i.next(end) else end, i.cursor);
                 try i.cut();
             },
@@ -824,7 +872,7 @@ fn handleKey(i: *Input) app.Error!bool {
             },
             't' => {
                 // Swaps the characters around the cursor.
-                const line = try i.lineAt(i.cursor);
+                const line = try i.cursorLine();
                 var middle = i.cursor;
                 if (middle == line.end) middle = i.previous(middle);
                 if (middle <= line.start) return true;
@@ -859,8 +907,8 @@ fn handleKey(i: *Input) app.Error!bool {
             const page: i32 = @max(1, @divFloor(i.textArea().h, i.lineHeight()) - 1);
             try i.moveLines(if (key == .page_up) -page else page);
         },
-        .home => i.move(if (m.ctrl) 0 else (try i.lineAt(i.cursor)).start),
-        .end => i.move(if (m.ctrl) len else (try i.lineAt(i.cursor)).end),
+        .home => i.move(if (m.ctrl) 0 else (try i.cursorLine()).start),
+        .end => if (m.ctrl) i.move(len) else try i.moveToEnd(),
         .insert => if (m.ctrl) try i.copy(.clipboard) else if (m.shift) i.paste(.clipboard) else return false,
         .delete => if (m.shift) try i.cut() else try i.remove(if (m.ctrl) i.wordEnd(i.next(i.cursor)) else i.next(i.cursor)),
         .backspace => try i.remove(if (m.ctrl) i.wordStart(i.previous(i.cursor)) else i.previous(i.cursor)),

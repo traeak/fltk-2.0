@@ -98,6 +98,7 @@ test {
     _ = @import("fonts.zig");
     _ = @import("digits.zig");
     _ = @import("html.zig");
+    _ = @import("line_break.zig");
     _ = @import("gif.zig");
     _ = @import("jpeg.zig");
     _ = @import("nine_patch.zig");

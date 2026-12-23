@@ -18,6 +18,7 @@
 //!                    it, like the keys of a keypad or in degrees.
 
 const std = @import("std");
+const line_break = @import("line_break.zig");
 const Canvas = @import("Canvas.zig");
 const Symbol = @import("Symbol.zig");
 const Rectangle = @import("geometry.zig").Rectangle;
@@ -359,6 +360,7 @@ const Layout = struct {
         var i = from;
         while (i < text.len) : (i += 1) {
             const next = i + 1;
+            if (l.flags.align_wrap and i > from and line_break.allowed(text, i)) return .{ .at = i, .next = i, .kind = .space };
             switch (text[i]) {
                 ' ' => if (l.flags.align_wrap) {
                     var after = next;

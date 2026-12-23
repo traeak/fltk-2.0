@@ -7,6 +7,7 @@
 //! lists, tables, fonts, colors, links and images, but no style sheets.
 
 const std = @import("std");
+const line_break = @import("line_break.zig");
 const app = @import("app.zig");
 const html = @import("html.zig");
 const label_text = @import("label.zig");
@@ -359,7 +360,14 @@ fn textWidth(v: *const HelpView, look: html.Look, text: []const u8) Error!f32 {
     return app.fonts.width(v.fontOf(look), v.sizeOf(look), text);
 }
 
-const Token = struct { start: usize, end: usize, w: f32, kind: enum { word, space, image, line_break } };
+const Token = struct {
+    start: usize,
+    end: usize,
+    w: f32,
+    kind: enum { word, space, image, line_break },
+    /// Even if there is no space before it.
+    may_begin: bool = false,
+};
 
 /// Splits runs into words.
 const Tokens = struct {
@@ -391,9 +399,12 @@ const Tokens = struct {
             }
             const text = t.v.document.text[from_index..r.end];
             const is_space = text[0] == ' ';
-            const n = if (!t.wraps) text.len else if (is_space) 1 else std.mem.indexOfScalar(u8, text, ' ') orelse text.len;
+            const all = t.v.document.text;
+            const n = if (!t.wraps) text.len else if (is_space) 1 else for (1..text.len) |i| {
+                if (text[i] == ' ' or line_break.allowed(all, from_index + i)) break i;
+            } else text.len;
             t.at = from_index + n;
-            return .{ .start = from_index, .end = t.at, .w = try t.v.textWidth(r.look, text[0..n]), .kind = if (is_space and t.wraps) .space else .word };
+            return .{ .start = from_index, .end = t.at, .w = try t.v.textWidth(r.look, text[0..n]), .kind = if (is_space and t.wraps) .space else .word, .may_begin = t.wraps and line_break.allowed(all, from_index) };
         }
         return null;
     }
@@ -434,6 +445,7 @@ fn widths(v: *HelpView, blocks: []const html.Block) Error!Widths {
                 while (try tokens.next()) |token| {
                     tokens.took(token);
                     line += token.w;
+                    if (token.may_begin) word = 0;
                     switch (token.kind) {
                         .word => word += token.w,
                         .image => {
@@ -631,7 +643,7 @@ fn placeText(v: *HelpView, b: html.Block, left: f32, top: i32, width: f32) Error
             x = 0;
             continue;
         }
-        if (token.kind == .image) may_break = v.pieces.items.len;
+        if (token.kind == .image or (token.may_begin and x > 0)) may_break = v.pieces.items.len;
         if (token.kind != .space and t.wraps and x + token.w > width and may_break > first) {
             const from_x = if (may_break < v.pieces.items.len) v.pieces.items[may_break].x else x;
             y = try v.endLine(b.alignment, left, y, width, first, may_break, runs[run]);

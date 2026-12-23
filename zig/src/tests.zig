@@ -6720,3 +6720,137 @@ test "characters that only change others" {
     try expectEqual(plain, try app.fonts.width(.helvetica, 14, "a\u{200d}\u{fe0f}\u{feff}b"));
     try expectEqual(0, (try app.fonts.glyphBitmap(.helvetica, 14, 0xfe0f, 0)).width);
 }
+
+test "wrapping Chinese and Japanese text" {
+    // Also as if no font had the characters.
+    for ([_]bool{ true, false }) |has_fonts| try wrapWithoutSpaces(has_fonts);
+}
+
+fn wrapWithoutSpaces(has_fonts: bool) !void {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    if (!has_fonts) {
+        app.fonts.fallback.deinit();
+        app.fonts.fallback = .{ .gpa = testing.allocator, .io = testing.io, .sorted = true };
+    }
+    const line_break = @import("line_break.zig");
+    const sentence = "これは、とても長い文章です。「改行」が必要（ひつよう）です。これは、とても長い文章です。「改行」が必要（ひつよう）です。";
+    const window: *fltk.Window = try .create(400, 500, "test");
+    defer window.destroy();
+    const d: *fltk.TextDisplay = try .createEditor(&window.group, .init(0, 0, 150, 150), "");
+    d.setWrap(true, 0);
+    try d.setText(sentence);
+    const input: *fltk.Input = try .create(&window.group, .init(0, 160, 150, 150), "");
+    input.kind = .word_wrap;
+    try input.setText(sentence);
+    const v: *fltk.HelpView = try .create(&window.group, .init(0, 320, 150, 150), "");
+    try v.setText("<p>before<p>" ++ sentence ++ "<b>太字</b>");
+    try window.show();
+    try s.headless.post(window, .focus_in);
+    try app.check();
+
+    // The text display: every row is as full as it can be, and begins well.
+    try expect(d.rowCount() > 2);
+    for (1..d.rowCount()) |row| {
+        const at = try d.placeIn(row, 0);
+        try expect(line_break.allowed(sentence, at));
+        try expectEqual(row, (try d.placeOf(at)).row);
+    }
+    // Clicking to the right of the first row stays there, although the next one starts there.
+    const divided = try d.placeIn(1, 0);
+    try single(&s, window, 130, d.area.view.y + 5, .{});
+    try app.check();
+    try expectEqual(divided, d.cursor);
+    try expectEqual(d.area.view.y, s.headless.text_spot.y);
+    try press(&s, window, .down, "");
+    try press(&s, window, .up, "");
+    try app.check();
+    try expectEqual(divided, d.cursor);
+    try expectEqual(d.area.view.y, s.headless.text_spot.y);
+    try press(&s, window, .none, "x");
+    try app.check();
+    try expectEqual('x', d.buffer.byte(divided));
+    try press(&s, window, .backspace, "");
+    try hold(&s, window, .home, ctrl);
+    var there: usize = 0;
+    while (d.cursor < sentence.len) : (there += 1) try press(&s, window, .right, "");
+    try expectEqual(try std.unicode.utf8CountCodepoints(sentence), there);
+
+    // The input: the end of a line is the start of the next one, but the cursor knows which.
+    try expect(input.widget.takeFocus());
+    input.select(0, 0);
+    try app.check();
+    const height = s.headless.text_spot.h;
+    const top = s.headless.text_spot.y;
+    try press(&s, window, .end, "");
+    try app.check();
+    const first_end = input.cursor;
+    try expectEqual(top, s.headless.text_spot.y);
+    try expect(first_end > 9 and first_end < sentence.len);
+    try press(&s, window, .end, "");
+    try expectEqual(first_end, input.cursor);
+    try expect(line_break.allowed(sentence, first_end));
+    const second = first_end;
+    input.select(second, second);
+    try app.check();
+    try expectEqual(top + height, s.headless.text_spot.y);
+    try press(&s, window, .home, "");
+    try expectEqual(second, input.cursor);
+    try press(&s, window, .up, "");
+    try expectEqual(0, input.cursor);
+    try press(&s, window, .down, "");
+    try expectEqual(second, input.cursor);
+    // Clicking to the right of the first line stays there.
+    try s.headless.click(window, 146, input.widget.rect.y + 6);
+    try app.check();
+    try expectEqual(first_end, input.cursor);
+    try expectEqual(top, s.headless.text_spot.y);
+    try press(&s, window, .down, "");
+    try press(&s, window, .up, "");
+    try app.check();
+    try expectEqual(first_end, input.cursor);
+    try expectEqual(top, s.headless.text_spot.y);
+    // Typing goes to the end, not in front of the last character.
+    try press(&s, window, .none, "x");
+    try expectEqual('x', input.text()[first_end]);
+    try press(&s, window, .backspace, "");
+    // The first line, with three clicks to the right of it, and the second one.
+    for ([_]i32{ 0, 1 }, [_]usize{ 0, second }) |n, from_index| {
+        try single(&s, window, 146, input.widget.rect.y + 6 + n * height, .{});
+        for (0..2) |_| {
+            // The second click takes all of it as a word, and a line in that would start over.
+            input.select(0, 0);
+            try s.headless.click(window, 146, input.widget.rect.y + 6 + n * height);
+            try app.check();
+        }
+        try expectEqual(from_index, @min(input.cursor, input.mark));
+        try expect(@max(input.cursor, input.mark) > from_index);
+        if (n == 0) try expectEqual(second, @max(input.cursor, input.mark));
+        input.select(0, 0);
+    }
+    // Each character can be reached, one after the other.
+    input.select(0, 0);
+    var steps: usize = 0;
+    var row = top;
+    while (input.cursor < sentence.len) : (steps += 1) {
+        try press(&s, window, .right, "");
+        try app.check();
+        try expect(s.headless.text_spot.y == row or s.headless.text_spot.y == row + height);
+        row = s.headless.text_spot.y;
+    }
+    try expectEqual(try std.unicode.utf8CountCodepoints(sentence), steps);
+
+    // The help view, where nothing sticks out.
+    try expect(v.lines.items.len > 3);
+    try expect(v.size.w <= 150);
+    const text = v.document.text;
+    const begin = std.mem.indexOf(u8, text, sentence).?;
+    for (v.lines.items) |l| if (l.start > begin) try expect(line_break.allowed(text, l.start));
+
+    // Labels. Two lines of about half the width.
+    const one = try fltk.label.measureWith(.helvetica, 14, sentence, 10000, .{ .align_wrap = true });
+    const two = try fltk.label.measureWith(.helvetica, 14, sentence, @divTrunc(one.w, 2) + 30, .{ .align_wrap = true });
+    try expectEqual(2 * one.h, two.h);
+    try expect(two.w <= @divTrunc(one.w, 2) + 30 and two.w > @divTrunc(one.w, 2) - 30);
+}

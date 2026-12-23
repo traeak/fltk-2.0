@@ -307,6 +307,10 @@ a bit different in each; the language in LC_ALL, LC_CTYPE or LANG decides, excep
 The files are only looked at when such a character is first needed. Those that are used are then
 kept in memory, and the large ones have 10 to 20 MB.
 
+Lines of Chinese and Japanese are divided between any two characters, but not before a full stop, a closing
+bracket or a small kana, nor after an opening bracket. This is so in text fields, the text display, the help
+view and labels. Korean is divided at spaces.
+
 ## Input methods
 
 Accents with dead keys, the compose key and input methods such as ibus and fcitx work in all text
@@ -421,8 +425,8 @@ other programs go away. Set your own handler after `fltk.init` to see them.
 - Pictures as mouse cursors: there are only those in `platform.Cursor`.
 - Text shaping: writing from right to left (Hebrew and Arabic are in the wrong order), joined
   letters, and marks that move or change the letters around them, as in Hindi and Thai.
-- Wrapping between Chinese and Japanese characters: lines are only divided at spaces, or anywhere if a word is
-  too long for the line in a text field.
+- Dividing lines in Thai and other languages that have no spaces and need a dictionary for that, and hyphens.
+  A double click on Chinese or Japanese text selects all of it up to the next space.
 - Emoji in colors, and bold or italic letters from fallback fonts, which are always regular.
 
 Left out on purpose: SystemMenuBar, which only does something on macOS and is

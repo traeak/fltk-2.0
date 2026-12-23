@@ -10,6 +10,7 @@
 //! how many rows each line takes.
 
 const std = @import("std");
+const line_break = @import("line_break.zig");
 const app = @import("app.zig");
 const event = @import("event.zig");
 const Event = event.Event;
@@ -100,6 +101,9 @@ line_numbers: bool = false,
 /// Byte offsets into the text. What is between them is selected.
 cursor: usize = 0,
 mark: usize = 0,
+/// A row can be divided without a space. Then the cursor can be in the same place at the end of
+/// a row, if this is set, and at the start of the next one.
+at_row_end: bool = false,
 /// This part is marked, such as what was found. See highlight().
 highlighted: [2]usize = .{ 0, 0 },
 
@@ -222,6 +226,7 @@ pub fn setBuffer(d: *TextDisplay, new: ?*TextBuffer) Error!void {
     d.buffer = b;
     d.cursor = 0;
     d.mark = 0;
+    d.at_row_end = false;
     d.highlighted = .{ 0, 0 };
     d.forgetLines();
     d.wanted = .top;
@@ -262,6 +267,7 @@ pub fn select(d: *TextDisplay, cursor: usize, mark: usize) void {
     d.wanted_x = null;
     d.cursor = @min(cursor, d.buffer.len());
     d.mark = @min(mark, d.buffer.len());
+    d.at_row_end = false;
     d.buffer.endStep();
     d.wanted = .cursor;
     d.refresh();
@@ -305,6 +311,7 @@ fn edited(d: *TextDisplay, at: usize) void {
     d.wanted_x = null;
     d.cursor = at;
     d.mark = at;
+    d.at_row_end = false;
     d.wanted = .cursor;
     d.changed = true;
     d.refresh();
@@ -334,6 +341,7 @@ fn textChanged(context: *anyopaque, c: TextBuffer.Change) void {
     const d: *TextDisplay = @ptrCast(@alignCast(context));
     d.cursor = c.moved(d.cursor);
     d.mark = c.moved(d.mark);
+    d.at_row_end = false;
     d.highlighted = .{ c.moved(d.highlighted[0]), c.moved(d.highlighted[1]) };
     d.keepTop();
     if (d.top) |*t| {
@@ -542,13 +550,17 @@ const Line = struct {
     /// Where the row that begins here ends.
     fn rowEnd(l: *const Line, start: usize, limit: f32) Error!usize {
         var w = l.walk(start);
-        var after_space: ?usize = null;
+        // Where a word ends, or a line may be divided in Chinese and Japanese.
+        var last: ?usize = null;
         while (try w.next()) |c| {
             const space = l.bytes[c.at] == ' ' or l.bytes[c.at] == '\t';
             // Spaces may go over the edge.
             if (space) {
-                after_space = w.pos;
-            } else if (w.x > limit and c.at > start) return after_space orelse c.at;
+                last = w.pos;
+                continue;
+            }
+            if (c.at > start and line_break.allowed(l.bytes, c.at)) last = c.at;
+            if (w.x > limit and c.at > start) return last orelse c.at;
         }
         return l.bytes.len;
     }
@@ -704,6 +716,18 @@ fn catchUp(d: *TextDisplay) Error!void {
 
 /// Where a byte is. A place between two rows is at the start of the second.
 pub fn placeOf(d: *TextDisplay, at: usize) Error!Place {
+    return d.placeOfSpot(.{ .at = at });
+}
+
+/// A place in the text, and if the end of a row is meant when it is also the start of the next.
+const Spot = struct { at: usize, ends: bool = false };
+
+fn placeOfCursor(d: *TextDisplay) Error!Place {
+    return d.placeOfSpot(.{ .at = d.cursor, .ends = d.at_row_end });
+}
+
+fn placeOfSpot(d: *TextDisplay, spot: Spot) Error!Place {
+    const at = spot.at;
     try d.catchUp();
     const line = d.buffer.lineAt(at);
     const column = at - d.buffer.lineStart(line);
@@ -712,7 +736,7 @@ pub fn placeOf(d: *TextDisplay, at: usize) Error!Place {
     var start: usize = 0;
     if (d.wraps) while (true) {
         const end = try l.rowEnd(start, d.counted_for);
-        if (end >= l.bytes.len or column < end) break;
+        if (end >= l.bytes.len or column < end or (spot.ends and column == end)) break;
         start = end;
         row += 1;
     };
@@ -723,6 +747,10 @@ pub fn placeOf(d: *TextDisplay, at: usize) Error!Place {
 
 /// The nearest place between two characters.
 pub fn placeIn(d: *TextDisplay, row: usize, x: f32) Error!usize {
+    return (try d.spotIn(row, x)).at;
+}
+
+fn spotIn(d: *TextDisplay, row: usize, x: f32) Error!Spot {
     try d.catchUp();
     const r = d.lineOfRow(@min(row, d.rowCount() - 1));
     const l = try d.prepare(r.line);
@@ -737,20 +765,21 @@ pub fn placeIn(d: *TextDisplay, row: usize, x: f32) Error!usize {
     var last = start;
     while (w.pos < end) {
         const c = (try w.next()).?;
-        if (x < (c.x + w.x) / 2) return base + c.at;
+        if (x < (c.x + w.x) / 2) return .{ .at = base + c.at };
         last = c.at;
     }
-    // The end of the row would be the start of the next one.
-    return base + if (end < l.bytes.len) last else end;
+    // Before the space that the row is divided at.
+    if (end < l.bytes.len and (l.bytes[last] == ' ' or l.bytes[last] == '\t')) return .{ .at = base + last };
+    return .{ .at = base + end, .ends = true };
 }
 
-fn placeAtMouse(d: *TextDisplay) Error!usize {
+fn placeAtMouse(d: *TextDisplay) Error!Spot {
     try d.catchUp();
     const y = app.current.y - d.area.view.y + d.area.y;
-    if (y < 0) return 0;
+    if (y < 0) return .{ .at = 0 };
     const row: usize = @intCast(@divTrunc(y, d.line_height));
-    if (row >= d.rowCount()) return d.buffer.len();
-    return d.placeIn(row, @floatFromInt(app.current.x - d.area.view.x - margin + d.area.x));
+    if (row >= d.rowCount()) return .{ .at = d.buffer.len() };
+    return d.spotIn(row, @floatFromInt(app.current.x - d.area.view.x - margin + d.area.x));
 }
 
 // Layout
@@ -811,7 +840,7 @@ fn layout(w: *Widget) Error!void {
                 .top => target = .{ 0, 0 },
                 .end => target = .{ d.area.x, d.area.content.h },
                 .cursor => {
-                    const p = try d.placeOf(d.cursor);
+                    const p = try d.placeOfCursor();
                     const x: i32 = @intFromFloat(@min(p.x, 1e9));
                     const y = d.pixels(p.row);
                     d.widest = @max(d.widest, p.x);
@@ -899,7 +928,7 @@ fn drawText(d: *TextDisplay, c: *Canvas) Error!void {
         c.fillRect(.init(whole.x, v.y, gutter, v.h));
     }
 
-    const cursor: ?Place = if (d.drop_at) |at| try d.placeOf(at) else if (d.editable and focused) try d.placeOf(d.cursor) else null;
+    const cursor: ?Place = if (d.drop_at) |at| try d.placeOf(at) else if (d.editable and focused) try d.placeOfCursor() else null;
     if (d.drop_at == null) if (cursor) |p| {
         const spot = d.cursorRect(p.x, v.y + d.pixels(p.row) - d.area.y, false);
         if (!spot.intersect(v).isEmpty()) app.setTextSpot(w, spot);
@@ -1092,7 +1121,7 @@ fn handleEvent(d: *TextDisplay, e: Event) app.Error!bool {
             if (app.current.button == .middle) {
                 app.current.is_click = false;
                 if (!d.editable) return true;
-                const at = try d.placeAtMouse();
+                const at = (try d.placeAtMouse()).at;
                 d.select(at, at);
                 d.paste_from = .primary;
             } else if (app.current.button == .left) try d.copy(.primary);
@@ -1104,7 +1133,7 @@ fn handleEvent(d: *TextDisplay, e: Event) app.Error!bool {
         },
         .dnd_drag => {
             if (!d.editable) return false;
-            d.setDrop(try d.placeAtMouse());
+            d.setDrop((try d.placeAtMouse()).at);
             if (!d.drop_scrolls and d.edgeAtMouse() != 0) {
                 try w.addTimeout(0.3);
                 d.drop_scrolls = true;
@@ -1116,7 +1145,7 @@ fn handleEvent(d: *TextDisplay, e: Event) app.Error!bool {
             return true;
         },
         .dnd_drop => {
-            try d.drop(try d.placeAtMouse());
+            try d.drop((try d.placeAtMouse()).at);
             return true;
         },
         .paste => {
@@ -1174,7 +1203,7 @@ fn scrollForDrop(d: *TextDisplay) Error!void {
     if (by == 0) return;
     d.wanted = .nothing;
     d.area.scrollBy(0, by * @as(f64, @floatFromInt(d.line_height)));
-    d.setDrop(try d.placeAtMouse());
+    d.setDrop((try d.placeAtMouse()).at);
     try d.group.widget.addTimeout(0.05);
     d.drop_scrolls = true;
 }
@@ -1203,7 +1232,8 @@ fn drop(d: *TextDisplay, at: usize) Error!void {
 }
 
 fn pushed(d: *TextDisplay) Error!void {
-    const at = try d.placeAtMouse();
+    const spot = try d.placeAtMouse();
+    const at = spot.at;
     const m = app.current.modifiers;
     const on_selected = at >= @min(d.cursor, d.mark) and at < @max(d.cursor, d.mark);
     d.drag_from = if (on_selected and app.current.clicks == 0 and !m.shift and !m.ctrl and !m.alt and !m.meta) at else null;
@@ -1219,7 +1249,7 @@ fn pushed(d: *TextDisplay) Error!void {
         };
         d.drag_start = d.unitAround(at);
     }
-    d.dragTo(at);
+    d.dragTo(spot);
 }
 
 fn dragged(d: *TextDisplay) Error!void {
@@ -1239,10 +1269,11 @@ fn dragged(d: *TextDisplay) Error!void {
 }
 
 /// Keeps what was selected first.
-fn dragTo(d: *TextDisplay, at: usize) void {
-    const here = d.unitAround(at);
+fn dragTo(d: *TextDisplay, spot: Spot) void {
+    const here = d.unitAround(spot.at);
     const start = d.drag_start;
     if (here[0] < start[0]) d.select(here[0], start[1]) else d.select(@max(here[1], start[1]), start[0]);
+    d.at_row_end = spot.ends and d.cursor == spot.at;
 }
 
 fn move(d: *TextDisplay, to: usize) void {
@@ -1251,11 +1282,13 @@ fn move(d: *TextDisplay, to: usize) void {
 
 /// Up and down by a number of rows.
 fn moveRows(d: *TextDisplay, by: i64) Error!void {
-    const here = try d.placeOf(d.cursor);
+    const here = try d.placeOfCursor();
     const x = d.wanted_x orelse here.x;
     const row = @as(i64, @intCast(here.row)) + by;
     const last: i64 = @intCast(d.rowCount() - 1);
-    d.move(if (row < 0) 0 else if (row > last) d.buffer.len() else try d.placeIn(@intCast(row), x));
+    const spot: Spot = if (row < 0) .{ .at = 0 } else if (row > last) .{ .at = d.buffer.len() } else try d.spotIn(@intCast(row), x);
+    d.move(spot.at);
+    d.at_row_end = spot.ends;
     d.wanted_x = x;
 }
 
