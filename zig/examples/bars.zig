@@ -38,8 +38,10 @@ pub fn main(process: std.process.Init) !void {
     const work: *fltk.PackedGroup = try .create(&window.group, .{});
 
     const menu: *fltk.Menu = try .create(.bar, &work.group, .{}, "");
-    _ = try menu.add("&File/&Quit", null, null);
-    _ = try menu.add("&Edit/&Copy", null, null);
+    menu.group.widget.tooltip = "Tapping alt opens it, too";
+    (try menu.add("&File/&Quit", null, null)).tooltip = "Does nothing here";
+    (try menu.add("&Edit/&Copy", null, null)).tooltip = "Copies nothing";
+    (try menu.add("&Edit/&More/&Paste", null, null)).tooltip = "In a submenu";
 
     const files: *fltk.BarGroup = try .create(&work.group, .{}, "File bar");
     var cells: [3]fltk.layout.Cell = undefined;

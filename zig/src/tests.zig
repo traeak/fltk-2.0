@@ -5590,3 +5590,194 @@ test "every group passes on what is dragged" {
     }
     app.dragLeave();
 }
+
+test "tapping alt opens and closes the menu bar" {
+    var m: MenuTest = undefined;
+    try m.start(.bar);
+    defer m.end();
+    const input: *fltk.Input = try .create(&m.window.group, .init(0, 50, 100, 24), "");
+    try app.check();
+    try expect(input.widget.takeFocus());
+    const alt: fltk.event.Modifiers = .{ .alt = true };
+    const up: fltk.platform.Incoming = .{ .key = .{ .key = .left_alt, .down = false, .modifiers = alt } };
+    // Something in between, so it is not a tap.
+    const between = [_]fltk.platform.Incoming{
+        .{ .key = .{ .key = .char('x'), .down = true, .modifiers = alt } },
+        .{ .button = .{ .at = .{ .x = 200, .y = 150 }, .button = .left, .down = true, .time_ms = 0 } },
+        .{ .wheel = .{ .at = .{ .x = 200, .y = 150 }, .dx = 0, .dy = 1 } },
+        .pointer_leave,
+        .focus_out,
+    };
+    for (between) |incoming| {
+        try m.key(.left_alt, .{});
+        try m.post(incoming);
+        if (incoming == .button) try m.post(.{ .button = .{ .at = .{ .x = 200, .y = 150 }, .button = .left, .down = false, .time_ms = 0 } });
+        try m.post(up);
+        try app.check();
+        try expectEqual(1, app.windows.items.len);
+        try expect(!m.s.headless.grabbed);
+    }
+    try m.post(.focus_in);
+    // With another modifier, and only released here.
+    try m.key(.left_alt, ctrl);
+    try m.post(up);
+    try m.post(up);
+    // Alt+E opens it, and that is all.
+    try m.key(.left_alt, .{});
+    try m.key(.char('e'), alt);
+    try m.post(up);
+    try m.key(.down, .{});
+    try m.key(.down, .{});
+    try m.key(.enter, .{});
+    try app.check();
+    try expectEqual(1, calls);
+    try expect(m.wrap.flags.state);
+    // A tap, then with the arrow keys.
+    try m.key(.left_alt, .{});
+    try m.post(up);
+    try m.key(.down, .{});
+    try m.key(.enter, .{});
+    try app.check();
+    try expectEqual(2, calls);
+    try expectEqual(m.open, m.menu.current().?);
+    try expectEqual(&input.widget, app.focus().?);
+    // The second tap closes it, or nothing would end the menu here.
+    for (0..2) |_| {
+        try m.key(.left_alt, .{});
+        try m.post(up);
+    }
+    try app.check();
+    try expectEqual(2, calls);
+    try expectEqual(1, app.windows.items.len);
+}
+
+/// Looks at the tooltip while a menu is open, and closes the menu.
+const HintCheck = struct {
+    m: *MenuTest,
+    step: usize = 0,
+    seen: [4]?[]const u8 = @splat(null),
+    below: bool = false,
+    failed: bool = false,
+
+    fn run(data: ?*anyopaque) void {
+        const h: *HintCheck = @ptrCast(@alignCast(data.?));
+        h.next() catch {
+            h.failed = true;
+            fltk.Popup.active.?.cancel();
+        };
+    }
+    fn next(h: *HintCheck) !void {
+        if (h.step > 0) h.seen[h.step - 1] = tipText();
+        if (h.step == 1) if (fltk.Tooltip.shown()) |tip| {
+            h.below = tip.widget().rect.y >= h.m.window.widget().rect.y + 24 + 20;
+        };
+        const x = h.m.menu.barItem(0).x + 10;
+        switch (h.step) {
+            0 => try h.m.mouse(x, 24 + 8, null),
+            1 => try h.m.mouse(x, 24 + 30, null),
+            2 => try h.m.mouse(x + 1, 24 + 8, null),
+            3 => try h.m.mouse(250, 190, null),
+            else => return h.m.key(.escape, .{}),
+        }
+        h.step += 1;
+        try app.addTimeout(0.02, .{ .function = run, .data = h });
+    }
+};
+
+test "tooltips in an open menu" {
+    var m: MenuTest = undefined;
+    try m.start(.bar);
+    defer m.end();
+    const saved = fltk.Tooltip.delay;
+    defer fltk.Tooltip.delay = saved;
+    fltk.Tooltip.delay = 0;
+    m.open.tooltip = "opens a file";
+    var h: HintCheck = .{ .m = &m };
+    try app.addTimeout(0.01, .{ .function = HintCheck.run, .data = &h });
+    try m.s.headless.click(m.window, m.menu.barItem(0).x + 5, 10);
+    try app.check();
+    while (app.modal() != null) try app.wait(0.05);
+    try expect(!h.failed);
+    try expectText("opens a file", h.seen[0].?);
+    try expect(h.below);
+    try expectEqual(null, h.seen[1]);
+    try expect(h.seen[2] != null);
+    try expectEqual(null, h.seen[3]);
+    try expectEqual(null, fltk.Tooltip.shown());
+    try expectEqual(1, app.windows.items.len);
+}
+
+test "dragging a scroll group with alt" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(200, 100, "test");
+    defer window.destroy();
+    const outer: *fltk.ScrollGroup = try .create(&window.group, .init(0, 0, 200, 100), "");
+    // This has nothing to scroll itself.
+    const inner: *fltk.ScrollGroup = try .create(outer.content, .init(0, 0, 150, 300), "");
+    const button: *fltk.Button = try .create(inner.content, .init(0, 0, 50, 20), "a");
+    button.widget.setCallback(countCall, null);
+    calls = 0;
+    try window.show();
+    try app.check();
+    const Drag = struct {
+        fn go(setup: *Setup, win: *fltk.Window, m: fltk.event.Modifiers, x: i32, y: i32, to_y: i32) !void {
+            try setup.headless.post(win, .{ .button = .{ .at = .{ .x = x, .y = y, .modifiers = m }, .button = .left, .down = true, .time_ms = 0 } });
+            try setup.headless.post(win, .{ .pointer_move = .{ .x = x, .y = to_y, .modifiers = m } });
+            try app.check();
+        }
+        fn end(setup: *Setup, win: *fltk.Window, x: i32, y: i32) !void {
+            try setup.headless.post(win, .{ .button = .{ .at = .{ .x = x, .y = y }, .button = .left, .down = false, .time_ms = 0 } });
+            try app.check();
+        }
+    };
+    const alt: fltk.event.Modifiers = .{ .alt = true };
+    try Drag.go(&s, window, .{}, 100, 80, 50);
+    try Drag.end(&s, window, 100, 50);
+    try expectEqual(0, outer.area.y);
+    try Drag.go(&s, window, alt, 100, 80, 50);
+    try expectEqual(30, outer.area.y);
+    try expectEqual(.move, outer.group.widget.cursor.?);
+    // No further than there is something, and back to where it was held.
+    try moveTo(&s, window, 100, -900);
+    try expectEqual(200, outer.area.y);
+    try moveTo(&s, window, 100, 70);
+    try expectEqual(10, outer.area.y);
+    try Drag.end(&s, window, 100, 70);
+    try expectEqual(null, outer.group.widget.cursor);
+    try moveTo(&s, window, 100, 20);
+    try expectEqual(10, outer.area.y);
+    // The button wants the click itself.
+    try Drag.go(&s, window, alt, 10, 5, 6);
+    try Drag.end(&s, window, 10, 6);
+    try expectEqual(10, outer.area.y);
+    try expectEqual(1, calls);
+    // Hidden in the middle of it.
+    try Drag.go(&s, window, alt, 100, 80, 60);
+    try expectEqual(30, outer.area.y);
+    outer.group.widget.hide();
+    try expectEqual(null, outer.group.widget.cursor);
+    outer.group.widget.show();
+    try Drag.end(&s, window, 100, 60);
+    outer.drag_scrolls = false;
+    try Drag.go(&s, window, alt, 100, 80, 60);
+    try expectEqual(30, outer.area.y);
+}
+
+test "icons for kinds of files" {
+    const I = fltk.FileIcon;
+    try expectEqual(&I.picture, I.find("Photo.JPG", false));
+    try expectEqual(&I.archive, I.find("a.tar.gz", false));
+    try expectEqual(&I.sound, I.find("a.ogg", false));
+    try expectEqual(&I.film, I.find("a.webm", false));
+    try expectEqual(&I.page, I.find("png", false));
+    try expectEqual(&I.folder, I.find("pictures.png", true));
+    defer I.own = &.{};
+    I.own = &.{ .{ .pattern = "*.png", .symbol = &I.film }, .{ .pattern = ".git", .symbol = &I.archive, .directory = true } };
+    try expectEqual(&I.film, I.find("a.png", false));
+    try expectEqual(&I.picture, I.find("a.gif", false));
+    try expectEqual(&I.archive, I.find(".git", true));
+    try expectEqual(&I.page, I.find(".git", false));
+    try expectEqual(14, I.film.measure(.{ .w = 0, .h = 0 }).w);
+}

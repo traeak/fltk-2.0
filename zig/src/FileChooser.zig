@@ -28,6 +28,8 @@ const Item = @import("items.zig").Item;
 const Menu = @import("Menu.zig");
 const PathBar = @import("PathBar.zig");
 const TiledGroup = @import("TiledGroup.zig");
+const FileIcon = @import("FileIcon.zig");
+const Symbol = @import("Symbol.zig");
 const Widget = @import("Widget.zig");
 const Window = @import("Window.zig");
 const dialog = @import("dialog.zig");
@@ -213,7 +215,7 @@ pub fn create(parent: *Group, rect: Rectangle, options: Options) Error!*FileChoo
     try f.pattern_row.init(f.list.items);
     f.list.source = .{ .context = f, .vtable = &source_vtable, .flat = true };
     const text_size: i32 = @intFromFloat(f.list.group.widget.style.get(.text_size));
-    f.list.row_height = @max(Icon.height + 2, text_size + 6);
+    f.list.row_height = @max(FileIcon.size + 2, text_size + 6);
     try f.list.setColumns(&.{
         .{ .label = texts.column_name, .width = 14 * text_size, .grow = 1 },
         .{ .label = texts.column_size, .width = 5 * text_size },
@@ -570,7 +572,7 @@ fn rowItem(context: *anyopaque, path: []const u32) Error!*Widget {
     const r = &f.rows[path[0]];
     const info = infoOf(f.directory, r);
     f.row_text.clearRetainingCapacity();
-    try f.row_text.appendSlice(app.gpa, std.fmt.comptimePrint("@x+{d}p;", .{Icon.width + 6}));
+    try f.row_text.appendSlice(app.gpa, std.fmt.comptimePrint("@x+{d}p;", .{FileIcon.size + 6}));
     try appendQuoted(app.gpa, &f.row_text, r.entry.name);
     var size_buffer: [16]u8 = undefined;
     var time_buffer: [24]u8 = undefined;
@@ -583,7 +585,7 @@ fn rowItem(context: *anyopaque, path: []const u32) Error!*Widget {
     const p = &f.pattern_row;
     p.widget.label = f.row_text.items;
     p.widget.flags.selected = r.selected;
-    p.is_directory = r.entry.is_directory;
+    p.icon = FileIcon.find(r.entry.name, r.entry.is_directory);
     p.width = f.list.columnWidth(0);
     return &p.widget;
 }
@@ -620,7 +622,7 @@ const PatternRow = struct {
     widget: Widget,
     vtable: Widget.VTable,
     drawText: *const fn (*Widget, *Canvas) Error!void,
-    is_directory: bool = false,
+    icon: *const Symbol = &FileIcon.page,
     width: i32 = 0,
 
     fn init(p: *PatternRow, items: *Group) Error!void {
@@ -636,32 +638,11 @@ const PatternRow = struct {
     fn drawRow(w: *Widget, c: *Canvas) Error!void {
         const p: *const PatternRow = @alignCast(@fieldParentPtr("widget", w));
         try p.drawText(w, c);
-        try c.pushClip(.sized(p.width, w.rect.h));
+        const place: Rectangle = .init(3, @divTrunc(w.rect.h - FileIcon.size, 2), FileIcon.size, FileIcon.size);
+        // Those of the program may be larger.
+        try c.pushClip(place.intersect(.sized(p.width, w.rect.h)));
         defer c.popClip();
-        Icon.draw(c, 3, @divTrunc(w.rect.h - Icon.height, 2), p.is_directory);
-    }
-};
-
-const Icon = struct {
-    const width = 14;
-    const height = 14;
-
-    fn draw(c: *Canvas, x: i32, y: i32, is_directory: bool) void {
-        if (is_directory) {
-            c.color = .rgb(176, 128, 32);
-            c.fillRect(.init(x, y + 2, 6, 2));
-            c.fillRect(.init(x, y + 3, width, height - 4));
-            c.color = .rgb(250, 212, 110);
-            c.fillRect(.init(x + 1, y + 3, 4, 2));
-            c.fillRect(.init(x + 1, y + 5, width - 2, height - 7));
-            return;
-        }
-        c.color = .gray50;
-        c.fillRect(.init(x + 2, y, 10, height));
-        c.color = .white;
-        c.fillRect(.init(x + 3, y + 1, 8, height - 2));
-        c.color = .gray66;
-        for ([_]i32{ 3, 5, 7, 9 }) |line| c.fillRect(.init(x + 4, y + line, 6, 1));
+        try p.icon.draw(c, place);
     }
 };
 

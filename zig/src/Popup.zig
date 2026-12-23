@@ -15,6 +15,7 @@ const Group = @import("Group.zig");
 const Menu = @import("Menu.zig");
 const Style = @import("Style.zig");
 const Symbol = @import("Symbol.zig");
+const Tooltip = @import("Tooltip.zig");
 const Widget = @import("Widget.zig");
 const Window = @import("Window.zig");
 const boxes = @import("boxes.zig");
@@ -75,6 +76,8 @@ pub fn run(menu: *Menu, anchor: Rectangle) Error!?*Widget {
         app.endGrab(if (lost) null else saved);
     }
     try p.update();
+    // The title in a bar looks pushed.
+    if (p.inBar()) menu.widget().redraw();
     if (p.index[0]) |i| p.reveal(0, i);
     while (!p.finished) {
         try app.wait(null);
@@ -222,6 +225,9 @@ pub fn handle(p: *Popup, e: event.Event) bool {
             p.choose();
         },
         .key => p.handleKey(),
+        .menu_key => p.cancel(),
+        // So that menu_key follows.
+        .key_up => return false,
         else => {},
     }
     return true;
@@ -233,14 +239,26 @@ fn track(p: *Popup) void {
     if (x == p.last_x and y == p.last_y) return;
     p.last_x = x;
     p.last_y = y;
-    const at = p.hit() orelse return p.select(p.count - 1, null);
+    const at = p.hit() orelse {
+        Tooltip.exit();
+        return p.select(p.count - 1, null);
+    };
     p.select(at.level, at.index);
+    p.showHint(at);
     // At the edge of the screen this scrolls.
     const panel = p.panels[p.level] orelse return;
     const screen = app.screen(p.anchor.x, p.anchor.y);
     const r = panel.window.widget().rect;
     if (y <= screen.y and r.y < screen.y) _ = p.step(p.level, false);
     if (y >= screen.bottom() - 1 and r.bottom() > screen.bottom()) _ = p.step(p.level, true);
+}
+
+/// Titles in a bar have theirs only while the menu is closed.
+fn showHint(p: *const Popup, at: Hit) void {
+    const item = p.child(at.level, at.index) orelse return Tooltip.exit();
+    const panel = p.panels[at.level] orelse return Tooltip.exit();
+    if (item.tooltip.len == 0) return Tooltip.exit();
+    Tooltip.enter(panel.window.widget(), panel.rows[at.index], item.tooltip);
 }
 
 /// Takes what is selected and closes the menu, or opens a submenu.

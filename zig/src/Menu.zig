@@ -396,6 +396,14 @@ fn handleBar(m: *Menu, e: Event) bool {
             }
             return false;
         },
+        .menu_key => {
+            for (m.group.children.items, 0..) |item, i| {
+                if (!item.takesEvents() or item.asGroup() == null) continue;
+                m.openTitle(i);
+                return true;
+            }
+            return false;
+        },
         else => return false,
     }
 }

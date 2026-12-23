@@ -29,6 +29,8 @@ pub const Event = enum {
     show,
     timeout,
     mouse_wheel,
+    /// Alt was pressed and released with nothing in between. A menu bar opens.
+    menu_key,
     /// What app.paste() asked for is in current.text.
     paste,
     /// Something is dragged over the widget, see current.dragged. True if it would

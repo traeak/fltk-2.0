@@ -33,6 +33,7 @@ pub const TextBuffer = @import("TextBuffer.zig");
 /// Also the text editor, see its createEditor().
 pub const TextDisplay = @import("TextDisplay.zig");
 pub const FileChooser = @import("FileChooser.zig");
+pub const FileIcon = @import("FileIcon.zig");
 pub const FilePreview = @import("FilePreview.zig");
 pub const PathBar = @import("PathBar.zig");
 pub const FileInput = @import("FileInput.zig");

@@ -14,6 +14,7 @@ const ScrollArea = @import("ScrollArea.zig");
 const Scrollbar = @import("Scrollbar.zig");
 const Widget = @import("Widget.zig");
 const boxes = @import("boxes.zig");
+const platform = @import("platform.zig");
 const Rectangle = @import("geometry.zig").Rectangle;
 const ScrollGroup = @This();
 
@@ -28,6 +29,11 @@ content: *Group,
 /// Has the scrollbars and the position. In a direction that is set to .never
 /// the layout of the content gets just the room there is.
 area: ScrollArea,
+/// Holding alt and dragging moves the content, except on what uses that click itself.
+drag_scrolls: bool = true,
+dragged: ?Dragged = null,
+
+const Dragged = struct { x: i32, y: i32, area_x: i32, area_y: i32, cursor: ?platform.Cursor };
 
 const vtable: Widget.VTable = .{ .draw = draw, .handle = handle, .measure = measure, .layout = layout, .destroy = destroy };
 
@@ -114,8 +120,25 @@ fn handle(w: *Widget, e: Event) bool {
         .push, .enter, .move, .mouse_wheel => {
             // What is cut off cannot be clicked.
             if (if (Widget.eventInside(a.view)) s.content.widget.send(e) else a.send(e)) return true;
+            if (e == .push and s.startDrag()) return true;
             if (e != .mouse_wheel) return Widget.handleDefault(w, e);
             return a.turn(app.current.dx, app.current.dy);
+        },
+        .drag => {
+            const d = s.dragged orelse return false;
+            const x: f64 = @floatFromInt(d.area_x + d.x - app.current.x - a.x);
+            const y: f64 = @floatFromInt(d.area_y + d.y - app.current.y - a.y);
+            a.scrollBy(x, y);
+            return true;
+        },
+        .release => {
+            if (s.dragged == null) return false;
+            if (app.current.buttons == 0) s.endDrag();
+            return true;
+        },
+        .hide, .deactivate => {
+            s.endDrag();
+            return Group.handleWidget(w, e);
         },
         .dnd_drag => return Widget.eventInside(a.view) and s.content.widget.send(e),
         .shortcut => {
@@ -140,6 +163,26 @@ fn handle(w: *Widget, e: Event) bool {
         },
         else => return Group.handleWidget(w, e),
     }
+}
+
+fn startDrag(s: *ScrollGroup) bool {
+    const a = &s.area;
+    const m = app.current.modifiers;
+    if (!s.drag_scrolls or !m.alt or m.ctrl or m.shift or m.meta) return false;
+    // One around it may have something to scroll.
+    if (a.content.w <= a.view.w and a.content.h <= a.view.h) return false;
+    if (!Widget.eventInside(a.view)) return false;
+    s.endDrag();
+    const w = &s.group.widget;
+    s.dragged = .{ .x = app.current.x, .y = app.current.y, .area_x = a.x, .area_y = a.y, .cursor = w.cursor };
+    w.cursor = .move;
+    return true;
+}
+
+fn endDrag(s: *ScrollGroup) void {
+    const d = s.dragged orelse return;
+    s.dragged = null;
+    s.group.widget.cursor = d.cursor;
 }
 
 fn draw(w: *Widget, c: *Canvas) Error!void {

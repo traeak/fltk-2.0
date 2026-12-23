@@ -48,6 +48,8 @@ pub var damaged: bool = false;
 var focus_widget: ?*Widget = null;
 var pushed_widget: ?*Widget = null;
 var below_mouse: ?*Widget = null;
+/// Alt was pressed, and nothing else happened since.
+var alt_alone: bool = false;
 var modal_widget: ?*Widget = null;
 var exit_modal_flag: bool = false;
 /// A menu is open, so the focus stays where it is.
@@ -104,6 +106,7 @@ pub fn init(allocator: std.mem.Allocator, io_: std.Io, options: Options) InitErr
     focus_widget = null;
     pushed_widget = null;
     below_mouse = null;
+    alt_alone = false;
     modal_widget = null;
     focus_window = null;
     event_window = null;
@@ -488,6 +491,16 @@ pub fn dispatch(window: *Window, incoming: platform.Incoming) void {
         .button, .wheel, .key, .text, .focus_out => Tooltip.dismiss(),
         else => {},
     }
+    const was_alone = alt_alone;
+    switch (incoming) {
+        .key => |k| {
+            const m = k.modifiers;
+            alt_alone = k.down and !k.repeated and k.key == .left_alt and current.buttons == 0 and !m.ctrl and !m.shift and !m.meta;
+        },
+        // A window manager that uses alt with the mouse takes the pointer away.
+        .button, .wheel, .text, .focus_in, .focus_out, .pointer_leave, .rect => alt_alone = false,
+        else => {},
+    }
     defer updateCursor();
     switch (incoming) {
         .close => if (!outsideModal(window.widget())) window.widget().doCallback(),
@@ -545,7 +558,8 @@ pub fn dispatch(window: *Window, incoming: platform.Incoming) void {
             current.modifiers = k.modifiers;
             current.text = k.text;
             current.is_click = false;
-            _ = send(if (k.down) .key else .key_up, window);
+            const used = send(if (k.down) .key else .key_up, window);
+            if (!used and !k.down and k.key == .left_alt and was_alone) _ = send(.menu_key, window);
             current.text = "";
             current.key = .none;
         },

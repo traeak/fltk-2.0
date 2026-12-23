@@ -97,6 +97,15 @@ size and date sort the files. The name field completes names (except for saving)
 and takes paths, `~` and patterns such as `*.zig`. Saving asks before it replaces a
 file. Paths in the result are always absolute. See examples/choosers.zig.
 
+`FileIcon` has the small pictures for kinds of files. They go by the name, and a program
+can put its own first:
+
+```zig
+fltk.FileIcon.own = &.{.{ .pattern = "*.blend", .symbol = &cube.symbol }};
+```
+
+The icon files of the system, which FLTK 2 could load, are not used.
+
 `ColorMap` shows the 256 colors that have an index, and `ColorMap.ask` opens them at the
 mouse, as `show_colormap` did. The label of a context menu is a title above its items.
 
@@ -115,6 +124,14 @@ says which one. In FLTK 2 that depended on the order around the resizable child.
 Shortcuts for what is in a closed `BarGroup` still work. A `StatusBar` shows three
 texts, and is placed like any other widget. `ComboBox` stands for the ComboBox and
 the InputBrowser of FLTK 2; its list is a menu. See examples/bars.zig.
+
+Pressing and releasing alt opens the first menu of a menu bar, and doing it again closes
+it. FLTK 2 only selected the title. The items of an open menu show their `tooltip`.
+
+Holding alt and dragging moves the content of a `ScrollGroup`, unless the click is on
+something that uses it itself. Many window managers on X11 take alt and the mouse for
+moving windows, so there it never gets to the program. `drag_scrolls` turns it off. As in
+FLTK 2 a ScrollGroup does not follow the focus; `reveal` scrolls to a widget.
 
 ## Text display and editor
 
@@ -276,14 +293,10 @@ other programs go away. Set your own handler after `fltk.init` to see them.
   HelpView, FileInput, AnsiWidget, ColorMap, Label, and the choosers above.
 - Images other than PNG, GIF and JPEG, such as BMP and XPM; moving GIFs, which stay at their
   first frame; and SharedImage.
-- The choosers of the system, such as the one of Windows; icons for the kinds of
-  files; and favorites that are remembered. A program can keep its own and put
-  them in `FileChooser.places`.
+- The choosers of the system, such as the one of Windows; and favorites that are
+  remembered. A program can keep its own and put them in `FileChooser.places`.
 - Widgets in the rows of a Browser that take clicks. `setColumns` gives it columns
   and a header.
-- Dragging the content of a ScrollGroup with alt and the mouse. As in FLTK 2 it
-  does not follow the focus; `reveal` scrolls to a widget.
-- Opening the menu bar by tapping alt.
 - Separate monitors with the X11 backend: menus treat them as one screen.
 - With the X11 backend, copying or dragging more than the X server takes in one request (it depends on the server,
   often 16 MB) to other programs. Pasting and dropping has no such limit.
@@ -294,8 +307,7 @@ other programs go away. Set your own handler after `fltk.init` to see them.
 - Icons, high DPI scaling.
 - Dragging files or pictures out, and dragging to windows that only have an XdndProxy, such as
   some desktops.
-- Pictures as mouse cursors: there are only those in `platform.Cursor`. Tooltips for
-  the items of an open menu.
+- Pictures as mouse cursors: there are only those in `platform.Cursor`.
 - Text shaping, and falling back to other fonts for missing characters.
 
 Left out on purpose: SystemMenuBar, which only does something on macOS and is
