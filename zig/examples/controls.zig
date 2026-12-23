@@ -88,7 +88,7 @@ pub fn main(process: std.process.Init) !void {
     level.widget.wanted.w = 20;
 
     const scroll: *fltk.ScrollGroup = try .create(g, .{}, "");
-    scroll.horizontal = .never;
+    scroll.area.horizontal = .never;
     try scroll.group.widget.setStyle(.box, &fltk.boxes.down.symbol);
     try scroll.group.widget.setStyle(.color, .gray75);
     var cells: [30]fltk.layout.Cell = undefined;

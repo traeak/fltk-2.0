@@ -19,6 +19,10 @@ pub const Valuator = @import("Valuator.zig");
 pub const Slider = @import("Slider.zig");
 pub const Scrollbar = @import("Scrollbar.zig");
 pub const ScrollGroup = @import("ScrollGroup.zig");
+pub const ScrollArea = @import("ScrollArea.zig");
+pub const TabGroup = @import("TabGroup.zig");
+pub const Browser = @import("Browser.zig");
+pub const walk = @import("walk.zig");
 pub const ProgressBar = @import("ProgressBar.zig");
 pub const ValueInput = @import("ValueInput.zig");
 /// Rows and columns, see Group.setLayout.

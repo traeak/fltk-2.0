@@ -1229,8 +1229,8 @@ test "scroll group" {
     calls = 0;
     try window.show();
     try app.check();
-    const down = &scroll.vertical_bar.slider.widget;
-    const across = &scroll.horizontal_bar.slider.widget;
+    const down = &scroll.area.vertical_bar.slider.widget;
+    const across = &scroll.area.horizontal_bar.slider.widget;
     try expect(down.visible() and !across.visible());
     try expect(down.rect.eql(.init(185, 0, 15, 100)));
     try s.headless.click(window, 10, 10);
@@ -1238,7 +1238,7 @@ test "scroll group" {
     try expectEqual(1, calls);
 
     try wheel(&s, window, 100, 50, 1);
-    try expectEqual(48, scroll.y);
+    try expectEqual(48, scroll.area.y);
     try expectEqual(-48, scroll.content.widget.rect.y);
     // It is out of sight.
     try s.headless.click(window, 10, 10);
@@ -1246,25 +1246,25 @@ test "scroll group" {
     try expectEqual(1, calls);
     try scroll.reveal(&low.widget);
     try app.check();
-    try expectEqual(200, scroll.y);
-    try expectEqual(200, scroll.vertical_bar.value());
+    try expectEqual(200, scroll.area.y);
+    try expectEqual(200, scroll.area.vertical_bar.value());
     const corner = window.surface.at(0, 80);
     try expect(corner != window.surface.at(100, 90));
     try wheel(&s, window, 100, 50, 1);
-    try expectEqual(200, scroll.y);
+    try expectEqual(200, scroll.area.y);
 
     // The other bar is needed when it takes away room.
     low.widget.resize(.init(0, 280, 190, 20));
     scroll.content.forgetSizes();
     try app.check();
     try expect(across.visible());
-    try expect(scroll.view.eql(.init(0, 0, 185, 85)));
+    try expect(scroll.area.view.eql(.init(0, 0, 185, 85)));
     // Then neither.
     low.widget.hide();
     try app.check();
     try expect(!down.visible() and !across.visible());
-    try expectEqual(0, scroll.y);
-    try expect(scroll.view.eql(.init(0, 0, 200, 100)));
+    try expectEqual(0, scroll.area.y);
+    try expect(scroll.area.view.eql(.init(0, 0, 200, 100)));
 }
 
 test "scroll group with a layout" {
@@ -1274,7 +1274,7 @@ test "scroll group with a layout" {
     const window: *fltk.Window = try .create(0, 0, "test");
     defer window.destroy();
     const scroll: *fltk.ScrollGroup = try .create(&window.group, .{}, "");
-    scroll.horizontal = .never;
+    scroll.area.horizontal = .never;
     var cells: [40]fltk.layout.Cell = undefined;
     for (&cells) |*c| c.* = .{ .layout = .{ .widget = &(try fltk.Button.create(scroll.content, .{}, "Button")).widget }, .grows = false };
     try scroll.content.setLayout(fltk.layout.column(&cells), .{});
@@ -1285,7 +1285,7 @@ test "scroll group with a layout" {
     try expectEqual(150, window.widget().rect.h);
     const first = scroll.content.children.items[0];
     const wide = first.rect.w;
-    try expectEqual(scroll.view.w - 10, wide);
+    try expectEqual(scroll.area.view.w - 10, wide);
     try s.headless.post(window, .{ .rect = .init(0, 0, window.widget().rect.w + 60, 150) });
     try app.check();
     try expectEqual(wide + 60, first.rect.w);
@@ -1371,7 +1371,7 @@ test "a smooth wheel gets as far as one with steps" {
             try wheel(&s, window, 107, 50, by);
             try wheel(&s, window, 200, 10, by);
         }
-        try expectEqual(y, scroll.y);
+        try expectEqual(y, scroll.area.y);
         try expectEqual(first, bar.value());
         try expectEqual(value, slider.value());
     }
@@ -1400,4 +1400,387 @@ test "typing a number and then using its buttons calls back once" {
     try app.check();
     try expectEqual(8, n.value());
     try expectEqual(1, calls);
+}
+
+fn hold(s: *Setup, window: *fltk.Window, key: fltk.event.Key, modifiers: fltk.event.Modifiers) !void {
+    try s.headless.post(window, .{ .key = .{ .key = key, .down = true, .modifiers = modifiers, .text = "" } });
+    try app.check();
+}
+
+/// A click that is no double click, whatever came before it.
+fn single(s: *Setup, window: *fltk.Window, x: i32, y: i32, modifiers: fltk.event.Modifiers) !void {
+    try moveTo(s, window, 0, 0);
+    app.current.is_click = false;
+    for ([_]bool{ true, false }) |down| try s.headless.post(window, .{ .button = .{
+        .at = .{ .x = x, .y = y, .modifiers = modifiers },
+        .button = .left,
+        .down = down,
+        .time_ms = 0,
+    } });
+    try app.check();
+}
+
+fn currentLabel(b: *fltk.Browser) ![]const u8 {
+    return if (try b.currentItem()) |w| w.label else "";
+}
+
+const expectText = std.testing.expectEqualStrings;
+const expectEqualSlices = std.testing.expectEqualSlices;
+
+test "a tree in a browser" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(200, 124, "test");
+    defer window.destroy();
+    const b: *fltk.Browser = try .create(&window.group, .init(0, 0, 200, 124), "");
+    b.row_height = 20;
+    b.group.widget.setCallback(countCall, null);
+    for ([_][]const u8{ "a/1", "a/2/x", "a/2/y", "b", "c", "d", "e", "f", "g" }) |path| _ = try b.add(path);
+    calls = 0;
+    try window.show();
+    try s.headless.post(window, .focus_in);
+    try app.check();
+    try expectEqual(7 * 20, b.extent.h);
+    try expect(b.area.vertical_bar.slider.widget.visible());
+
+    // The box of "a" is before it, in the first row.
+    try s.headless.click(window, 2 + 6, 2 + 9);
+    try app.check();
+    try expectEqual(9 * 20, b.extent.h);
+    try expectEqual(.opened, b.reason);
+    try expectEqualSlices(u32, &.{0}, b.toggled.path());
+    try expectEqual(null, b.current); // It did not select the row.
+    try expectEqual(1, calls);
+    try single(&s, window, 100, 12, .{});
+    try expectText("a", try currentLabel(b));
+    try expectEqual(.selected, b.reason);
+    try single(&s, window, 100, 52, .{});
+    try expectText("2", try currentLabel(b));
+    calls = 0;
+    try press(&s, window, .right, "");
+    try expectEqual(1, calls);
+    try press(&s, window, .right, "");
+    try press(&s, window, .down, "");
+    try expectText("y", try currentLabel(b));
+    try press(&s, window, .down, "");
+    try expectText("b", try currentLabel(b));
+    // It scrolled that far.
+    try expectEqual(5 * 20 + 20 - 120, b.area.y);
+    try press(&s, window, .down, "");
+    try expectEqual(20, b.area.y);
+    try press(&s, window, .end, "");
+    try expectText("g", try currentLabel(b));
+    try press(&s, window, .page_up, "");
+    try expectText("b", try currentLabel(b));
+    try press(&s, window, .home, "");
+    try expectText("a", try currentLabel(b));
+    try press(&s, window, .up, "");
+    try expectText("a", try currentLabel(b));
+
+    // A program can go to a hidden row.
+    const y = b.items.children.items[0].asGroup().?.children.items[1].asGroup().?.children.items[1];
+    const mark = b.find(y).?;
+    try expect(try b.setOpen(.init(&.{0}), false));
+    try expect(try b.selectOnly(mark));
+    try b.reveal(mark);
+    try app.check();
+    try expectText("y", try currentLabel(b));
+    try press(&s, window, .left, "");
+    try expectText("2", try currentLabel(b));
+    // Closing takes the focus out.
+    try b.reveal(mark);
+    _ = try b.selectOnly(mark);
+    _ = try b.setOpen(.init(&.{0}), false);
+    try app.check();
+    try expectText("a", try currentLabel(b));
+
+    // Rows may change at any time.
+    b.items.children.items[0].destroy();
+    b.items.children.items[1].hide();
+    try app.check();
+    try expectEqual(5 * 20, b.extent.h);
+    try expect(!b.area.vertical_bar.slider.widget.visible());
+    b.items.clear();
+    try app.check();
+    try expectEqual(null, try b.currentItem());
+    try press(&s, window, .down, "");
+    try single(&s, window, 50, 50, .{});
+}
+
+test "double clicks in a browser, and callbacks at the release" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(200, 124, "test");
+    defer window.destroy();
+    const b: *fltk.Browser = try .create(&window.group, .init(0, 0, 200, 124), "");
+    b.row_height = 20;
+    for ([_][]const u8{ "a", "b", "c" }) |path| _ = try b.add(path);
+    b.group.widget.setCallback(countCall, null);
+    calls = 0;
+    try window.show();
+    try app.check();
+    try single(&s, window, 100, 30, .{});
+    try expectEqual(1, calls);
+    try s.headless.click(window, 100, 30);
+    try app.check();
+    try expectEqual(2, calls);
+    try expectEqual(.activated, b.reason);
+    b.group.widget.when = .{ .release = true };
+    try mouse(&s, window, 100, 50, true);
+    try moveTo(&s, window, 100, 10);
+    try expectText("a", try currentLabel(b));
+    try expectEqual(2, calls);
+    try mouse(&s, window, 100, 10, false);
+    try expectEqual(3, calls);
+    // Below the last one.
+    try single(&s, window, 100, 100, .{});
+    try expectEqual(4, calls);
+    try expectEqual(null, b.current);
+    b.group.widget.setCallback(destroyIt, null);
+    try single(&s, window, 100, 30, .{});
+    try expectEqual(0, window.group.children.items.len);
+}
+
+test "selecting several rows" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(200, 204, "test");
+    defer window.destroy();
+    const b: *fltk.Browser = try .create(&window.group, .init(0, 0, 200, 204), "");
+    b.row_height = 20;
+    b.multiple = true;
+    for (0..9) |_| _ = try b.add("row");
+    b.group.widget.setCallback(countCall, null);
+    try window.show();
+    try s.headless.post(window, .focus_in);
+    try app.check();
+    const check = struct {
+        fn check(browser: *fltk.Browser, wanted: []const u8) !void {
+            var got: [9]u8 = undefined;
+            for (browser.items.children.items, &got) |w, *c| c.* = if (w.flags.selected) 'x' else '.';
+            try expectText(wanted, &got);
+        }
+    }.check;
+    try single(&s, window, 100, 30, .{});
+    try check(b, ".x.......");
+    try single(&s, window, 100, 90, .{ .shift = true });
+    try check(b, ".xxxx....");
+    try single(&s, window, 100, 50, .{ .ctrl = true });
+    try check(b, ".x.xx....");
+    calls = 0;
+    try single(&s, window, 100, 10, .{});
+    try check(b, "x........");
+    try expectEqual(1, calls); // Once, not for each row.
+    try hold(&s, window, .down, .{ .shift = true });
+    try hold(&s, window, .down, .{ .ctrl = true });
+    try check(b, "xx.......");
+    try press(&s, window, .space, " ");
+    try check(b, "xxx......");
+    try hold(&s, window, .char('a'), .{ .ctrl = true });
+    try check(b, "xxxxxxxxx");
+    try hold(&s, window, .char('a'), .{ .ctrl = true, .shift = true });
+    try check(b, ".........");
+    // Dragging, also back up.
+    try mouse(&s, window, 100, 70, true);
+    try moveTo(&s, window, 100, 110);
+    try mouse(&s, window, 100, 110, false);
+    try check(b, "...xxx...");
+}
+
+const Endless = struct {
+    item: *fltk.Widget,
+    asked: usize = 0,
+    counted: usize = 0,
+    selected: ?u32 = null,
+
+    const count = 50_000_000;
+    fn children(context: *anyopaque, path: []const u32) ?usize {
+        const e: *Endless = @ptrCast(@alignCast(context));
+        e.counted += 1;
+        return if (path.len == 0) count else null;
+    }
+    fn get(context: *anyopaque, path: []const u32) error{OutOfMemory}!*fltk.Widget {
+        const e: *Endless = @ptrCast(@alignCast(context));
+        e.asked += 1;
+        e.item.flags.selected = e.selected == path[0];
+        return e.item;
+    }
+    fn flagsChanged(context: *anyopaque, path: []const u32, w: *fltk.Widget) void {
+        const e: *Endless = @ptrCast(@alignCast(context));
+        e.selected = if (w.flags.selected) path[0] else null;
+    }
+    fn deselectAll(context: *anyopaque) bool {
+        const e: *Endless = @ptrCast(@alignCast(context));
+        defer e.selected = null;
+        return e.selected != null;
+    }
+};
+
+test "a browser only asks for rows that can be seen" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(200, 204, "test");
+    defer window.destroy();
+    const stamp: *fltk.Item = try .create(&window.group, "row", null);
+    defer stamp.widget.destroy();
+    window.group.remove(&stamp.widget);
+    var rows: Endless = .{ .item = &stamp.widget };
+    const b: *fltk.Browser = try .create(&window.group, .init(0, 0, 200, 204), "");
+    b.source = .{ .context = &rows, .flat = true, .vtable = &.{
+        .children = Endless.children,
+        .item = Endless.get,
+        .flagsChanged = Endless.flagsChanged,
+        .deselectAll = Endless.deselectAll,
+    } };
+    b.row_height = 20;
+    b.multiple = true;
+    _ = try b.group.widget.measure();
+    try window.show();
+    try s.headless.post(window, .focus_in);
+    try app.check();
+    // A few times for each of the ten rows.
+    try expect(rows.asked > 0 and rows.asked < 80);
+    try expect(rows.counted < 300);
+    rows.counted = 0;
+    b.rowsChanged();
+    try app.check();
+    try expect(rows.counted < 300);
+    for ([_]fltk.event.Key{ .end, .page_up, .home, .down }) |key| {
+        rows.asked = 0;
+        try press(&s, window, key, "");
+        try expect(rows.asked < 100);
+        if (key == .end) try expectEqual(Endless.count - 1, rows.selected);
+    }
+    try expectEqual(1, rows.selected);
+}
+
+test "tabs" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(0, 0, "test");
+    defer window.destroy();
+    const t: *fltk.TabGroup = try .create(&window.group, .{});
+    var cards: [3]*fltk.Group = undefined;
+    var buttons: [3]*fltk.Button = undefined;
+    for (&cards, &buttons, [_][]const u8{ "&One", "&Two", "T&hree" }) |*card, *b, label| {
+        card.* = try .create(&t.group, .{}, label);
+        b.* = try .create(card.*, .{}, "&Go");
+        b.*.widget.setCallback(countCall, null);
+        try card.*.setLayout(fltk.layout.column(&.{fixed(b.*)}), .{});
+    }
+    cards[1].widget.wanted = .{ .w = 250, .h = 90 };
+    try window.group.setLayout(fltk.layout.column(&.{fltk.layout.grow(t)}), .{ .border = 0 });
+    try window.show();
+    try s.headless.post(window, .focus_in);
+    try app.check();
+    // Big enough for each of them, and only one is shown.
+    try expect(window.widget().rect.w >= 250 and window.widget().rect.h > 90 + 20);
+    try expectEqual(0, t.value());
+    try expect(cards[0].widget.visible() and !cards[1].widget.visible() and !cards[2].widget.visible());
+    try expect(cards[2].widget.rect.eql(cards[0].widget.rect));
+
+    calls = 0;
+    t.group.widget.setCallback(countCall, null);
+    var x: i32 = 0;
+    while (t.value() != 1 and x < 200) : (x += 10) {
+        try s.headless.click(window, x, 12);
+        try app.check();
+    }
+    try expectEqual(1, t.value());
+    try expectEqual(1, calls);
+    // Hidden cards still count.
+    const size = try t.group.widget.measure();
+    try expect(size.w >= 250 and size.h > 90 + 20);
+    t.setCurrent(&cards[0].widget);
+    try std.testing.expectEqual(size, try t.group.widget.measure());
+    t.setCurrent(&cards[1].widget);
+    // The focus went along.
+    try expect(buttons[1].widget.isFocused());
+    // Letters are only for the card in front, and for tabs.
+    try press(&s, window, .char('g'), "g");
+    try expectEqual(2, calls);
+    try press(&s, window, .char('h'), "h");
+    try expectEqual(2, t.value());
+    try hold(&s, window, .tab, .{ .ctrl = true });
+    try expectEqual(0, t.value());
+    try hold(&s, window, .tab, .{ .ctrl = true, .shift = true });
+    try expectEqual(2, t.value());
+    // From the button to the tabs and back.
+    try hold(&s, window, .tab, .{ .shift = true });
+    try expect(t.group.widget.isFocused());
+    try press(&s, window, .left, "");
+    try expectEqual(1, t.value());
+    try expect(t.group.widget.isFocused());
+    try press(&s, window, .tab, "\t");
+    try expect(buttons[1].widget.isFocused());
+    // Released elsewhere.
+    calls = 0;
+    try mouse(&s, window, 15, 12, true);
+    try moveTo(&s, window, 100, 100);
+    try mouse(&s, window, 100, 100, false);
+    try expectEqual(0, calls);
+    // One that is taken away is not in front any more.
+    cards[1].widget.destroy();
+    try app.check();
+    try expectEqual(1, t.value());
+    try expect(cards[2].widget.visible());
+    t.at_bottom = true;
+    t.group.widget.relayout();
+    try app.check();
+    try expect(cards[2].widget.rect.y < 5);
+    t.group.clear();
+    try app.check();
+    try expectEqual(null, t.value());
+}
+
+test "output fields can be copied, but not changed" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(200, 100, "test");
+    defer window.destroy();
+    const o: *fltk.Input = try .createOutput(&window.group, .init(10, 10, 100, 24), "");
+    const b: *fltk.Button = try .create(&window.group, .init(10, 50, 100, 24), "&Go");
+    b.widget.setCallback(countCall, null);
+    calls = 0;
+    try o.setText("text");
+    try window.show();
+    try s.headless.post(window, .focus_in);
+    try app.check();
+    try expect(o.widget.takeFocus());
+    o.select(0, 4);
+    try press(&s, window, .char('g'), "g"); // It does not take the letter.
+    try expectEqual(1, calls);
+    try press(&s, window, .delete, "");
+    try hold(&s, window, .char('v'), .{ .ctrl = true });
+    try hold(&s, window, .char('x'), .{ .ctrl = true });
+    try app.check();
+    try expectText("text", o.text());
+    try expectText("text", s.headless.clipboards.get(.clipboard).items);
+}
+
+test "a key in a browser may destroy it" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(200, 124, "test");
+    defer window.destroy();
+    for ([_]fltk.event.Key{ .down, .right, .enter }) |key| {
+        const b: *fltk.Browser = try .create(&window.group, .init(0, 0, 200, 124), "");
+        _ = try b.add("a/b");
+        b.group.widget.setCallback(destroyIt, null);
+        b.group.widget.when = .{ .changed = true, .release = true, .enter_key = true };
+        try window.show();
+        try s.headless.post(window, .focus_in);
+        try app.check();
+        try expect(b.group.widget.takeFocus());
+        if (key != .down) _ = try b.selectOnly(.init(&.{0}));
+        try press(&s, window, key, "");
+        try expectEqual(0, window.group.children.items.len);
+    }
 }

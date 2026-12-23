@@ -102,10 +102,11 @@ other programs go away. Set your own handler after `fltk.init` to see them.
 
 ## Not there yet
 
-- Browsers, tabs, output fields, tiled groups, choosers and so on. There are
-  Widget, Group, ScrollGroup, Window, Button (also as a check, radio or return
-  button), Input, ValueInput, Slider, Scrollbar, ProgressBar and Menu, which is a
-  menu bar, a choice, a menu button or a context menu.
+- Tiled groups, choosers and so on. There are Widget, Group, ScrollGroup, TabGroup,
+  Window, Button (also as a check, radio or return button), Input (also as an
+  output field), ValueInput, Slider, Scrollbar, ProgressBar, Browser and Menu,
+  which is a menu bar, a choice, a menu button or a context menu.
+- Columns with a header in a Browser, and widgets in its rows that take clicks.
 - Dragging the content of a ScrollGroup with alt and the mouse. As in FLTK 2 it
   does not follow the focus; `reveal` scrolls to a widget.
 - Titles of popup menus, and opening the menu bar by tapping alt.
@@ -135,8 +136,8 @@ its items to find those that are visible and only draws them:
 - It remembers the first visible row and goes on from there, down to the bottom
   edge, and through the columns in the same way. Rows have one height unless the
   program gives a height for each; a height of 0 hides a row.
-- That walk should be separate from the drawing, so that a `Browser` for trees
-  can use it, too.
+- That walk is in `src/walk.zig`, separate from the drawing. `Browser` uses it for
+  lists and trees.
 - A header with columns that can be resized, and clicks on it for sorting.
   Scrollbars both ways.
 - Each column can have its own text and background color. A color that the program

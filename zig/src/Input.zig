@@ -21,6 +21,7 @@ const Input = @This();
 const Error = Widget.Error;
 
 pub var default_style: Style = .{ .parent = &Style.default };
+pub var output_style: Style = .{ .parent = &Style.default };
 
 pub const Kind = enum {
     normal,
@@ -49,6 +50,8 @@ pub const Accepts = enum {
 
 widget: Widget,
 kind: Kind = .normal,
+/// The user can select and copy the text, but not change it.
+read_only: bool = false,
 /// Typing and pasting anything else does nothing.
 accepts: Accepts = .anything,
 /// How much text it should have room for, see Widget.measure.
@@ -73,6 +76,7 @@ const Undo = struct {
 };
 
 const vtable: Widget.VTable = .{ .draw = draw, .handle = handle, .measure = measure, .destroy = destroy, .prefers_focus = true };
+const output_vtable: Widget.VTable = .{ .draw = draw, .handle = handle, .measure = measure, .destroy = destroy };
 
 /// The label goes to the left of it, unless the alignment is changed.
 pub fn create(group: *Group, rect: Rectangle, label: []const u8) Error!*Input {
@@ -86,6 +90,15 @@ pub fn create(group: *Group, rect: Rectangle, label: []const u8) Error!*Input {
     } };
     errdefer i.widget.destroy();
     try group.add(&i.widget);
+    return i;
+}
+
+/// Only shows text. Others change it with setText().
+pub fn createOutput(group: *Group, rect: Rectangle, label: []const u8) Error!*Input {
+    const i = try create(group, rect, label);
+    i.read_only = true;
+    i.widget.vtable = &output_vtable;
+    i.widget.style = &output_style;
     return i;
 }
 
@@ -136,7 +149,7 @@ pub fn select(i: *Input, cursor: usize, mark: usize) void {
 /// Replaces the part between two offsets and puts the cursor after it. All
 /// editing goes through this. The new text must not be part of this field.
 pub fn replace(i: *Input, a: usize, b: usize, new: []const u8) Error!void {
-    if (!i.accepts.allows(new)) return;
+    if (i.read_only or !i.accepts.allows(new)) return;
     const start = @min(a, b, i.buffer.items.len);
     const end = @min(@max(a, b), i.buffer.items.len);
     const n = end - start;
@@ -602,6 +615,7 @@ fn handleKey(i: *Input) app.Error!bool {
     const plain = !m.meta and m.ctrl == m.alt;
     // Control and alt together are how some keyboards type characters.
     if (plain and typed.len > 0 and typed[0] >= ' ' and typed[0] != 127) {
+        if (i.read_only) return false;
         try i.insert(typed);
         return true;
     }

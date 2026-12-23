@@ -71,6 +71,41 @@ pub const Submenu = struct {
     }
 };
 
+/// Adds an item and the groups it is in, as in "&File/&Open". Later uses of a
+/// group may leave out the &. Copies the text.
+pub fn add(group: *Group, path: []const u8) Error!*Item {
+    var g = group;
+    var rest = path;
+    while (std.mem.indexOfScalar(u8, rest, '/')) |slash| : (rest = rest[slash + 1 ..]) {
+        const title = rest[0..slash];
+        g = for (g.children.items) |w| {
+            if (w.asGroup()) |sub| if (sameTitle(w.label, title)) break sub;
+        } else sub: {
+            const new: *Submenu = try .create(g, "");
+            errdefer new.group.widget.destroy();
+            try new.group.widget.copyLabel(title);
+            break :sub &new.group;
+        };
+    }
+    const new: *Item = try .create(g, "", null);
+    errdefer new.widget.destroy();
+    try new.widget.copyLabel(rest);
+    return new;
+}
+
+fn sameTitle(a: []const u8, b: []const u8) bool {
+    var i: usize = 0;
+    var j: usize = 0;
+    while (true) {
+        while (i < a.len and a[i] == '&') i += 1;
+        while (j < b.len and b[j] == '&') j += 1;
+        if (i == a.len or j == b.len) return i == a.len and j == b.len;
+        if (a[i] != b[j]) return false;
+        i += 1;
+        j += 1;
+    }
+}
+
 /// A line between items.
 pub const Divider = struct {
     widget: Widget,
