@@ -71,6 +71,8 @@ rows: u16 = 24,
 /// In characters.
 tab_size: u8 = 8,
 picture: Surface = .{},
+/// How many more pixels the picture should have moved up. Between -0.5 and 0.5.
+behind: f32 = 0,
 look: Look = .{},
 /// Where the next character goes, in the picture.
 x: f32 = margin,
@@ -141,19 +143,34 @@ fn area(a: *const AnsiWidget) Error!Widget.Size {
     return .{ .w = @max(1, r.w), .h = @max(1, r.h) };
 }
 
-/// The picture never shrinks, so that nothing is lost when the window does.
+/// The picture never shrinks, so that nothing is lost when the window does. On a screen
+/// with another scale it is stretched, and only what is written later is sharp.
 fn ready(a: *AnsiWidget) Error!void {
     const size = try a.area();
     const old = &a.picture;
-    const wide: u32 = @max(old.width, @as(u32, @intCast(size.w)));
-    const high: u32 = @max(old.height, @as(u32, @intCast(size.h)));
-    if (wide == old.width and high == old.height) return;
-    var new: Surface = .{};
+    const scale = app.scaleOf(a.widget.topWindow());
+    const has = a.everything();
+    const wide = Surface.count(@max(has.w, size.w), scale);
+    const high = Surface.count(@max(has.h, size.h), scale);
+    if (scale == old.scale and wide <= old.width and high <= old.height) return;
+    var new: Surface = .{ .scale = scale };
+    errdefer new.deinit(app.gpa);
     try new.resize(app.gpa, wide, high);
     @memset(new.pixels, a.widget.style.get(.color).pixel());
-    for (0..old.height) |row| @memcpy(new.pixels[row * wide ..][0..old.width], old.pixels[row * old.width ..][0..old.width]);
+    {
+        var c: Canvas = .init(app.gpa, &new, &app.fonts);
+        defer c.deinit();
+        c.drawSurface(old, 0, 0);
+    }
     old.deinit(app.gpa);
     a.picture = new;
+    a.behind = 0;
+}
+
+/// All of the picture, in units.
+fn everything(a: *const AnsiWidget) Rectangle {
+    const u: @import("platform.zig").Units = .{ .scale = a.picture.scale };
+    return .sized(u.lengthBack(@intCast(a.picture.width)), u.lengthBack(@intCast(a.picture.height)));
 }
 
 fn layout(w: *Widget) Error!void {
@@ -165,6 +182,7 @@ fn draw(w: *Widget, c: *Canvas) Error!void {
     const a = from(w);
     try w.drawBox(c);
     const r = inside(w);
+    if (!r.isEmpty()) try a.ready();
     try c.pushClip(r);
     defer c.popClip();
     c.color = w.style.get(.color);
@@ -188,7 +206,7 @@ pub fn canvas(a: *AnsiWidget) Error!Canvas {
 pub fn clear(a: *AnsiWidget) Error!void {
     var c = try a.canvas();
     defer c.deinit();
-    a.erase(&c, a.picture.bounds());
+    a.erase(&c, a.everything());
     a.home();
     a.widget.redraw();
 }
@@ -304,7 +322,7 @@ fn put(a: *AnsiWidget, c: *Canvas, byte: u8) Error!void {
     }
     switch (byte) {
         27 => a.reading = .escape,
-        '\n' => try a.newLine(c),
+        '\n' => try a.newLine(),
         '\r' => {
             a.x = margin;
             a.returned = true;
@@ -315,7 +333,7 @@ fn put(a: *AnsiWidget, c: *Canvas, byte: u8) Error!void {
         },
         8 => a.x = @max(margin, a.x - try a.cell()),
         12 => {
-            a.erase(c, a.picture.bounds());
+            a.erase(c, a.everything());
             a.home();
         },
         ' '...'~' => try a.show(c, byte),
@@ -328,7 +346,7 @@ fn show(a: *AnsiWidget, c: *Canvas, code: u21) Error!void {
     c.size = a.textSize();
     const size = try a.area();
     const wide = try app.fonts.advance(c.font, c.size, code);
-    if (a.x + wide > @as(f32, @floatFromInt(size.w - margin)) and a.x > margin) try a.newLine(c);
+    if (a.x + wide > @as(f32, @floatFromInt(size.w - margin)) and a.x > margin) try a.newLine();
     const height = try a.lineHeight();
     a.tallest = @max(a.tallest, height);
     if (a.returned) {
@@ -350,7 +368,7 @@ fn show(a: *AnsiWidget, c: *Canvas, code: u21) Error!void {
     a.x += wide;
 }
 
-fn newLine(a: *AnsiWidget, c: *Canvas) Error!void {
+fn newLine(a: *AnsiWidget) Error!void {
     const height = try a.lineHeight();
     a.x = margin;
     a.returned = false;
@@ -362,9 +380,13 @@ fn newLine(a: *AnsiWidget, c: *Canvas) Error!void {
     const by = @min(@divTrunc(over + height - 1, height) * height, a.y);
     a.y -= by;
     const p = &a.picture;
-    const skipped = @as(usize, @intCast(by)) * p.width;
-    if (skipped < p.pixels.len) @memmove(p.pixels[0 .. p.pixels.len - skipped], p.pixels[skipped..]);
-    a.erase(c, .init(0, @as(i32, @intCast(p.height)) - by, @intCast(p.width), by));
+    // If it is no whole number, the rest has to come later, or old lines would drift away.
+    const exact = @as(f32, @floatFromInt(by)) * p.scale + a.behind;
+    const moved: usize = @intFromFloat(@max(0, @round(exact)));
+    a.behind = std.math.clamp(exact - @round(exact), -0.5, 0.5);
+    const skipped = @min(moved * p.width, p.pixels.len);
+    @memmove(p.pixels[0 .. p.pixels.len - skipped], p.pixels[skipped..]);
+    @memset(p.pixels[p.pixels.len - skipped ..], a.background().pixel());
 }
 
 fn run(a: *AnsiWidget, c: *Canvas, s: Sequence, command: u8) Error!void {
@@ -392,7 +414,7 @@ fn run(a: *AnsiWidget, c: *Canvas, s: Sequence, command: u8) Error!void {
             });
         },
         'J' => {
-            const all = a.picture.bounds();
+            const all = a.everything();
             const below = a.y + height;
             switch (first) {
                 0 => {

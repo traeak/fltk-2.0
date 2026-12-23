@@ -355,10 +355,11 @@ const Part = struct {
         try w.drawBox(c);
         const r = p.inside();
         if (r.w <= 0 or r.h <= 0) return;
-        const pixels = try app.gpa.alloc([4]u8, @as(usize, @intCast(r.w)) * @as(usize, @intCast(r.h)));
+        const d = c.transform(r);
+        const pixels = try app.gpa.alloc([4]u8, @as(usize, @intCast(d.w)) * @as(usize, @intCast(d.h)));
         defer app.gpa.free(pixels);
-        p.fill(pixels, @intCast(r.w), @intCast(r.h));
-        c.drawImage(std.mem.sliceAsBytes(pixels), @intCast(r.w), r.x, r.y);
+        p.fill(pixels, @intCast(d.w), @intCast(d.h));
+        c.drawImageIn(std.mem.sliceAsBytes(pixels), @intCast(d.w), r);
 
         const k = p.chooser();
         const y = place(1 - switch (p.what) {

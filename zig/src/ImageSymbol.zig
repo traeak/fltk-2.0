@@ -15,6 +15,9 @@ const ImageSymbol = @This();
 
 symbol: Symbol = .{ .vtable = &.{ .draw = draw, .measure = measure } },
 image: images.Image,
+/// Pixels of the picture per unit. With 2 it is shown half as large, and all of its
+/// pixels can be seen on a screen that has twice as many.
+density: f32 = 1,
 
 /// PNG, GIF or JPEG.
 pub fn init(gpa: std.mem.Allocator, bytes: []const u8) images.Error!ImageSymbol {
@@ -34,13 +37,20 @@ fn from(s: *const Symbol) *const ImageSymbol {
 }
 
 fn measure(s: *const Symbol, _: Symbol.Size) Symbol.Size {
-    const i = from(s).image;
-    return .{ .w = @intCast(i.width), .h = @intCast(i.height) };
+    const self = from(s);
+    if (self.density == 1) return .{ .w = @intCast(self.image.width), .h = @intCast(self.image.height) };
+    return .{ .w = self.units(self.image.width), .h = self.units(self.image.height) };
 }
 
 fn draw(s: *const Symbol, c: *Canvas, r: Rectangle) Canvas.Error!void {
-    const i = from(s).image;
+    const self = from(s);
+    const i = self.image;
     try c.pushClip(r);
     defer c.popClip();
-    c.drawImage(i.rgba, i.width, r.x, r.y);
+    const size = measure(s, .{ .w = r.w, .h = r.h });
+    c.drawImageIn(i.rgba, i.width, .init(r.x, r.y, size.w, size.h));
+}
+
+fn units(i: *const ImageSymbol, pixels: u32) i32 {
+    return @max(1, @as(i32, @intFromFloat(@round(@as(f32, @floatFromInt(pixels)) / i.density))));
 }

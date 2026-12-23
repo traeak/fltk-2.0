@@ -3,7 +3,8 @@
 // Licensed under the FLTK Library License (GNU LGPL v2 with exceptions);
 // see COPYING at the top of the repository.
 
-//! A software framebuffer. Pixels are 0x00RRGGBB.
+//! A software framebuffer. Pixels are 0x00RRGGBB. Everything here is in pixels, but a
+//! Canvas draws on it in units.
 
 const std = @import("std");
 const Rectangle = @import("geometry.zig").Rectangle;
@@ -12,6 +13,8 @@ const Surface = @This();
 width: u32 = 0,
 height: u32 = 0,
 pixels: []u32 = &.{},
+/// Pixels per unit.
+scale: f32 = 1,
 /// What has changed since the backend last showed it.
 dirty: Rectangle = .{},
 
@@ -20,13 +23,19 @@ pub fn deinit(s: *Surface, gpa: std.mem.Allocator) void {
     s.* = .{};
 }
 
+/// How many pixels something of this size covers. Matches where a Canvas ends it.
+pub fn count(units: i32, scale: f32) u32 {
+    const nudge: f32 = if (scale == 1) 0 else 1.0 / 256.0;
+    return @intFromFloat(@max(1, @floor(@as(f32, @floatFromInt(units)) * scale + 0.5 + nudge)));
+}
+
 /// The contents are undefined afterwards.
 pub fn resize(s: *Surface, gpa: std.mem.Allocator, width: u32, height: u32) !void {
     if (s.width == width and s.height == height) return;
     const pixels = try gpa.alloc(u32, @as(usize, width) * height);
     gpa.free(s.pixels);
     @memset(pixels, 0);
-    s.* = .{ .width = width, .height = height, .pixels = pixels };
+    s.* = .{ .width = width, .height = height, .pixels = pixels, .scale = s.scale };
     s.dirty = s.bounds();
 }
 

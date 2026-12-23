@@ -5,6 +5,10 @@
 
 //! Draws into a Surface: the equivalent of fltk/draw.h, but with its state in
 //! an object instead of globals.
+//!
+//! Coordinates are in units, which are pixels only if the surface has a scale of 1.
+//! Rectangles that touch each other also do so on the surface, whatever its scale
+//! is; for that some lines may be a pixel wider than others.
 
 const std = @import("std");
 const Surface = @import("Surface.zig");
@@ -22,6 +26,8 @@ pub const Point = Raster.Point;
 gpa: std.mem.Allocator,
 surface: *Surface,
 fonts: *text_fonts.Fonts,
+/// Pixels per unit, from the surface. Also part of the matrix.
+density: f32 = 1,
 /// In surface coordinates.
 clip: Rectangle,
 clips: std.ArrayList(Rectangle) = .empty,
@@ -35,7 +41,7 @@ background: Color = .white,
 flags: Flags = .{},
 font: text_fonts.Font = .helvetica,
 size: f32 = 12,
-/// Zero gives lines that are one pixel wide and not antialiased.
+/// Zero gives lines that are one unit wide, and not antialiased at a scale of 1.
 line_width: f32 = 0,
 /// Leaves out the line below the shortcut letter in labels.
 hide_shortcuts: bool = false,
@@ -74,7 +80,14 @@ pub const Matrix = struct {
 };
 
 pub fn init(gpa: std.mem.Allocator, surface: *Surface, font_store: *text_fonts.Fonts) Canvas {
-    return .{ .gpa = gpa, .surface = surface, .fonts = font_store, .clip = surface.bounds() };
+    return .{
+        .gpa = gpa,
+        .surface = surface,
+        .fonts = font_store,
+        .density = surface.scale,
+        .clip = surface.bounds(),
+        .matrix = .{ .a = surface.scale, .d = surface.scale },
+    };
 }
 
 pub fn deinit(c: *Canvas) void {
@@ -111,9 +124,15 @@ pub fn rotate(c: *Canvas, degrees: f32) void {
 pub fn transform(c: *const Canvas, r: Rectangle) Rectangle {
     const p = c.matrix.apply(@floatFromInt(r.x), @floatFromInt(r.y));
     const q = c.matrix.apply(@floatFromInt(r.right()), @floatFromInt(r.bottom()));
-    const x = round(@min(p.x, q.x));
-    const y = round(@min(p.y, q.y));
-    return .init(x, y, round(@max(p.x, q.x)) - x, round(@max(p.y, q.y)) - y);
+    const x = c.snap(@min(p.x, q.x));
+    const y = c.snap(@min(p.y, q.y));
+    return .init(x, y, c.snap(@max(p.x, q.x)) - x, c.snap(@max(p.y, q.y)) - y);
+}
+
+/// The matrix is a sum that is not exact, so what is in the middle between two pixels
+/// needs a push to always go to the same one.
+fn snap(c: *const Canvas, v: f32) i32 {
+    return if (c.density == 1) round(v) else round(v + 1.0 / 256.0);
 }
 
 fn round(v: f32) i32 {
@@ -171,7 +190,7 @@ fn touch(c: *Canvas, r: Rectangle) void {
     c.surface.dirty = c.surface.dirty.merge(r);
 }
 
-/// The outermost pixels of the rectangle.
+/// The outermost units of the rectangle.
 pub fn strokeRect(c: *Canvas, r: Rectangle) void {
     if (r.isEmpty()) return;
     const x = r.right() - 1;
@@ -182,18 +201,34 @@ pub fn strokeRect(c: *Canvas, r: Rectangle) void {
     c.drawLine(x, r.y, x, y);
 }
 
-/// One pixel wide, both ends included.
+/// One unit wide, both ends included.
 pub fn drawLine(c: *Canvas, x0: i32, y0: i32, x1: i32, y1: i32) void {
     const p = c.matrix.apply(@floatFromInt(x0), @floatFromInt(y0));
     const q = c.matrix.apply(@floatFromInt(x1), @floatFromInt(y1));
-    c.thinLine(round(p.x), round(p.y), round(q.x), round(q.y));
+    c.thinLine(p, q);
 }
 
-fn thinLine(c: *Canvas, x0: i32, y0: i32, x1: i32, y1: i32) void {
+/// How many pixels the dots of focusRect() have.
+fn thickness(c: *const Canvas) i32 {
+    return @max(1, round(c.density));
+}
+
+fn thinLine(c: *Canvas, p: Point, q: Point) void {
+    const x0 = c.snap(p.x);
+    const y0 = c.snap(p.y);
+    const x1 = c.snap(q.x);
+    const y1 = c.snap(q.y);
     if (x0 == x1 or y0 == y1) {
         const x = @min(x0, x1);
         const y = @min(y0, y1);
-        return c.fillDevice(.init(x, y, @max(x0, x1) - x + 1, @max(y0, y1) - y + 1));
+        const right = c.snap(@max(p.x, q.x) + c.density);
+        const bottom = c.snap(@max(p.y, q.y) + c.density);
+        return c.fillDevice(.init(x, y, @max(1, right - x), @max(1, bottom - y)));
+    }
+    // Blocks of several pixels would look like stairs.
+    if (c.density != 1) {
+        const half = c.density / 2;
+        if (c.thickLine(.{ .x = p.x + half, .y = p.y + half }, .{ .x = q.x + half, .y = q.y + half }, c.density)) |_| return else |_| {}
     }
     const dx: i32 = @intCast(@abs(x1 - x0));
     const dy: i32 = -@as(i32, @intCast(@abs(y1 - y0)));
@@ -222,13 +257,14 @@ pub fn focusRect(c: *Canvas, r: Rectangle) void {
     const d = c.transform(r);
     if (d.isEmpty()) return;
     const v = d.intersect(c.clip);
+    const dot = c.thickness();
     var y = v.y;
     while (y < v.bottom()) : (y += 1) {
-        const edge = y == d.y or y == d.bottom() - 1;
+        const edge = y < d.y + dot or y >= d.bottom() - dot;
         for (c.surface.row(v.x, y, v.w), 0..) |*p, i| {
             const x = v.x + @as(i32, @intCast(i));
-            if (!edge and x != d.x and x != d.right() - 1) continue;
-            if ((x - d.x + y - d.y) & 1 == 0) p.* ^= 0xffffff;
+            if (!edge and x >= d.x + dot and x < d.right() - dot) continue;
+            if ((@divTrunc(x - d.x, dot) + @divTrunc(y - d.y, dot)) & 1 == 0) p.* ^= 0xffffff;
         }
     }
     c.touch(v);
@@ -351,19 +387,20 @@ fn strokeParts(c: *Canvas, close: bool) Error!void {
             if (i + 1 == points.len and !close) break;
             const q = points[(i + 1) % points.len];
             if (c.line_width == 0) {
-                c.thinLine(round(p.x), round(p.y), round(q.x), round(q.y));
+                c.thinLine(p, q);
             } else {
-                try c.thickLine(p, q);
+                try c.thickLine(p, q, c.line_width * c.density);
             }
         }
     }
 }
 
-fn thickLine(c: *Canvas, p: Point, q: Point) Error!void {
+fn thickLine(c: *Canvas, p: Point, q: Point, width: f32) Error!void {
     const length = std.math.hypot(q.x - p.x, q.y - p.y);
     if (length == 0) return;
-    const x = (q.x - p.x) / length * c.line_width / 2;
-    const y = (q.y - p.y) / length * c.line_width / 2;
+    const half = width / 2;
+    const x = (q.x - p.x) / length * half;
+    const y = (q.y - p.y) / length * half;
     const corners = [_]Point{
         .{ .x = p.x - y, .y = p.y + x }, .{ .x = q.x - y, .y = q.y + x },
         .{ .x = q.x + y, .y = q.y - x }, .{ .x = p.x + y, .y = p.y - x },
@@ -381,18 +418,20 @@ pub fn textWidth(c: *Canvas, text: []const u8) Error!f32 {
     return c.fonts.width(c.font, c.size, text);
 }
 
-/// The left end of the baseline goes at x,y. The matrix only moves text.
+/// The left end of the baseline goes at x,y. The matrix only moves text, its size
+/// follows the scale of the surface.
 pub fn drawText(c: *Canvas, text: []const u8, x: f32, y: f32) Error!void {
     const origin = c.matrix.apply(x, y);
     var pen = origin.x;
     const baseline = round(origin.y);
     const pixel = c.color.pixel();
+    const size = c.size * c.density;
     var it: text_fonts.Codepoints = .{ .bytes = text };
     while (it.next()) |codepoint| {
         if (codepoint < ' ') continue;
         const quarters = round(pen * 4);
-        const glyph = try c.fonts.glyphBitmap(c.font, c.size, codepoint, @intCast(quarters & 3));
-        pen += try c.fonts.advance(c.font, c.size, codepoint);
+        const glyph = try c.fonts.glyphBitmap(c.font, size, codepoint, @intCast(quarters & 3));
+        pen += try c.fonts.advance(c.font, size, codepoint);
         const all: Rectangle = .init(
             (quarters >> 2) + glyph.left,
             baseline + glyph.top,
@@ -413,10 +452,20 @@ pub fn drawText(c: *Canvas, text: []const u8, x: f32, y: f32) Error!void {
 
 // Images
 
-/// Copies all of the other one. Not scaled.
+/// Shows all of the other one, with the same size in units.
 pub fn drawSurface(c: *Canvas, other: *const Surface, x: i32, y: i32) void {
-    const at = c.transform(.init(x, y, 1, 1));
-    const all: Rectangle = .init(at.x, at.y, @intCast(other.width), @intCast(other.height));
+    if (other.pixels.len == 0) return;
+    const p = c.matrix.apply(@floatFromInt(x), @floatFromInt(y));
+    const zoom = c.density / other.scale;
+    const left = c.snap(p.x);
+    const top = c.snap(p.y);
+    if (zoom != 1) return c.sample(SurfacePixels{ .surface = other }, .init(
+        left,
+        top,
+        @max(1, c.snap(p.x + zoom * @as(f32, @floatFromInt(other.width))) - left),
+        @max(1, c.snap(p.y + zoom * @as(f32, @floatFromInt(other.height))) - top),
+    ));
+    const all: Rectangle = .init(left, top, @intCast(other.width), @intCast(other.height));
     const v = all.intersect(c.clip);
     if (v.isEmpty()) return;
     var row = v.y;
@@ -427,11 +476,21 @@ pub fn drawSurface(c: *Canvas, other: *const Surface, x: i32, y: i32) void {
     c.touch(v);
 }
 
-/// Four bytes per pixel, alpha not premultiplied. Not scaled.
+/// Four bytes per pixel, alpha not premultiplied. Each pixel is one unit large.
 pub fn drawImage(c: *Canvas, rgba: []const u8, width: u32, x: i32, y: i32) void {
     if (width == 0) return;
-    const at = c.transform(.init(x, y, 1, 1));
-    const all: Rectangle = .init(at.x, at.y, @intCast(width), @intCast(rgba.len / 4 / width));
+    c.drawImageIn(rgba, width, .init(x, y, @intCast(width), @intCast(rgba.len / 4 / width)));
+}
+
+/// Fills the rectangle with it. To avoid scaling give it as many pixels as
+/// transform() says.
+pub fn drawImageIn(c: *Canvas, rgba: []const u8, width: u32, r: Rectangle) void {
+    if (width == 0 or rgba.len < 4 * @as(usize, width) or r.isEmpty()) return;
+    const height: u32 = @intCast(rgba.len / 4 / width);
+    const all = c.transform(r);
+    if (all.w != width or all.h != height) {
+        return c.sample(ImagePixels{ .rgba = rgba, .width = width, .height = height }, all);
+    }
     const v = all.intersect(c.clip);
     if (v.isEmpty()) return;
     var row = v.y;
@@ -440,6 +499,83 @@ pub fn drawImage(c: *Canvas, rgba: []const u8, width: u32, x: i32, y: i32) void 
         for (c.surface.row(v.x, row, v.w), 0..) |*p, i| {
             const s = rgba[4 * (from + i) ..][0..4];
             Surface.blend(p, @as(u32, s[0]) << 16 | @as(u32, s[1]) << 8 | s[2], s[3]);
+        }
+    }
+    c.touch(v);
+}
+
+const ImagePixels = struct {
+    rgba: []const u8,
+    width: u32,
+    height: u32,
+    fn size(s: ImagePixels) [2]u32 {
+        return .{ s.width, s.height };
+    }
+    fn get(s: ImagePixels, x: usize, y: usize) [4]u32 {
+        const p = s.rgba[4 * (y * s.width + x) ..][0..4];
+        return .{ p[0], p[1], p[2], p[3] };
+    }
+};
+const SurfacePixels = struct {
+    surface: *const Surface,
+    fn size(s: SurfacePixels) [2]u32 {
+        return .{ s.surface.width, s.surface.height };
+    }
+    fn get(s: SurfacePixels, x: usize, y: usize) [4]u32 {
+        const p = s.surface.pixels[y * s.surface.width + x];
+        return .{ p >> 16 & 0xff, p >> 8 & 0xff, p & 0xff, 255 };
+    }
+};
+
+/// Between which two pixels something is, and how near the second, in 1/256.
+const Between = struct {
+    first: usize,
+    second: usize,
+    part: u32,
+
+    fn at(place: i32, places: i32, count: u32) Between {
+        const v = (@as(f32, @floatFromInt(place)) + 0.5) * @as(f32, @floatFromInt(count)) / @as(f32, @floatFromInt(places)) - 0.5;
+        const last: f32 = @floatFromInt(count - 1);
+        const low = std.math.clamp(@floor(v), 0, last);
+        return .{
+            .first = @intFromFloat(low),
+            .second = @intFromFloat(@min(low + 1, last)),
+            .part = @intFromFloat(std.math.clamp(v - low, 0, 1) * 256),
+        };
+    }
+};
+
+/// Mixes the four pixels around each place. `all` is in surface coordinates.
+fn sample(c: *Canvas, from: anytype, all: Rectangle) void {
+    const v = all.intersect(c.clip);
+    if (v.isEmpty()) return;
+    const width, const height = from.size();
+    var y = v.y;
+    while (y < v.bottom()) : (y += 1) {
+        const down: Between = .at(y - all.y, all.h, height);
+        for (c.surface.row(v.x, y, v.w), 0..) |*out, i| {
+            const across: Between = .at(v.x + @as(i32, @intCast(i)) - all.x, all.w, width);
+            const corners = [4][4]u32{
+                from.get(across.first, down.first),
+                from.get(across.second, down.first),
+                from.get(across.first, down.second),
+                from.get(across.second, down.second),
+            };
+            const weights = [4]u32{
+                (256 - across.part) * (256 - down.part), across.part * (256 - down.part),
+                (256 - across.part) * down.part,         across.part * down.part,
+            };
+            // The color of what is transparent does not count.
+            var alpha: u64 = 0;
+            var color: [3]u64 = @splat(0);
+            for (corners, weights) |p, weight| {
+                const a = @as(u64, weight) * p[3];
+                alpha += a;
+                for (&color, p[0..3]) |*sum, part| sum.* += a * part;
+            }
+            if (alpha == 0) continue;
+            for (&color) |*sum| sum.* = (sum.* + alpha / 2) / alpha;
+            Surface.blend(out, @intCast(color[0] << 16 | color[1] << 8 | color[2]), @intCast((alpha + 32768) >> 16));
         }
     }
     c.touch(v);

@@ -30,12 +30,17 @@ pub const Options = struct {
     backend: ?platform.Backend = null,
     /// Absolute paths, searched before the system's fonts.
     font_dirs: []const []const u8 = &.{},
+    /// Pixels per unit, instead of what the system says. The user can also set
+    /// FLTK_SCALING_FACTOR in the environment, which goes before this.
+    scale: ?f32 = null,
 };
 
 pub var gpa: std.mem.Allocator = undefined;
 pub var io: std.Io = undefined;
 pub var fonts: Fonts = undefined;
 pub var backend: platform.Backend = undefined;
+/// From the options or the environment, for backends.
+pub var forced_scale: ?f32 = null;
 
 /// The current event.
 pub var current: event.State = .{};
@@ -91,6 +96,7 @@ var last_push: Push = .{};
 pub fn init(allocator: std.mem.Allocator, io_: std.Io, options: Options) InitError!void {
     gpa = allocator;
     io = io_;
+    forced_scale = if (wantedScale() orelse options.scale) |v| std.math.clamp(v, 1, largest_scale) else null;
     fonts = try .init(gpa, io, options.font_dirs);
     errdefer fonts.deinit();
     backend = options.backend orelse switch (default_backend) {
@@ -121,6 +127,22 @@ pub fn init(allocator: std.mem.Allocator, io_: std.Io, options: Options) InitErr
     drag = null;
     drop_target = null;
     drop_found = null;
+}
+
+const largest_scale = 16;
+
+fn wantedScale() ?f32 {
+    if (!@import("builtin").link_libc) return null;
+    const v = std.fmt.parseFloat(f32, std.mem.span(std.c.getenv("FLTK_SCALING_FACTOR") orelse return null)) catch return null;
+    return if (std.math.isFinite(v) and v > 0) v else null;
+}
+
+/// How many pixels a unit has in this window. Only matters for drawing into a Surface
+/// of your own. If the window is not shown yet, or null, it is what new ones get.
+pub fn scaleOf(window: ?*const Window) f32 {
+    const call = backend.vtable.scale orelse return 1;
+    const v = call(backend.context, if (window) |w| w.handle else null);
+    return if (std.math.isFinite(v)) std.math.clamp(v, 1, largest_scale) else 1;
 }
 
 /// Destroy all windows first.

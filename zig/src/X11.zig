@@ -25,6 +25,8 @@ visual: *x.Visual,
 depth: c_int,
 gc: x.GC,
 atoms: Atoms,
+/// The same for all windows.
+units: platform.Units,
 /// Written to by wake().
 pipe: [2]std.c.fd_t,
 shown: std.ArrayList(Shown) = .empty,
@@ -49,7 +51,8 @@ shape_function: ?*const x.ShapeCombineMask = null,
 /// Made when they are first needed.
 cursors: std.EnumArray(platform.Cursor, x.Id) = .initFill(0),
 
-const Shown = struct { id: x.Id, window: *Window, kind: platform.Kind };
+/// The rectangle is as the toolkit knows it.
+const Shown = struct { id: x.Id, window: *Window, kind: platform.Kind, rect: Rectangle };
 
 /// Text that arrives, maybe in pieces.
 const Transfer = struct {
@@ -153,6 +156,7 @@ pub fn create(gpa: std.mem.Allocator) app.InitError!platform.Backend {
     _ = x.XSelectInput(display, clip_window, x.PropertyChangeMask);
 
     b.* = .{
+        .units = .{ .scale = app.forced_scale orelse systemScale(display) },
         .clip_window = clip_window,
         .gpa = gpa,
         .display = display,
@@ -171,6 +175,7 @@ pub fn create(gpa: std.mem.Allocator) app.InitError!platform.Backend {
         .setTitle = setTitle,
         .setLimits = setLimits,
         .setRect = setRect,
+        .scale = scaleOf,
         .present = present,
         .setClipboard = setClipboard,
         .requestClipboard = requestClipboard,
@@ -182,6 +187,19 @@ pub fn create(gpa: std.mem.Allocator) app.InitError!platform.Backend {
         .wait = wait,
         .wake = wake,
     } };
+}
+
+/// Desktops with a scale set this for programs that have to do it themselves.
+fn systemScale(display: *x.Display) f32 {
+    const text = x.XGetDefault(display, "Xft", "dpi") orelse return 1;
+    const dpi = std.fmt.parseFloat(f32, std.mem.trim(u8, std.mem.span(text), " \t")) catch return 1;
+    if (!std.math.isFinite(dpi)) return 1;
+    // Some have the real density of the screen, which is not meant as a scale.
+    return std.math.clamp(@round(dpi / 96 * 4) / 4, 1, 8);
+}
+
+fn scaleOf(context: *anyopaque, _: ?platform.Handle) f32 {
+    return from(context).units.scale;
 }
 
 fn ignoreError(_: *x.Display, _: *anyopaque) callconv(.c) c_int {
@@ -223,10 +241,10 @@ fn createWindow(context: *anyopaque, options: platform.Options) Error!platform.H
     const id = x.XCreateWindow(
         b.display,
         b.root,
-        if (options.position) |p| p.x else 0,
-        if (options.position) |p| p.y else 0,
-        size(r.w),
-        size(r.h),
+        if (options.position) |p| b.units.place(p.x) else 0,
+        if (options.position) |p| b.units.place(p.y) else 0,
+        size(b.units.length(r.w)),
+        size(b.units.length(r.h)),
         0,
         b.depth,
         x.InputOutput,
@@ -235,7 +253,7 @@ fn createWindow(context: *anyopaque, options: platform.Options) Error!platform.H
         &attributes,
     );
     if (id == 0) return error.BackendFailed;
-    b.shown.appendAssumeCapacity(.{ .id = id, .window = options.window, .kind = options.kind });
+    b.shown.appendAssumeCapacity(.{ .id = id, .window = options.window, .kind = options.kind, .rect = r });
 
     _ = x.XSetWMProtocols(b.display, id, &b.atoms.WM_DELETE_WINDOW, 1);
     if (managed) {
@@ -318,7 +336,8 @@ fn setLimits(context: *anyopaque, handle: platform.Handle, limits: platform.Size
     from(context).writeLimits(@backingInt(handle), limits, false);
 }
 
-fn writeLimits(b: *X11, id: x.Id, limits: platform.SizeLimits, positioned: bool) void {
+fn writeLimits(b: *X11, id: x.Id, given: platform.SizeLimits, positioned: bool) void {
+    const limits = b.units.limits(given);
     var hints: x.SizeHints = .{
         .flags = x.PMinSize,
         .min_width = @max(1, limits.min_w),
@@ -334,7 +353,20 @@ fn writeLimits(b: *X11, id: x.Id, limits: platform.SizeLimits, positioned: bool)
 }
 
 fn setRect(context: *anyopaque, handle: platform.Handle, r: Rectangle) void {
-    _ = x.XMoveResizeWindow(from(context).display, @backingInt(handle), r.x, r.y, size(r.w), size(r.h));
+    const b = from(context);
+    const id = @backingInt(handle);
+    const u = b.units;
+    const s = for (b.shown.items) |*s| {
+        if (s.id == id) break s;
+    } else return;
+    const stays = u.scale != 1 and r.x == s.rect.x and r.y == s.rect.y;
+    s.rect = r;
+    // It may be between two units, and should not jump to one.
+    if (stays) {
+        _ = x.XResizeWindow(b.display, id, size(u.length(r.w)), size(u.length(r.h)));
+    } else {
+        _ = x.XMoveResizeWindow(b.display, id, u.place(r.x), u.place(r.y), size(u.length(r.w)), size(u.length(r.h)));
+    }
 }
 
 fn present(context: *anyopaque, handle: platform.Handle, surface: *const Surface, r: Rectangle) Error!void {
@@ -404,7 +436,7 @@ fn dispatch(b: *X11, e: *x.Event) void {
         else => {},
     }
     const incoming: platform.Incoming = switch (e.type) {
-        x.Expose => .{ .expose = .init(e.expose.x, e.expose.y, e.expose.width, e.expose.height) },
+        x.Expose => .{ .expose = b.units.areaBack(.init(e.expose.x, e.expose.y, e.expose.width, e.expose.height)) },
         x.ConfigureNotify => configure: {
             // Several may be waiting, and they are relative to the frame that
             // the window manager made. Ask for the final place instead.
@@ -414,7 +446,12 @@ fn dispatch(b: *X11, e: *x.Event) void {
             var top: c_int = 0;
             var child: x.Id = 0;
             _ = x.XTranslateCoordinates(b.display, shown.id, b.root, 0, 0, &left, &top, &child);
-            break :configure .{ .rect = .init(left, top, last.configure.width, last.configure.height) };
+            const u = b.units;
+            const r: Rectangle = .init(u.placeBack(left), u.placeBack(top), u.lengthBack(last.configure.width), u.lengthBack(last.configure.height));
+            for (b.shown.items) |*s| if (s.id == shown.id) {
+                s.rect = r;
+            };
+            break :configure .{ .rect = r };
         },
         x.ClientMessage => message: {
             const is_close = e.client.message_type == b.atoms.WM_PROTOCOLS and
@@ -433,11 +470,11 @@ fn dispatch(b: *X11, e: *x.Event) void {
             for (0..256) |i| b.keys_down.setValue(i, held[i / 8] >> @intCast(i % 8) & 1 != 0);
             break :focus if (e.type == x.FocusIn) .focus_in else .focus_out;
         },
-        x.EnterNotify => .{ .pointer_enter = at(e.crossing.x, e.crossing.y, e.crossing.state) },
+        x.EnterNotify => .{ .pointer_enter = b.at(e.crossing.x, e.crossing.y, e.crossing.state) },
         x.LeaveNotify => if (e.crossing.detail == x.NotifyInferior) return else .pointer_leave,
-        x.MotionNotify => .{ .pointer_move = at(e.motion.x, e.motion.y, e.motion.state) },
+        x.MotionNotify => .{ .pointer_move = b.at(e.motion.x, e.motion.y, e.motion.state) },
         x.ButtonPress, x.ButtonRelease => press: {
-            const p = at(e.button.x, e.button.y, e.button.state);
+            const p = b.at(e.button.x, e.button.y, e.button.state);
             const down = e.type == x.ButtonPress;
             const button: event.Button = switch (e.button.button) {
                 1 => .left,
@@ -636,7 +673,9 @@ fn drag(context: *anyopaque, what: platform.Drag) Error!platform.Below {
             _ = x.XSetSelectionOwner(b.display, b.atoms.XdndSelection, b.clip_window, b.time);
         },
         .move => |p| {
-            const target = switch (b.windowBelow(p.x, p.y)) {
+            const px = b.units.place(p.x);
+            const py = b.units.place(p.y);
+            const target = switch (b.windowBelow(px, py)) {
                 .own => |window| {
                     b.leaveTarget();
                     return .{ .window = window };
@@ -655,8 +694,8 @@ fn drag(context: *anyopaque, what: platform.Drag) Error!platform.Below {
                 });
             }
             if (target == 0) return .{ .elsewhere = false };
-            o.x = p.x;
-            o.y = p.y;
+            o.x = px;
+            o.y = py;
             o.moved = true;
             if (!o.waiting) b.sendPosition();
         },
@@ -753,8 +792,8 @@ fn dispatchDrag(b: *X11, shown: Shown, m: *const x.ClientMessageEvent) void {
     if (kind == b.atoms.XdndPosition) {
         const r = shown.window.widget().rect;
         const place = m.data[2];
-        d.x = @as(i16, @truncate(place >> 16)) - r.x;
-        d.y = @as(i16, @truncate(place)) - r.y;
+        d.x = b.units.pointBack(@floatFromInt(@as(i16, @truncate(place >> 16)))) - r.x;
+        d.y = b.units.pointBack(@floatFromInt(@as(i16, @truncate(place)))) - r.y;
         const dragged: event.Dragged = if (d.type == b.atoms.@"text/uri-list") .files else .text;
         const accepted = d.type != 0 and app.dragOver(shown.window, d.x, d.y, dragged);
         // The 2 asks for all positions, not only those outside of the rectangle.
@@ -936,11 +975,12 @@ const CursorPicture = struct {
 fn screenAt(context: *anyopaque, _: i32, _: i32) Rectangle {
     const b = from(context);
     const n = x.XDefaultScreen(b.display);
-    return .sized(x.XDisplayWidth(b.display, n), x.XDisplayHeight(b.display, n));
+    const u = b.units;
+    return .sized(u.pointBack(@floatFromInt(x.XDisplayWidth(b.display, n))), u.pointBack(@floatFromInt(x.XDisplayHeight(b.display, n))));
 }
 
-fn at(px: c_int, py: c_int, state: c_uint) platform.Incoming.Pointer {
-    return .{ .x = px, .y = py, .modifiers = modifiers(state) };
+fn at(b: *const X11, px: c_int, py: c_int, state: c_uint) platform.Incoming.Pointer {
+    return .{ .x = b.units.pointBack(@floatFromInt(px)), .y = b.units.pointBack(@floatFromInt(py)), .modifiers = modifiers(state) };
 }
 
 fn modifiers(state: c_uint) event.Modifiers {
@@ -1322,6 +1362,8 @@ const x = struct {
     extern fn XCreateWindow(*Display, Id, c_int, c_int, c_uint, c_uint, c_uint, c_int, c_uint, *Visual, c_ulong, *SetWindowAttributes) Id;
     extern fn XDestroyWindow(*Display, Id) c_int;
     extern fn XMapRaised(*Display, Id) c_int;
+    extern fn XGetDefault(*Display, [*:0]const u8, [*:0]const u8) ?[*:0]const u8;
+    extern fn XResizeWindow(*Display, Id, c_uint, c_uint) c_int;
     extern fn XMoveResizeWindow(*Display, Id, c_int, c_int, c_uint, c_uint) c_int;
     extern fn XTranslateCoordinates(*Display, Id, Id, c_int, c_int, *c_int, *c_int, *Id) Bool;
     extern fn XStoreName(*Display, Id, [*:0]const u8) c_int;

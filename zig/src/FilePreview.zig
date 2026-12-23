@@ -154,6 +154,12 @@ fn drawSmall(c: *Canvas, image: images.Image, r: Rectangle) Error!void {
         h = r.h;
         w = @max(1, @divTrunc(iw * h, ih));
     }
+    const place: Rectangle = .init(r.x + @divTrunc(r.w - @as(i32, @intCast(w)), 2), r.y + @divTrunc(r.h - @as(i32, @intCast(h)), 2), @intCast(w), @intCast(h));
+    // As many pixels as there are, if the picture has them.
+    const d = c.transform(place);
+    if (d.w > iw or d.h > ih) return c.drawImageIn(image.rgba, image.width, place);
+    w = d.w;
+    h = d.h;
     const small = try app.gpa.alloc([4]u8, @intCast(w * h));
     defer app.gpa.free(small);
     for (small, 0..) |*pixel, i| {
@@ -161,9 +167,7 @@ fn drawSmall(c: *Canvas, image: images.Image, r: Rectangle) Error!void {
         const y = @divTrunc(@as(i64, @intCast(i)), w);
         pixel.* = average(image, @divTrunc(x * iw, w), @divTrunc(y * ih, h), @divTrunc((x + 1) * iw, w), @divTrunc((y + 1) * ih, h));
     }
-    const x = r.x + @divTrunc(r.w - @as(i32, @intCast(w)), 2);
-    const y = r.y + @divTrunc(r.h - @as(i32, @intCast(h)), 2);
-    c.drawImage(std.mem.sliceAsBytes(small), @intCast(w), x, y);
+    c.drawImageIn(std.mem.sliceAsBytes(small), @intCast(w), place);
 }
 
 /// Looks at no more than 4 by 4 places in there.

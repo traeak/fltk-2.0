@@ -34,6 +34,8 @@ pub const NinePatch = struct {
     /// size at the edges of the image.
     insets: Insets,
     is_opaque: bool,
+    /// Pixels of the picture per unit, see setDensity().
+    density: f32 = 1,
     /// Widgets are redrawn far more often than resized.
     cache: [8]Cached = @splat(.{}),
     next: usize = 0,
@@ -80,6 +82,18 @@ pub const NinePatch = struct {
         return @intCast(pieces[i].len_px);
     }
 
+    /// For a picture that was drawn larger, such as 2 if a screen with twice as many
+    /// pixels should show each of them. Its fixed parts become that much smaller. Before
+    /// making a box from it.
+    pub fn setDensity(n: *NinePatch, density: f32) void {
+        const change = n.density / density;
+        inline for (.{ "left", "right", "top", "bottom" }) |side| {
+            const v = &@field(n.insets, side);
+            v.* = @intFromFloat(@round(@as(f32, @floatFromInt(v.*)) * change));
+        }
+        n.density = density;
+    }
+
     pub fn deinit(n: *NinePatch) void {
         for (n.cache) |c| n.gpa.free(c.rgba);
         n.gpa.free(n.rgba);
@@ -88,8 +102,12 @@ pub const NinePatch = struct {
 
     pub fn draw(n: *NinePatch, c: *Canvas, r: Rectangle) Canvas.Error!void {
         if (r.isEmpty() or !c.isVisible(r)) return;
-        const w: u32 = @intCast(r.w);
-        c.drawImage(try n.scaled(w, @intCast(r.h)), w, r.x, r.y);
+        const w = n.pixels(r.w);
+        c.drawImageIn(try n.scaled(w, n.pixels(r.h)), w, r);
+    }
+
+    fn pixels(n: *const NinePatch, units: i32) u32 {
+        return @max(1, @as(u32, @intFromFloat(@round(@as(f32, @floatFromInt(units)) * n.density))));
     }
 
     fn scaled(n: *NinePatch, w: u32, h: u32) error{OutOfMemory}![]const u8 {

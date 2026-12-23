@@ -28,6 +28,8 @@ clipboards: std.EnumArray(event.Clipboard, std.ArrayList(u8)) = .initFill(.empty
 grabbed: bool = false,
 cursor: platform.Cursor = .default,
 screen_rect: Rectangle = .sized(1920, 1080),
+/// Pixels per unit.
+scale: f32 = 1,
 /// What setShape() was last called with. The pixels are ours.
 mask: platform.Mask = .{ .width = 0, .height = 0, .pixels = &.{} },
 
@@ -47,6 +49,7 @@ pub fn backend(h: *Headless) platform.Backend {
         .setTitle = setTitle,
         .setLimits = setLimits,
         .setRect = setRect,
+        .scale = scaleOf,
         .present = present,
         .setClipboard = setClipboard,
         .requestClipboard = requestClipboard,
@@ -104,6 +107,10 @@ fn setShape(context: *anyopaque, _: platform.Handle, mask: platform.Mask) Error!
 }
 fn screen(context: *anyopaque, _: i32, _: i32) Rectangle {
     return from(context).screen_rect;
+}
+
+fn scaleOf(context: *anyopaque, _: ?platform.Handle) f32 {
+    return app.forced_scale orelse from(context).scale;
 }
 
 fn create(_: *anyopaque, options: platform.Options) Error!platform.Handle {

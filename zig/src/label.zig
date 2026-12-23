@@ -76,12 +76,14 @@ pub fn drawText(c: *Canvas, text: []const u8, area: Rectangle, flags: Flags) Err
     if (text.len == 0) return;
     var layout: Layout = .init(c, flags);
     defer layout.deinit();
-    const r = c.transform(area);
+    // From here on only the place and the size of the area matter, not how the matrix
+    // scales. In units, so that lines break where measure() said.
+    const place = c.transform(area);
+    const r: Rectangle = if (c.density == 1) .sized(place.w, place.h) else .sized(units(c, place.w), units(c, place.h));
     try layout.format(text, r.w);
-    // Shapes and text are placed in whole surface pixels.
     try c.pushMatrix();
     defer c.popMatrix();
-    c.matrix = .{};
+    c.matrix = .{ .a = c.density, .d = c.density, .x = @floatFromInt(place.x), .y = @floatFromInt(place.y) };
 
     const h: i32 = @intFromFloat(layout.max_y + 0.5);
     var y = r.y;
@@ -105,7 +107,7 @@ pub fn drawText(c: *Canvas, text: []const u8, area: Rectangle, flags: Flags) Err
     const dy: f32 = @floatFromInt(y);
     for (layout.segments.items) |s| {
         const x = s.x + dx;
-        if (s.column) |k| try c.pushClip(.init(r.x + k.x, c.clip.y, k.w, c.clip.h));
+        if (s.column) |k| try c.pushClip(.init(r.x + k.x, -100_000, k.w, 200_000));
         defer if (s.column != null) c.popClip();
         switch (s.item) {
             .text => |t| try c.drawText(t, x, s.y + dy),
@@ -125,6 +127,10 @@ pub fn drawText(c: *Canvas, text: []const u8, area: Rectangle, flags: Flags) Err
             },
         }
     }
+}
+
+fn units(c: *const Canvas, pixels: i32) i32 {
+    return @intFromFloat(@round(@as(f32, @floatFromInt(pixels)) / c.density));
 }
 
 /// The size of the text. `width` matters if the flags say to wrap.

@@ -45,7 +45,7 @@ system_rect: Rectangle = .{},
 /// See setShape().
 shape: ?Shape = null,
 shape_changed: bool = false,
-/// How large it was drawn.
+/// How large it was drawn, in pixels.
 shape_size: Rectangle = .{},
 
 /// Draws all that is part of the window. Any colors but white will do, on a white
@@ -141,10 +141,11 @@ fn sendShape(w: *Window, h: platform.Handle) Error!void {
     const set = app.backend.vtable.setShape orelse return;
     const shape = w.shape orelse return;
     const size: Rectangle = .sized(@max(1, w.widget().rect.w), @max(1, w.widget().rect.h));
-    w.shape_size = size;
-    var surface: Surface = .{};
+    // The surface of the window may not be there yet.
+    var surface: Surface = .{ .scale = app.scaleOf(w) };
     defer surface.deinit(app.gpa);
-    try surface.resize(app.gpa, @intCast(size.w), @intCast(size.h));
+    try surface.resize(app.gpa, Surface.count(size.w, surface.scale), Surface.count(size.h, surface.scale));
+    w.shape_size = surface.bounds();
     @memset(surface.pixels, Color.white.pixel());
     {
         var canvas: Canvas = .init(app.gpa, &surface, &app.fonts);
@@ -302,7 +303,8 @@ pub fn systemMoved(w: *Window, r: Rectangle) void {
 
 /// The surface still has the pixels, they only have to be shown again.
 pub fn exposed(w: *Window, r: Rectangle) void {
-    w.surface.dirty = w.surface.dirty.merge(r);
+    const pixels: platform.Units = .{ .scale = 1 / w.surface.scale };
+    w.surface.dirty = w.surface.dirty.merge(pixels.areaBack(r));
     app.damaged = true;
 }
 
@@ -339,10 +341,12 @@ fn updateLimits(w: *Window, h: platform.Handle) error{OutOfMemory}!void {
 /// Brings the surface up to date.
 fn render(w: *Window) error{OutOfMemory}!void {
     const base = w.widget();
-    const width: u32 = @intCast(@max(1, base.rect.w));
-    const height: u32 = @intCast(@max(1, base.rect.h));
-    if (w.surface.width != width or w.surface.height != height) {
+    const scale = app.scaleOf(w);
+    const width = Surface.count(base.rect.w, scale);
+    const height = Surface.count(base.rect.h, scale);
+    if (w.surface.width != width or w.surface.height != height or w.surface.scale != scale) {
         try w.surface.resize(app.gpa, width, height);
+        w.surface.scale = scale;
         base.damage.all = true;
     }
     if (!base.damage.any() and w.redraw_area.isEmpty()) return;

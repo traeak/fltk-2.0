@@ -172,7 +172,8 @@ deprecated.
 
 `NinePatch.initPng` reads an image with a border of one pixel that marks which
 parts are fixed, stretched or repeated, and `NinePatchBox` makes a box of up to
-five of them (normal, pushed, highlight, inactive, focus). Such a box can be
+five of them (normal, pushed, highlight, inactive, focus). If the image is drawn for
+a scale of 2, call `patch.setDensity(2)` before making the box. Such a box can be
 used in any style, and `Popup.box` for menus. The scaling is
 src/nine_patch_scale.zig, a copy from the zninepatch project with its own
 license, plus repeating tiles. Border pixels with the color of the top left corner
@@ -258,10 +259,32 @@ has no way to do that, and:
 - Very large texts of other programs do not arrive (3 MB did not, 80 kB did).
 - With Wayland, text can only be dragged within one window.
 
+## High resolution screens
+
+All places and sizes are in units, and a window has `scaleOf` pixels per unit. Programs
+need nothing special: text and shapes are drawn with all pixels, also at scales
+like 1.25. What comes in pixels is stretched, unless it says that it has more of them:
+
+```zig
+var symbol: fltk.ImageSymbol = .{ .image = image, .density = 2 }; // 64 pixels fill 32 units
+patch.setDensity(2); // a NinePatch
+```
+
+The scale comes from the system: with X11 from the resource Xft.dpi, where 96 is 1,
+in steps of a quarter; with SDL 3 from the display of each window, also when it
+changes. `Options.scale` sets another one, and FLTK_SCALING_FACTOR in the environment
+goes before both. It is never less than 1.
+
+- The X11 backend reads the scale when it starts, and has one for all monitors.
+- At scales between whole numbers, lines of one unit are not all equally thick.
+- With Wayland and such a scale, a window whose size gives no whole number of pixels
+  may look a bit soft, as the compositor stretches it.
+- A Surface of your own needs the `scale` of the window, or it is stretched.
+
 ## Backends
 
-src/platform.zig is all that a backend has to implement: fifteen functions, two optional
-ones for shapes and for dragging to other programs, plus a call to `app.dispatch` for each
+src/platform.zig is all that a backend has to implement: fifteen functions, three optional
+ones for the scale, for shapes and for dragging to other programs, plus a call to `app.dispatch` for each
 event and to `app.dragOver`, `app.dragLeave` and `app.dropped` for what comes from them. There are X11 (src/X11.zig), SDL 3
 (src/Sdl3.zig) and one without a screen (src/Headless.zig) for tests and
 pictures. Others can be passed to `fltk.init` without changing the library.
@@ -304,7 +327,7 @@ other programs go away. Set your own handler after `fltk.init` to see them.
 - Watching file descriptors and idle callbacks in the event loop.
 - WM_CLASS, input methods and dead keys with the X11 backend.
 - Showing input methods next to the text cursor with SDL 3.
-- Icons, high DPI scaling.
+- Icons.
 - Dragging files or pictures out, and dragging to windows that only have an XdndProxy, such as
   some desktops.
 - Pictures as mouse cursors: there are only those in `platform.Cursor`.

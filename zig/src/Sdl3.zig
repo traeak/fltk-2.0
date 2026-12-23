@@ -51,6 +51,7 @@ const Shown = struct {
     rect: Rectangle,
     visible: bool = false,
     is_shaped: bool = false,
+    limits: platform.SizeLimits = .{},
     /// Freed with the window.
     mask: platform.Mask = .{ .width = 0, .height = 0, .pixels = &.{} },
 };
@@ -90,6 +91,7 @@ pub fn create(gpa: std.mem.Allocator) app.InitError!platform.Backend {
         .setTitle = setTitle,
         .setLimits = setLimits,
         .setRect = setRect,
+        .scale = scaleOf,
         .present = present,
         .setClipboard = setClipboard,
         .requestClipboard = requestClipboard,
@@ -152,6 +154,46 @@ fn setCursor(context: *anyopaque, _: platform.Handle, cursor: platform.Cursor) v
     _ = sdl.SDL_ShowCursor();
 }
 
+// Scale
+//
+// SDL has three kinds of places: with Wayland and on a Mac those of windows and of the
+// mouse are already units and the surface has more pixels, but elsewhere they are pixels.
+
+/// Pixels per unit.
+fn scaleOf(context: *anyopaque, handle: ?platform.Handle) f32 {
+    const b = from(context);
+    if (app.forced_scale) |v| return v;
+    if (handle) |h| if (b.get(h)) |s| return usable(sdl.SDL_GetWindowDisplayScale(s.sdl_window));
+    const display = sdl.SDL_GetPrimaryDisplay();
+    return usable(usable(sdl.SDL_GetDisplayContentScale(display)) * densityOf(display));
+}
+
+/// It is zero if SDL does not know. And it may come from sizes that were rounded, like
+/// 1.498 for 1.5; the steps are those of Wayland.
+fn usable(v: f32) f32 {
+    return if (std.math.isFinite(v) and v >= 1) @round(v * 120) / 120 else 1;
+}
+
+fn densityOf(display: sdl.DisplayId) f32 {
+    const mode = sdl.SDL_GetDesktopDisplayMode(display) orelse return 1;
+    return usable(mode.pixel_density);
+}
+
+/// Between units and SDL's places in and around this window.
+fn unitsOf(b: *Sdl3, s: ?*const Shown) platform.Units {
+    const window = s orelse return .{ .scale = scaleOf(b, null) / densityOf(sdl.SDL_GetPrimaryDisplay()) };
+    // Not the pixel density of the window: that comes from its size, which was rounded.
+    const content = usable(sdl.SDL_GetDisplayContentScale(sdl.SDL_GetDisplayForWindow(window.sdl_window)));
+    const density = usable(usable(sdl.SDL_GetWindowDisplayScale(window.sdl_window)) / content);
+    return .{ .scale = scaleOf(b, @fromBackingInt(@intCast(window.id))) / density };
+}
+
+/// For places that belong to no window.
+fn screenUnits(b: *Sdl3) platform.Units {
+    for (b.shown.items) |*s| if (s.kind == .normal) return b.unitsOf(s);
+    return b.unitsOf(null);
+}
+
 // Windows
 
 fn createWindow(context: *anyopaque, options: platform.Options) Error!platform.Handle {
@@ -161,14 +203,16 @@ fn createWindow(context: *anyopaque, options: platform.Options) Error!platform.H
     defer b.gpa.free(title);
     const parent = if (options.parent) |p| b.get(p) else null;
     const r = options.rect;
+    const units = b.unitsOf(parent);
 
     const p = sdl.SDL_CreateProperties();
     if (p == 0) return error.OutOfMemory;
     defer sdl.SDL_DestroyProperties(p);
     _ = sdl.SDL_SetStringProperty(p, "SDL.window.create.title", title);
-    _ = sdl.SDL_SetNumberProperty(p, "SDL.window.create.width", size(r.w));
-    _ = sdl.SDL_SetNumberProperty(p, "SDL.window.create.height", size(r.h));
+    _ = sdl.SDL_SetNumberProperty(p, "SDL.window.create.width", size(units.length(r.w)));
+    _ = sdl.SDL_SetNumberProperty(p, "SDL.window.create.height", size(units.length(r.h)));
     _ = sdl.SDL_SetBooleanProperty(p, "SDL.window.create.hidden", true);
+    _ = sdl.SDL_SetBooleanProperty(p, "SDL.window.create.high_pixel_density", true);
     if (parent) |s| _ = sdl.SDL_SetPointerProperty(p, "SDL.window.create.parent", s.sdl_window);
     if (options.is_shaped) {
         _ = sdl.SDL_SetBooleanProperty(p, "SDL.window.create.borderless", true);
@@ -176,8 +220,8 @@ fn createWindow(context: *anyopaque, options: platform.Options) Error!platform.H
     }
     if (options.kind == .normal) {
         _ = sdl.SDL_SetBooleanProperty(p, "SDL.window.create.resizable", !isFixed(options.limits));
-        _ = sdl.SDL_SetNumberProperty(p, "SDL.window.create.x", if (options.position) |o| o.x else sdl.WINDOWPOS_UNDEFINED);
-        _ = sdl.SDL_SetNumberProperty(p, "SDL.window.create.y", if (options.position) |o| o.y else sdl.WINDOWPOS_UNDEFINED);
+        _ = sdl.SDL_SetNumberProperty(p, "SDL.window.create.x", if (options.position) |o| units.place(o.x) else sdl.WINDOWPOS_UNDEFINED);
+        _ = sdl.SDL_SetNumberProperty(p, "SDL.window.create.y", if (options.position) |o| units.place(o.y) else sdl.WINDOWPOS_UNDEFINED);
     } else {
         const over = parent orelse return error.BackendFailed;
         const kind = if (options.kind == .popup) "SDL.window.create.menu" else "SDL.window.create.tooltip";
@@ -188,8 +232,8 @@ fn createWindow(context: *anyopaque, options: platform.Options) Error!platform.H
         // scrolled. With Wayland only the system can do that.
         _ = sdl.SDL_SetBooleanProperty(p, "SDL.window.create.constrain_popup", b.is_wayland);
         // SDL wants these relative to the parent.
-        _ = sdl.SDL_SetNumberProperty(p, "SDL.window.create.x", r.x - over.rect.x);
-        _ = sdl.SDL_SetNumberProperty(p, "SDL.window.create.y", r.y - over.rect.y);
+        _ = sdl.SDL_SetNumberProperty(p, "SDL.window.create.x", units.place(r.x - over.rect.x));
+        _ = sdl.SDL_SetNumberProperty(p, "SDL.window.create.y", units.place(r.y - over.rect.y));
     }
     const window = sdl.SDL_CreateWindowWithProperties(p) orelse return error.BackendFailed;
     const id = sdl.SDL_GetWindowID(window);
@@ -201,9 +245,14 @@ fn createWindow(context: *anyopaque, options: platform.Options) Error!platform.H
         .parent = if (parent) |s| s.id else 0,
         .rect = r,
         .is_shaped = options.is_shaped,
+        .limits = options.limits,
     });
     if (options.kind == .normal) {
-        writeLimits(window, options.limits);
+        const s = &b.shown.items[b.shown.items.len - 1];
+        // It may have come to a screen with another scale.
+        const now = b.unitsOf(s);
+        if (now.scale != units.scale) _ = sdl.SDL_SetWindowSize(window, size(now.length(r.w)), size(now.length(r.h)));
+        writeLimits(window, now.limits(options.limits));
         // Also turns on input methods.
         _ = sdl.SDL_StartTextInput(window);
     }
@@ -258,10 +307,12 @@ fn setTitle(context: *anyopaque, handle: platform.Handle, title: []const u8) Err
 }
 
 fn setLimits(context: *anyopaque, handle: platform.Handle, limits: platform.SizeLimits) void {
-    const s = from(context).get(handle) orelse return;
+    const b = from(context);
+    const s = b.get(handle) orelse return;
     if (s.kind != .normal) return;
+    s.limits = limits;
     _ = sdl.SDL_SetWindowResizable(s.sdl_window, !isFixed(limits));
-    writeLimits(s.sdl_window, limits);
+    writeLimits(s.sdl_window, b.unitsOf(s).limits(limits));
 }
 
 fn isFixed(l: platform.SizeLimits) bool {
@@ -280,13 +331,14 @@ fn setRect(context: *anyopaque, handle: platform.Handle, r: Rectangle) void {
     const s = b.get(handle) orelse return;
     const old = s.rect;
     s.rect = r;
-    if (r.w != old.w or r.h != old.h) _ = sdl.SDL_SetWindowSize(s.sdl_window, size(r.w), size(r.h));
+    const units = b.unitsOf(s);
+    if (r.w != old.w or r.h != old.h) _ = sdl.SDL_SetWindowSize(s.sdl_window, size(units.length(r.w)), size(units.length(r.h)));
     if (r.x == old.x and r.y == old.y) return;
     const origin = b.originOf(s);
-    _ = sdl.SDL_SetWindowPosition(s.sdl_window, r.x - origin.x, r.y - origin.y);
+    _ = sdl.SDL_SetWindowPosition(s.sdl_window, units.place(r.x - origin.x), units.place(r.y - origin.y));
 }
 
-/// What SDL's position of the window is relative to.
+/// What SDL's position of the window is relative to, in units.
 fn originOf(b: *Sdl3, s: *const Shown) Rectangle {
     if (s.kind == .normal) return .{};
     return if (b.find(s.parent)) |parent| parent.rect else .{};
@@ -295,6 +347,7 @@ fn originOf(b: *Sdl3, s: *const Shown) Rectangle {
 /// Tells the toolkit if the window is not where it thinks.
 fn checkRect(b: *Sdl3, s: *Shown) void {
     var r = s.rect;
+    const units = b.unitsOf(s);
     var x: c_int = 0;
     var y: c_int = 0;
     var w: c_int = 0;
@@ -302,12 +355,12 @@ fn checkRect(b: *Sdl3, s: *Shown) void {
     // The current ones, as the values in events may be outdated.
     if (sdl.SDL_GetWindowPosition(s.sdl_window, &x, &y)) {
         const origin = b.originOf(s);
-        r.x = origin.x + x;
-        r.y = origin.y + y;
+        r.x = origin.x + units.placeBack(x);
+        r.y = origin.y + units.placeBack(y);
     }
     if (sdl.SDL_GetWindowSize(s.sdl_window, &w, &h)) {
-        r.w = w;
-        r.h = h;
+        r.w = units.lengthBack(w);
+        r.h = units.lengthBack(h);
     }
     if (r.eql(s.rect)) return;
     s.rect = r;
@@ -347,6 +400,14 @@ fn present(context: *anyopaque, handle: platform.Handle, surface: *const Surface
         _ = sdl.SDL_SetBooleanProperty(properties, "fltk.filled", true);
     }
     // This also converts the pixels if the screen needs others.
+    // The window may be a pixel smaller than what is drawn, or not have grown yet.
+    var wide: c_int = 0;
+    var high: c_int = 0;
+    if (sdl.SDL_GetWindowSizeInPixels(s.sdl_window, &wide, &high)) {
+        part.w = @min(part.w, wide - part.x);
+        part.h = @min(part.h, high - part.y);
+        if (part.w <= 0 or part.h <= 0) return;
+    }
     var place = part;
     if (!sdl.SDL_BlitSurface(source, &part, target, &place)) return error.BackendFailed;
     // Fails if the window was resized just now, but then there will be an
@@ -397,7 +458,7 @@ fn checkButtons(b: *Sdl3) void {
     const old = b.buttons;
     b.buttons = sdl.SDL_GetGlobalMouseState(&x, &y);
     // SDL's idea of the window below the mouse is late.
-    const place = at(x, y);
+    const place = at(b.screenUnits(), x, y);
     for (b.shown.items) |s| if (s.rect.contains(place.x, place.y)) return;
     const s = for (b.shown.items) |s| {
         if (s.kind == .normal) break s;
@@ -418,9 +479,13 @@ fn screenAt(context: *anyopaque, x: i32, y: i32) Rectangle {
     // The system will move menus that do not fit.
     if (from(context).is_wayland) return .init(x - 16000, y - 16000, 32000, 32000);
     var r: sdl.Rect = undefined;
-    const display = sdl.SDL_GetDisplayForPoint(&.{ .x = x, .y = y });
+    const units = from(context).screenUnits();
+    const display = sdl.SDL_GetDisplayForPoint(&.{ .x = units.place(x), .y = units.place(y) });
     if (display == 0 or !sdl.SDL_GetDisplayUsableBounds(display, &r)) return .init(x - 16000, y - 16000, 32000, 32000);
-    return .init(r.x, r.y, r.w, r.h);
+    // Only what is there as a whole.
+    const left = units.placeBack(r.x);
+    const top = units.placeBack(r.y);
+    return .init(left, top, units.pointBack(@floatFromInt(r.x + r.w)) - left, units.pointBack(@floatFromInt(r.y + r.h)) - top);
 }
 
 // Events
@@ -460,7 +525,7 @@ fn dispatch(b: *Sdl3, e: *const sdl.Event) void {
     if (e.type >= sdl.EVENT_DROP_FILE and e.type <= sdl.EVENT_DROP_POSITION)
         return b.dispatchDrop(&e.drop) catch |err| app.fail(err);
     const id = switch (e.type) {
-        sdl.EVENT_WINDOW_FIRST...sdl.EVENT_WINDOW_CLOSE_REQUESTED,
+        sdl.EVENT_WINDOW_FIRST...sdl.EVENT_WINDOW_LAST,
         sdl.EVENT_KEY_DOWN,
         sdl.EVENT_KEY_UP,
         sdl.EVENT_TEXT_INPUT,
@@ -480,13 +545,19 @@ fn dispatch(b: *Sdl3, e: *const sdl.Event) void {
     const incoming: platform.Incoming = switch (e.type) {
         sdl.EVENT_WINDOW_EXPOSED => .{ .expose = .sized(s.rect.w, s.rect.h) },
         sdl.EVENT_WINDOW_MOVED, sdl.EVENT_WINDOW_RESIZED => return b.checkRect(s),
+        // Another number of pixels, so all of it is drawn again.
+        sdl.EVENT_WINDOW_PIXEL_SIZE_CHANGED, sdl.EVENT_WINDOW_DISPLAY_SCALE_CHANGED => {
+            if (s.kind == .normal) writeLimits(s.sdl_window, b.unitsOf(s).limits(s.limits));
+            app.damaged = true;
+            return b.checkRect(s);
+        },
         sdl.EVENT_WINDOW_MOUSE_ENTER => enter: {
             // Only the current position is known.
             if (sdl.SDL_GetMouseFocus() != s.sdl_window) return;
             var x: f32 = 0;
             var y: f32 = 0;
             _ = sdl.SDL_GetMouseState(&x, &y);
-            break :enter .{ .pointer_enter = at(x, y) };
+            break :enter .{ .pointer_enter = at(b.unitsOf(s), x, y) };
         },
         sdl.EVENT_WINDOW_MOUSE_LEAVE => .pointer_leave,
         sdl.EVENT_WINDOW_FOCUS_GAINED => if (s.kind == .normal) .focus_in else return,
@@ -504,9 +575,9 @@ fn dispatch(b: *Sdl3, e: *const sdl.Event) void {
             if (text.len > 0) app.dispatch(window, .{ .text = text });
             return;
         },
-        sdl.EVENT_MOUSE_MOTION => .{ .pointer_move = at(e.motion.x, e.motion.y) },
+        sdl.EVENT_MOUSE_MOTION => .{ .pointer_move = at(b.unitsOf(s), e.motion.x, e.motion.y) },
         sdl.EVENT_MOUSE_BUTTON_DOWN, sdl.EVENT_MOUSE_BUTTON_UP => .{ .button = .{
-            .at = at(e.button.x, e.button.y),
+            .at = at(b.unitsOf(s), e.button.x, e.button.y),
             .button = switch (e.button.button) {
                 1 => .left,
                 2 => .middle,
@@ -519,7 +590,7 @@ fn dispatch(b: *Sdl3, e: *const sdl.Event) void {
             .time_ms = e.button.timestamp / 1_000_000,
         } },
         // Up is positive in SDL.
-        sdl.EVENT_MOUSE_WHEEL => .{ .wheel = .{ .at = at(e.wheel.mouse_x, e.wheel.mouse_y), .dx = e.wheel.x, .dy = -e.wheel.y } },
+        sdl.EVENT_MOUSE_WHEEL => .{ .wheel = .{ .at = at(b.unitsOf(s), e.wheel.mouse_x, e.wheel.mouse_y), .dx = e.wheel.x, .dy = -e.wheel.y } },
         else => return,
     };
     app.dispatch(window, incoming);
@@ -530,7 +601,7 @@ fn dispatchDrop(b: *Sdl3, e: *const sdl.DropEvent) error{OutOfMemory}!void {
     switch (e.type) {
         sdl.EVENT_DROP_BEGIN => b.forgetDropped(),
         sdl.EVENT_DROP_POSITION => if (b.find(e.window_id)) |s| {
-            const p = at(e.x, e.y);
+            const p = at(b.unitsOf(s), e.x, e.y);
             _ = app.dragOver(s.window, p.x, p.y, .unknown);
         },
         // SDL frees these soon.
@@ -555,8 +626,9 @@ fn dispatchDrop(b: *Sdl3, e: *const sdl.DropEvent) error{OutOfMemory}!void {
                 paths.deinit(b.gpa);
                 text.deinit(b.gpa);
             }
-            const p = at(e.x, e.y);
-            const window = if (b.find(e.window_id)) |s| s.window else null;
+            const over = b.find(e.window_id);
+            const p = at(b.unitsOf(over), e.x, e.y);
+            const window = if (over) |s| s.window else null;
             const what: app.Dropped = if (paths.items.len > 0) .{ .files = paths.items } else .{ .text = text.items };
             const is_something = paths.items.len > 0 or text.items.len > 0;
             // Without anything it only left the window.
@@ -587,10 +659,10 @@ fn closeAll(b: *Sdl3) void {
     }
 }
 
-fn at(x: f32, y: f32) platform.Incoming.Pointer {
+fn at(units: platform.Units, x: f32, y: f32) platform.Incoming.Pointer {
     return .{
-        .x = std.math.lossyCast(i32, @floor(x)),
-        .y = std.math.lossyCast(i32, @floor(y)),
+        .x = units.pointBack(x),
+        .y = units.pointBack(y),
         .modifiers = modifiers(sdl.SDL_GetModState()),
     };
 }
@@ -774,11 +846,14 @@ const sdl = struct {
     const EVENT_WINDOW_EXPOSED = 0x204;
     const EVENT_WINDOW_MOVED = 0x205;
     const EVENT_WINDOW_RESIZED = 0x206;
+    const EVENT_WINDOW_PIXEL_SIZE_CHANGED = 0x207;
     const EVENT_WINDOW_MOUSE_ENTER = 0x20c;
     const EVENT_WINDOW_MOUSE_LEAVE = 0x20d;
     const EVENT_WINDOW_FOCUS_GAINED = 0x20e;
     const EVENT_WINDOW_FOCUS_LOST = 0x20f;
     const EVENT_WINDOW_CLOSE_REQUESTED = 0x210;
+    const EVENT_WINDOW_DISPLAY_SCALE_CHANGED = 0x214;
+    const EVENT_WINDOW_LAST = EVENT_WINDOW_DISPLAY_SCALE_CHANGED;
     const EVENT_KEY_DOWN = 0x300;
     const EVENT_KEY_UP = 0x301;
     const EVENT_TEXT_INPUT = 0x303;
@@ -791,6 +866,9 @@ const sdl = struct {
     const EVENT_DROP_BEGIN = 0x1002;
     const EVENT_DROP_COMPLETE = 0x1003;
     const EVENT_DROP_POSITION = 0x1004;
+
+    /// Only its start.
+    const DisplayMode = extern struct { display: DisplayId, format: c_uint, w: c_int, h: c_int, pixel_density: f32 };
 
     /// All events of a window start like this.
     const WindowEvent = extern struct {
@@ -909,6 +987,12 @@ const sdl = struct {
     extern fn SDL_GetWindowPosition(*sdl.Window, *c_int, *c_int) bool;
     extern fn SDL_SetWindowSize(*sdl.Window, c_int, c_int) bool;
     extern fn SDL_GetWindowSize(*sdl.Window, *c_int, *c_int) bool;
+    extern fn SDL_GetWindowSizeInPixels(*sdl.Window, *c_int, *c_int) bool;
+    extern fn SDL_GetDisplayForWindow(*sdl.Window) DisplayId;
+    extern fn SDL_GetWindowDisplayScale(*sdl.Window) f32;
+    extern fn SDL_GetPrimaryDisplay() DisplayId;
+    extern fn SDL_GetDisplayContentScale(DisplayId) f32;
+    extern fn SDL_GetDesktopDisplayMode(DisplayId) ?*const DisplayMode;
     extern fn SDL_GetDisplayForPoint(*const Point) DisplayId;
     extern fn SDL_GetDisplayUsableBounds(DisplayId, *Rect) bool;
 

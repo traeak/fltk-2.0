@@ -251,6 +251,14 @@ pub fn drawCheckIn(c: *Canvas, r: Rectangle, on: bool, box: *const Symbol) Error
     // Three pixels thick, down and then up again.
     const i = r.inset(3);
     const turn = @divTrunc(i.w, 3);
+    if (c.density != 1) {
+        const left: f32 = @floatFromInt(i.x);
+        const low: f32 = @floatFromInt(i.bottom());
+        const w: f32 = @floatFromInt(i.w);
+        const t: f32 = @floatFromInt(turn);
+        for ([_][2]f32{ .{ 0, -3 - t }, .{ t, -3 }, .{ w, -3 - (w - t) }, .{ w, t - w }, .{ t, 0 }, .{ 0, -t } }) |p| try c.addVertex(left + p[0], low + p[1]);
+        return c.fillPath();
+    }
     var x: i32 = 0;
     while (x < i.w) : (x += 1) {
         const y = i.bottom() - 3 - (if (x < turn) turn - x else x - turn);
@@ -283,6 +291,21 @@ pub fn drawArrow(c: *Canvas, r: Rectangle, direction: Arrow) Error!void {
     const flat = direction == .up or direction == .down;
     const x = r.x + ((r.w - if (flat) 2 * n else n) >> 1);
     const y = r.y + ((r.h - if (flat) n else 2 * n) >> 1);
+    // Rows of units would look like stairs.
+    if (c.density != 1) {
+        const left: f32 = @floatFromInt(x);
+        const top: f32 = @floatFromInt(y);
+        const h: f32 = @floatFromInt(n);
+        const w = 2 * h - 1;
+        const corners: [3][2]f32 = switch (direction) {
+            .down => .{ .{ 0, 0 }, .{ w, 0 }, .{ w / 2, h } },
+            .up => .{ .{ 0, h }, .{ w, h }, .{ w / 2, 0 } },
+            .right => .{ .{ 0, 0 }, .{ 0, w }, .{ h, w / 2 } },
+            .left => .{ .{ h, 0 }, .{ h, w }, .{ 0, w / 2 } },
+        };
+        for (corners) |p| try c.addVertex(left + p[0], top + p[1]);
+        return c.fillPath();
+    }
     var i: i32 = 0;
     while (i < n) : (i += 1) {
         const length = 2 * (n - i) - 1;

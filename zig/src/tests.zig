@@ -21,6 +21,8 @@ const Setup = struct {
             error.NoFontFound => return error.SkipZigTest,
             else => return err,
         };
+        // Not what the environment says.
+        app.forced_scale = null;
     }
 };
 
@@ -5780,4 +5782,323 @@ test "icons for kinds of files" {
     try expectEqual(&I.archive, I.find(".git", true));
     try expectEqual(&I.page, I.find(".git", false));
     try expectEqual(14, I.film.measure(.{ .w = 0, .h = 0 }).w);
+}
+
+const scales = [_]f32{ 1, 1.1, 1.25, 4.0 / 3.0, 1.5, 1.75, 2, 2.6, 3 };
+
+test "units and pixels: there and back" {
+    for (scales) |scale| {
+        const u: fltk.platform.Units = .{ .scale = scale };
+        var v: i32 = -50;
+        while (v < 3000) : (v += 1) {
+            try expectEqual(v, u.placeBack(u.place(v)));
+            if (v < 0) continue;
+            // Otherwise windows would grow by themselves.
+            try expectEqual(v, u.lengthBack(u.length(v)));
+            if (v == 0) continue;
+            // All pixels of a window are drawn, also if the user gave it any size.
+            try expect(fltk.Surface.count(u.lengthBack(v), scale) >= v);
+            try expect(fltk.Surface.count(v, scale) >= u.length(v));
+        }
+        // A pixel is within the unit that is drawn there.
+        for (0..200) |i| {
+            const n: i32 = @intCast(i);
+            try expectEqual(n, u.pointBack(@floatFromInt(u.place(n) + @intFromBool(@round(@as(f32, @floatFromInt(n)) * scale) < @as(f32, @floatFromInt(n)) * scale))));
+        }
+        const r = u.areaBack(.init(7, 8, 13, 1));
+        try expect(u.place(r.x) <= 7 and u.place(r.y) <= 8 and u.place(r.right()) >= 20 and u.place(r.bottom()) >= 9);
+    }
+}
+
+test "canvas: neighbors touch at every scale" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    for (scales) |scale| {
+        var surface: fltk.Surface = .{ .scale = scale };
+        defer surface.deinit(testing.allocator);
+        try surface.resize(testing.allocator, fltk.Surface.count(60, scale), fltk.Surface.count(9, scale));
+        try expectEqual(scale, surface.scale);
+        @memset(surface.pixels, 0x123456);
+        var c: fltk.Canvas = .init(testing.allocator, &surface, &app.fonts);
+        defer c.deinit();
+        // In steps, as nested widgets do.
+        try c.pushMatrix();
+        for (0..60) |i| {
+            c.color = if (i % 2 == 0) .white else .black;
+            c.fillRect(.init(0, 0, 1, 9));
+            c.translate(1, 0);
+        }
+        c.popMatrix();
+        for (surface.pixels) |p| try expect(p == 0 or p == 0xffffff);
+        // The same places without the steps.
+        const copy = try testing.allocator.dupe(u32, surface.pixels);
+        defer testing.allocator.free(copy);
+        for (0..60) |i| {
+            c.color = if (i % 2 == 0) .white else .black;
+            c.fillRect(.init(@intCast(i), 0, 1, 9));
+        }
+        try testing.expectEqualSlices(u32, copy, surface.pixels);
+        // A line covers its last unit, and so does a frame.
+        c.color = .red;
+        c.drawLine(0, 8, 59, 8);
+        try expectEqual(0xff0000, surface.at(0, surface.height - 1));
+        try expectEqual(0xff0000, surface.at(surface.width - 1, surface.height - 1));
+        // Images reach the edges, too.
+        c.drawImage(&@as([8 * 4]u8, @splat(255)), 8, 52, 0);
+        try expectEqual(0xffffff, surface.at(surface.width - 1, 0));
+    }
+}
+
+test "images on a surface with a scale" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    var surface: fltk.Surface = .{ .scale = 2 };
+    defer surface.deinit(testing.allocator);
+    try surface.resize(testing.allocator, 8, 8);
+    @memset(surface.pixels, 0xffffff);
+    var c: fltk.Canvas = .init(testing.allocator, &surface, &app.fonts);
+    defer c.deinit();
+    const red_and_clear = [_]u8{ 255, 0, 0, 255, 0, 255, 0, 0 };
+    c.drawImage(&red_and_clear, 2, 0, 0);
+    try expectEqual(0xff0000, surface.at(0, 0));
+    try expectEqual(0xff0000, surface.at(0, 1));
+    // Clear green leaves no green behind.
+    try expectEqual(0xff, surface.at(1, 0) >> 16);
+    try expectEqual(surface.at(1, 0) >> 8 & 0xff, surface.at(1, 0) & 0xff);
+    try expectEqual(0xffffff, surface.at(3, 0));
+    try expectEqual(0xffffff, surface.at(0, 2));
+    // One with as many pixels as there are is copied.
+    const four = [_]u8{ 1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255, 10, 11, 12, 255 };
+    c.drawImageIn(&four, 2, .init(1, 1, 1, 1));
+    try expectEqual(0x010203, surface.at(2, 2));
+    try expectEqual(0x0a0b0c, surface.at(3, 3));
+    var symbol: fltk.ImageSymbol = .{ .image = .{ .width = 2, .height = 2, .rgba = @constCast(&four) }, .density = 2 };
+    try expectEqual(1, symbol.symbol.measure(.{ .w = 0, .h = 0 }).w);
+    try symbol.symbol.draw(&c, .init(2, 2, 1, 1));
+    try expectEqual(0x040506, surface.at(5, 4));
+    // A picture of the same scale is copied, another one stretched.
+    var other: fltk.Surface = .{};
+    defer other.deinit(testing.allocator);
+    try other.resize(testing.allocator, 2, 2);
+    @memset(other.pixels, 0x445566);
+    c.drawSurface(&other, 2, 0);
+    for ([_]u32{ 4, 7 }) |x| try expectEqual(0x445566, surface.at(x, 3));
+    try expect(surface.at(4, 4) != 0x445566);
+}
+
+test "labels break where they were measured" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const text = "some words that need several lines, because there is little room for them";
+    for (scales) |scale| for ([_]i32{ 50, 77, 100, 131 }) |width| {
+        const flags: fltk.Flags = .{ .align_wrap = true, .align_left = true, .align_top = true, .align_inside = true };
+        const size = try @import("label.zig").measureWith(.helvetica, 12, text, width, flags);
+        var surface: fltk.Surface = .{ .scale = scale };
+        defer surface.deinit(testing.allocator);
+        try surface.resize(testing.allocator, fltk.Surface.count(width + 30, scale), fltk.Surface.count(size.h + 30, scale));
+        @memset(surface.pixels, 0xffffff);
+        var c: fltk.Canvas = .init(testing.allocator, &surface, &app.fonts);
+        defer c.deinit();
+        c.font = .helvetica;
+        c.size = 12;
+        c.color = .black;
+        try @import("label.zig").drawText(&c, text, .init(0, 0, width, size.h), flags);
+        // The last line is there, and nothing below it.
+        const u: fltk.platform.Units = .{ .scale = scale };
+        var last: u32 = 0;
+        var right: usize = 0;
+        for (surface.pixels, 0..) |p, i| if (p != 0xffffff) {
+            last = @intCast(i / surface.width);
+            right = @max(right, i % surface.width);
+        };
+        try expect(right <= u.place(width));
+        try expect(last <= u.place(size.h));
+        try expect(last > u.place(size.h - 14));
+    };
+}
+
+test "a window with a scale" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    s.headless.scale = 1.5;
+    const window: *fltk.Window = try .create(101, 60, "test");
+    defer window.destroy();
+    const button: *fltk.Button = try .create(&window.group, .init(10, 10, 41, 25), "&Push");
+    button.widget.setCallback(countCall, null);
+    calls = 0;
+    try window.show();
+    try app.check();
+    try expectEqual(152, window.surface.width);
+    try expectEqual(90, window.surface.height);
+    try expect(s.headless.presented.eql(.init(0, 0, 152, 90)));
+    // Everything but the drawing is in units.
+    try expect(window.widget().rect.eql(.init(window.widget().rect.x, window.widget().rect.y, 101, 60)));
+    try s.headless.click(window, 50, 30);
+    try app.check();
+    try expectEqual(1, calls);
+    try s.headless.click(window, 60, 40);
+    try app.check();
+    try expectEqual(1, calls);
+    // Drawing only the button gives the same as drawing everything.
+    button.widget.redraw();
+    try app.check();
+    const alone = try testing.allocator.dupe(u32, window.surface.pixels);
+    defer testing.allocator.free(alone);
+    window.widget().redraw();
+    try app.check();
+    try testing.expectEqualSlices(u32, alone, window.surface.pixels);
+    // A part that was covered.
+    try s.headless.post(window, .{ .expose = .init(1, 1, 1, 1) });
+    try app.check();
+    try expect(s.headless.presented.x <= 1 and s.headless.presented.right() >= 3 and s.headless.presented.w <= 3);
+    // Another screen.
+    const count = s.headless.present_count;
+    s.headless.scale = 2;
+    app.damaged = true;
+    try app.check();
+    try expectEqual(count + 1, s.headless.present_count);
+    try expectEqual(202, window.surface.width);
+    try expectEqual(101, window.widget().rect.w);
+    // And then nothing more.
+    app.damaged = true;
+    try app.check();
+    try expectEqual(count + 1, s.headless.present_count);
+}
+
+test "a shape and a terminal with a scale" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    s.headless.scale = 1.5;
+    const window: *fltk.Window = try .create(100, 101, "test");
+    defer window.destroy();
+    const Half = struct {
+        var drawn: u32 = 0;
+        fn draw(c: *fltk.Canvas, size: fltk.Rectangle, _: ?*anyopaque) error{OutOfMemory}!void {
+            drawn += 1;
+            c.fillRect(.init(0, 0, @divTrunc(size.w, 2), size.h));
+        }
+    };
+    Half.drawn = 0;
+    window.setShape(.{ .draw = Half.draw });
+    const a: *fltk.AnsiWidget = try .create(&window.group, .init(0, 0, 100, 101), "");
+    // Before it is shown, in the final scale already.
+    for (0..30) |_| try a.print("line\n");
+    try window.show();
+    try app.check();
+    try app.check();
+    try expectEqual(1, Half.drawn);
+    const mask = s.headless.mask;
+    try expectEqual(150, mask.width);
+    try expectEqual(152, mask.height);
+    try expect(mask.pixels[74] and !mask.pixels[75]);
+    try expectEqual(1.5, a.picture.scale);
+    // The size stays the same however often it is asked.
+    const width = a.picture.width;
+    const height = a.picture.height;
+    for (0..5) |_| {
+        try a.print("more\n");
+        try app.check();
+    }
+    try expectEqual(width, a.picture.width);
+    try expectEqual(height, a.picture.height);
+    s.headless.scale = 2;
+    app.damaged = true;
+    try app.check();
+    try expectEqual(2, a.picture.scale);
+    try expectEqual(2, Half.drawn);
+    var ink: usize = 0;
+    for (a.picture.pixels) |p| ink += @intFromBool(p != a.widget.style.get(.color).pixel());
+    try expect(ink > 100);
+}
+
+test "a nine patch with more pixels" {
+    // Fixed 4, stretched 2, fixed 4, and the border.
+    const n = 12;
+    var rgba: [n * n * 4]u8 = @splat(255);
+    for (0..n) |y| for (0..n) |x| {
+        const on_border = x == 0 or y == 0 or x == n - 1 or y == n - 1;
+        const fixed_x = x < 5 or x > 6;
+        const fixed_y = y < 5 or y > 6;
+        const value: u8 = if (!on_border) 200 else if ((x == 0 or x == n - 1) and !fixed_y or (y == 0 or y == n - 1) and !fixed_x) 100 else if (x == n - 1 and y == 0) 50 else 0;
+        @memset(rgba[(y * n + x) * 4 ..][0..3], value);
+    };
+    var patch: fltk.NinePatch = try .init(testing.allocator, &rgba, n, n);
+    defer patch.deinit();
+    try expectEqual(4, patch.insets.left);
+    patch.setDensity(2);
+    try expectEqual(2, patch.insets.left);
+    try expectEqual(2, patch.insets.bottom);
+}
+
+test "scrolling with a scale leaves the same as drawing everything" {
+    for ([_]f32{ 1, 1.25, 1.5, 2 }) |scale| {
+        var s: Setup = undefined;
+        try s.start();
+        defer fltk.deinit();
+        s.headless.scale = scale;
+        const window: *fltk.Window = try .create(401, 303, "test");
+        defer window.destroy();
+        const g = &window.group;
+        const b: *fltk.Browser = try .create(g, .init(3, 3, 150, 101), "");
+        var name: [40]u8 = undefined;
+        for (0..60) |i| _ = try b.add(try std.fmt.bufPrint(&name, "row number {d}", .{i}));
+        const e: *fltk.TextDisplay = try .createEditor(g, .init(157, 3, 201, 101), "");
+        for (0..60) |i| try e.insert(try std.fmt.bufPrint(&name, "line {d} of this text, which is long\n", .{i}));
+        const scroll: *fltk.ScrollGroup = try .create(g, .init(3, 111, 151, 99), "");
+        for (0..20) |i| _ = try fltk.Button.create(scroll.content, .init(1, @intCast(i * 27), 101, 25), "Button");
+        const h: *fltk.HelpView = try .create(g, .init(157, 111, 201, 99), "");
+        const part = "<p>Some <b>words</b> in a page that is long enough to be scrolled.</p><hr>";
+        const page: [12][part.len]u8 = @splat(part.*);
+        try h.setText(std.mem.sliceAsBytes(&page));
+        const in: *fltk.Input = try .create(g, .init(3, 217, 151, 25), "");
+        try in.setText("illicit fluffy text that is wider than this field, WWWW");
+        try window.show();
+        try app.check();
+        for ([_]f32{ 1, 1, 0.37, 0.4, -1, 2, 0.11, -0.7, 3 }) |by| {
+            for ([_][2]i32{ .{ 50, 50 }, .{ 200, 50 }, .{ 50, 150 }, .{ 200, 150 } }) |p| try wheel(&s, window, p[0], p[1], by);
+            try app.check();
+            const alone = try testing.allocator.dupe(u32, window.surface.pixels);
+            defer testing.allocator.free(alone);
+            window.widget().redraw();
+            try app.check();
+            try testing.expectEqualSlices(u32, alone, window.surface.pixels);
+        }
+    }
+}
+
+test "old lines of a terminal stay where they belong at every scale" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    for (scales) |scale| {
+        s.headless.scale = scale;
+        const window: *fltk.Window = try .create(120, 203, "test");
+        defer window.destroy();
+        const a: *fltk.AnsiWidget = try .create(&window.group, .init(0, 0, 120, 203), "");
+        try window.show();
+        try app.check();
+        const start = a.y;
+        try a.print("\n");
+        const height = a.y - start;
+        for (0..101) |i| try a.print(if (i % 2 == 0) "\x1b[41m    \x1b[0m\n" else "\x1b[42m    \x1b[0m\n");
+        // From below, the last one is red.
+        var y = a.y - height;
+        var red = true;
+        const u: fltk.platform.Units = .{ .scale = scale };
+        while (y > height) : (y -= height) {
+            const p = a.picture.at(@intCast(u.place(start + 5)), @intCast(@divTrunc(u.place(y) + u.place(y + height), 2)));
+            try expectEqual(red, p >> 16 > 0);
+            // Also close to the edges.
+            for ([_]i32{ u.place(y) + 1, u.place(y + height) - 2 }) |edge| {
+                try expectEqual(p, a.picture.at(@intCast(u.place(start + 5)), @intCast(edge)));
+            }
+            try expect(p != 0xffffff);
+            red = !red;
+        }
+    }
 }

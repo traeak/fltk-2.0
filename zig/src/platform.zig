@@ -9,7 +9,12 @@
 //! There are X11.zig and Sdl3.zig. To add another, implement VTable, call app.dispatch()
 //! with an Incoming for each event during wait(), and pass the Backend to
 //! app.init().
+//!
+//! Places and sizes are in units, as everywhere in the toolkit. Only a Surface, what
+//! present() shows of it, and a Mask are in pixels. A backend that has pixels or
+//! something else translates with Units.
 
+const std = @import("std");
 const Rectangle = @import("geometry.zig").Rectangle;
 const Surface = @import("Surface.zig");
 const Window = @import("Window.zig");
@@ -75,6 +80,50 @@ pub const Options = struct {
     is_shaped: bool = false,
 };
 
+/// Translates between units and what the system has. Going there and back gives the
+/// same, if the scale is not below 1: or else windows would move or grow by themselves.
+pub const Units = struct {
+    scale: f32 = 1,
+
+    /// The scale is not exact, as in 1/1.1.
+    const slack = 1.0 / 256.0;
+
+    pub fn place(u: Units, v: i32) i32 {
+        return toInt(@round(toFloat(v) * u.scale));
+    }
+    pub fn placeBack(u: Units, v: i32) i32 {
+        return toInt(@round(toFloat(v) / u.scale));
+    }
+    /// Never more than the pixels that are drawn for this size.
+    pub fn length(u: Units, v: i32) i32 {
+        return toInt(@floor(toFloat(v) * u.scale + slack));
+    }
+    /// Covers all of it.
+    pub fn lengthBack(u: Units, v: i32) i32 {
+        return toInt(@ceil(toFloat(v) / u.scale - slack));
+    }
+    /// For the mouse: the unit that this is in.
+    pub fn pointBack(u: Units, v: f32) i32 {
+        return toInt(@floor(v / u.scale));
+    }
+    /// All units that this touches.
+    pub fn areaBack(u: Units, r: Rectangle) Rectangle {
+        const x = u.pointBack(toFloat(r.x));
+        const y = u.pointBack(toFloat(r.y));
+        return .init(x, y, u.lengthBack(r.right()) - x, u.lengthBack(r.bottom()) - y);
+    }
+    pub fn limits(u: Units, l: SizeLimits) SizeLimits {
+        return .{ .min_w = u.length(l.min_w), .min_h = u.length(l.min_h), .max_w = u.length(l.max_w), .max_h = u.length(l.max_h) };
+    }
+
+    fn toFloat(v: i32) f32 {
+        return @floatFromInt(v);
+    }
+    fn toInt(v: f32) i32 {
+        return std.math.lossyCast(i32, v);
+    }
+};
+
 /// Which pixels of a window are there.
 pub const Mask = struct {
     width: u32,
@@ -92,7 +141,11 @@ pub const VTable = struct {
     setTitle: *const fn (*anyopaque, Handle, []const u8) Error!void,
     setLimits: *const fn (*anyopaque, Handle, SizeLimits) void,
     setRect: *const fn (*anyopaque, Handle, Rectangle) void,
-    /// Shows part of the surface. The rectangle is within it, not empty.
+    /// How many pixels a unit has in this window, or in one that is not there yet. May
+    /// change; then call app.damaged = true or dispatch something. Null if always 1.
+    /// app.forced_scale goes first.
+    scale: ?*const fn (*anyopaque, ?Handle) f32 = null,
+    /// Shows part of the surface. The rectangle is in its pixels, not empty.
     present: *const fn (*anyopaque, Handle, *const Surface, Rectangle) Error!void,
     /// Makes the text available to other programs. Copies it.
     setClipboard: *const fn (*anyopaque, event.Clipboard, []const u8) Error!void,
@@ -107,7 +160,7 @@ pub const VTable = struct {
     /// the program does not wait for events soon.
     setCursor: *const fn (*anyopaque, Handle, Cursor) void,
     /// Leaves out the other pixels of the window, also for the mouse. The mask is as
-    /// large as the window is going to be. Copy it. Null if the system cannot do
+    /// large as the surface is going to be. Copy it. Null if the system cannot do
     /// that; then the windows are ordinary ones.
     setShape: ?*const fn (*anyopaque, Handle, Mask) Error!void = null,
     /// What happens to text that the user drags out of a widget. Null if it cannot
