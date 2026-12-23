@@ -23,6 +23,13 @@ pub const ScrollArea = @import("ScrollArea.zig");
 pub const TabGroup = @import("TabGroup.zig");
 pub const TiledGroup = @import("TiledGroup.zig");
 pub const ColorChooser = @import("ColorChooser.zig");
+pub const ComboBox = @import("ComboBox.zig");
+pub const PackedGroup = @import("PackedGroup.zig");
+pub const BarGroup = @import("BarGroup.zig");
+pub const StatusBar = @import("StatusBar.zig");
+pub const TextBuffer = @import("TextBuffer.zig");
+/// Also the text editor, see its createEditor().
+pub const TextDisplay = @import("TextDisplay.zig");
 pub const FileChooser = @import("FileChooser.zig");
 pub const FilePreview = @import("FilePreview.zig");
 pub const PathBar = @import("PathBar.zig");

@@ -50,6 +50,8 @@ pub var button_style: Style = .{ .parent = &Style.default, .color = .gray75, .le
 group: Group,
 look: Look,
 mouse_button: event.Button = .right,
+/// Opens below the place it is opened from, or above, but not over it.
+drops_down: bool = false,
 /// The one that was chosen, for the callback of the menu. It is null if that
 /// was called otherwise.
 item: ?*Widget = null,
@@ -154,8 +156,9 @@ fn pick(m: *Menu, item: *Widget) void {
     if (@as(u8, @bitCast(w.when)) != 0) w.doCallback();
 }
 
-/// Opens the menu and waits for a choice.
-fn open(m: *Menu, area: Rectangle) void {
+/// Opens the menu and waits for a choice. The area is what it belongs to,
+/// relative to this widget. It may call back, so do nothing after.
+pub fn open(m: *Menu, area: Rectangle) void {
     var r = area;
     var w: ?*Widget = m.widget();
     while (w) |v| : (w = v.parentWidget()) r = r.moved(v.rect.x, v.rect.y);

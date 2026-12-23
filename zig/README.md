@@ -97,6 +97,39 @@ size and date sort the files. The name field completes names (except for saving)
 and takes paths, `~` and patterns such as `*.zig`. Saving asks before it replaces a
 file. Paths in the result are always absolute. See examples/choosers.zig.
 
+## Bars
+
+```zig
+const work: *fltk.PackedGroup = try .create(&window.group, .{});
+try work.pack(.top, menu_bar);
+try work.pack(.left, tools); // a BarGroup, which the user can close
+try work.pack(.bottom, status);
+try work.fill(text);
+```
+
+A `PackedGroup` puts its children against its sides in their order; `Widget.side`
+says which one. In FLTK 2 that depended on the order around the resizable child.
+Shortcuts for what is in a closed `BarGroup` still work. A `StatusBar` shows three
+texts, and is placed like any other widget. `ComboBox` stands for the ComboBox and
+the InputBrowser of FLTK 2; its list is a menu. See examples/bars.zig.
+
+## Text display and editor
+
+```zig
+const editor: *fltk.TextDisplay = try .createEditor(&window.group, .{}, "");
+try editor.setBuffer(&buffer); // optional, to share a TextBuffer
+editor.setHighlighter(.{ .function = colorLine }, &styles);
+editor.setWrap(true, 0);
+```
+
+`TextDisplay.create` makes one that only shows the text. Unless lines are wrapped only
+those that can be seen are measured. The highlighter gets one line at a time and a
+state from the line before. After a change it runs again until the states are the
+same as before. `TextBuffer` has undo and redo, searching, loading and saving. A
+`key_hook` stands for the key binding table of FLTK 2. Left out are rectangular and
+secondary selections, several of the cursor shapes, and styles in a second
+buffer. See examples/editor.zig.
+
 ## Nine patch images
 
 `NinePatch.initPng` reads an image with a border of one pixel that marks which
@@ -134,7 +167,8 @@ other programs go away. Set your own handler after `fltk.init` to see them.
 
 - There are Widget, Group, ScrollGroup, TabGroup, TiledGroup,
   Window, Button (also as a check, radio or return button), Input (also as an
-  output field), ValueInput, Slider, Scrollbar, ProgressBar, Browser, Menu,
+  output field), ValueInput, Slider, Scrollbar, ProgressBar, ComboBox,
+  PackedGroup, BarGroup, StatusBar, Browser, TextDisplay (also as an editor), Menu,
   which is a menu bar, a choice, a menu button or a context menu, and the choosers
   above. The other widgets of FLTK 2 are missing.
 - The choosers of the system, such as the one of Windows; icons for the kinds of

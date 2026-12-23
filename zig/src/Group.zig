@@ -221,6 +221,17 @@ pub fn find(g: *const Group, widget: ?*const Widget) ?usize {
 
 // Layout
 
+/// Lays out those that need it, after the group has placed them.
+pub fn layoutChildren(g: *Group) Error!void {
+    for (g.children.items) |child| {
+        const why = child.layout_damage;
+        if (!why.any()) continue;
+        if (why.x or why.y or why.w or why.h) g.widget.redraw();
+        try child.layout();
+        child.layout_damage = .{};
+    }
+}
+
 /// Call this after moving children, so that they are not moved back.
 pub fn forgetSizes(g: *Group) void {
     g.original.clearRetainingCapacity();
@@ -278,18 +289,18 @@ pub fn growth(g: *Group) Error!Growth {
 }
 
 pub fn layoutWidget(w: *Widget) Error!void {
-    const g = w.asGroup().?;
+    try w.asGroup().?.layoutIn(w.style.get(.box).inset(.{}, .sized(w.rect.w, w.rect.h)));
+}
+
+/// For groups that use a part of their area for something else. With
+/// setLayout() the children are placed in what is given.
+pub fn layoutIn(g: *Group, area: Rectangle) Error!void {
+    const w = &g.widget;
     const why = w.layout_damage;
     try Widget.layoutDefault(w);
     if (g.kept_layout) |*k| {
-        try k.arrange(w.style.get(.box).inset(.{}, .sized(w.rect.w, w.rect.h)));
-        for (g.children.items) |child| {
-            if (!child.layout_damage.any()) continue;
-            if (child.layout_damage.x or child.layout_damage.y or child.layout_damage.w or child.layout_damage.h) w.redraw();
-            try child.layout();
-            child.layout_damage = .{};
-        }
-        return;
+        try k.arrange(area);
+        return g.layoutChildren();
     }
     g.noteSize(why);
     if ((why.w or why.h or why.contents) and g.resizable != .none) {

@@ -381,7 +381,9 @@ const Panel = struct {
             // With the current item over the anchor, or else below it.
             x = p.anchor.x;
             y = p.anchor.bottom();
-            if (p.index[0]) |i| {
+            if (p.menu.drops_down) {
+                if (y + h > screen.bottom() and p.anchor.y - h >= screen.y) y = p.anchor.y - h;
+            } else if (p.index[0]) |i| {
                 if (p.anchor.w == 0) x -= @divTrunc(w, 2);
                 y = p.anchor.centerY() - panel.rows[i].centerY();
             }

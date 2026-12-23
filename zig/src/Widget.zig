@@ -89,6 +89,18 @@ pub const LayoutDamage = packed struct(u8) {
     }
 };
 
+pub const Side = enum {
+    top,
+    left,
+    bottom,
+    right,
+
+    /// Whether what is there goes from the left to the right.
+    pub fn isHorizontal(s: Side) bool {
+        return s == .top or s == .bottom;
+    }
+};
+
 /// When to call back.
 pub const When = packed struct(u8) {
     changed: bool = false,
@@ -129,6 +141,8 @@ tooltip: []const u8 = "",
 /// Also for what is inside. Change it with setCursor(), or just set it while
 /// handling an event.
 cursor: ?platform.Cursor = null,
+/// Where a PackedGroup puts it.
+side: Side = .top,
 /// Set these for another size than the one that suits the contents.
 wanted: struct { w: ?i32 = null, h: ?i32 = null } = .{},
 

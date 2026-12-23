@@ -1328,9 +1328,22 @@ test "layout: every kind of widget gets the size it measures" {
     const check: *fltk.Button = try .createCheck(g, .{}, "Check");
     const radio: *fltk.Button = try .createRadio(g, .{}, "Radio");
     const ok: *fltk.Button = try .createReturn(g, .{}, "OK");
+    const combo: *fltk.ComboBox = try .create(g, .{}, "");
+    try combo.add("something long to choose from the list");
+    const around: *fltk.PackedGroup = try .create(g, .{});
+    try around.pack(.left, try fltk.Button.create(&around.group, .{}, "Left"));
+    try around.fill(try fltk.Input.create(&around.group, .{}, "Name:"));
+    const closing: *fltk.BarGroup = try .create(g, .init(0, 0, 90, 30), "Bar");
+    const status: *fltk.StatusBar = try .create(g, .{});
+    const shown: *fltk.TextDisplay = try .create(g, .{}, "");
+    shown.rows = 4;
+    const edited: *fltk.TextDisplay = try .createEditor(g, .{}, "");
+    edited.rows = 4;
+    edited.showLineNumbers(true);
     const cells = [_]fltk.layout.Cell{
-        fixed(down),   fixed(across), fixed(slider), fixed(upright), fixed(bar),
-        fixed(number), fixed(scroll), fixed(check),  fixed(radio),   fixed(ok),
+        fixed(shown),  fixed(edited), fixed(combo),  fixed(around),  fixed(closing), fixed(status),
+        fixed(down),   fixed(across), fixed(slider), fixed(upright), fixed(bar),     fixed(number),
+        fixed(scroll), fixed(check),  fixed(radio),  fixed(ok),
     };
     try g.setLayout(fltk.layout.column(&cells), .{});
     try window.show();
@@ -2833,4 +2846,768 @@ test "places and pictures in the file chooser" {
     f.show_preview.widget.doCallback();
     try app.check();
     try expect(!f.preview.widget.visible());
+}
+
+fn comboWindow(s: *Setup, y: i32) !struct { *fltk.Window, *fltk.ComboBox } {
+    const window: *fltk.Window = try .create(300, 300, "test");
+    errdefer window.destroy();
+    const b: *fltk.ComboBox = try .create(&window.group, .init(100, y, 120, 24), "&Size:");
+    for ([_][]const u8{ "One", "T&wo @x", "Three" }) |name| try b.add(name);
+    b.group.widget.setCallback(countCall, null);
+    try window.show();
+    try s.headless.post(window, .focus_in);
+    try app.check();
+    calls = 0;
+    return .{ window, b };
+}
+
+test "combo box" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window, const b = try comboWindow(&s, 100);
+    defer window.destroy();
+    const t: Typist = .{ .s = &s, .window = window };
+    try expect(b.input.widget.isFocused());
+    try expectEqual(null, b.value());
+    // The first one is below the field, although nothing is over it.
+    try s.headless.click(window, 210, 112);
+    try s.headless.click(window, 110, 124 + 20 + 9);
+    try app.check();
+    try expectText("T&wo @x", b.text());
+    try expectEqual(1, b.value().?);
+    try expectEqual(1, calls);
+    try expect(b.group.widget.flags.changed);
+    try expect(b.input.widget.isFocused());
+    try expectText("T&wo @x", b.input.selected());
+    // Typing replaces it, and is told about when the user is done.
+    try typeText(&s, window, "One");
+    try expectEqual(0, b.value().?);
+    try typeText(&s, window, "x");
+    try expectEqual(null, b.value());
+    try expectEqual(1, calls);
+    app.setFocus(null);
+    try expectEqual(2, calls);
+    _ = b.group.widget.takeFocus();
+    // With the keys: down opens at the first, up at the last.
+    try s.headless.post(window, .{ .key = .{ .key = .down, .down = true } });
+    try t.key(.enter, .{});
+    try expectText("One", b.text());
+    try expectEqual(3, calls);
+    try b.setText("other");
+    try s.headless.post(window, .{ .key = .{ .key = .up, .down = true } });
+    try t.key(.enter, .{});
+    try expectText("Three", b.text());
+    // Starts where it is, and escape leaves it.
+    try s.headless.post(window, .{ .key = .{ .key = .up, .down = true } });
+    try s.headless.post(window, .{ .key = .{ .key = .up, .down = true } });
+    try t.key(.enter, .{});
+    try expectEqual(1, b.value().?);
+    try expectEqual(5, calls);
+    try s.headless.post(window, .{ .key = .{ .key = .up, .down = true } });
+    try t.key(.escape, .{});
+    try expectEqual(5, calls);
+    // The letter of the label.
+    app.setFocus(null);
+    try hold(&s, window, .char('s'), .{ .alt = true });
+    try expect(b.input.widget.isFocused());
+    try b.setValue(null);
+    try expectText("", b.text());
+    try b.setValue(7);
+    try expectText("", b.text());
+    // An item may go away with the whole window.
+    b.clear();
+    try t.key(.down, .{});
+    try b.add("last");
+    b.group.widget.callback = .{ .function = closeAll };
+    try s.headless.post(window, .{ .key = .{ .key = .down, .down = true } });
+    try t.key(.enter, .{});
+    try expectEqual(0, window.group.children.items.len);
+}
+
+var popup_y: i32 = 0;
+fn lookAtPopup(_: ?*anyopaque) void {
+    for (app.windows.items) |w| if (w.kind == .popup) {
+        popup_y = w.widget().rect.bottom();
+    };
+    fltk.app.modal().?.topWindow().?.group.clear();
+}
+
+test "a combo box at the bottom of the screen opens above" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window, const b = try comboWindow(&s, 100);
+    defer window.destroy();
+    const screen = app.screen(0, 0);
+    window.widget().resize(.init(0, screen.bottom() - 130, 300, 130));
+    b.group.widget.resize(.init(100, 100, 120, 24));
+    try app.check();
+    try app.addTimeout(0, .{ .function = lookAtPopup, .data = null });
+    const y = window.widget().rect.y + b.group.widget.rect.y;
+    try s.headless.click(window, 210, b.group.widget.rect.y + 12);
+    try app.check();
+    try expectEqual(y, popup_y);
+}
+
+fn expectRect(x: i32, y: i32, w: i32, h: i32, widget: *const fltk.Widget) !void {
+    const r = widget.rect;
+    try testing.expectEqualSlices(i32, &.{ x, y, w, h }, &.{ r.x, r.y, r.w, r.h });
+}
+
+fn sizedWidget(g: *fltk.Group, w: i32, h: i32) !*fltk.Widget {
+    const new: *fltk.Widget = try .create(g, .{}, "");
+    new.wanted = .{ .w = w, .h = h };
+    return new;
+}
+
+test "packed group" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(0, 0, "test");
+    defer window.destroy();
+    const p: *fltk.PackedGroup = try .create(&window.group, .{});
+    const g = &p.group;
+    const top = try sizedWidget(g, 50, 20);
+    const center = try sizedWidget(g, 100, 60);
+    const left = try sizedWidget(g, 30, 10);
+    const bottom = try sizedWidget(g, 200, 10);
+    const right = try sizedWidget(g, 5, 70);
+    try p.pack(.left, left);
+    try p.pack(.bottom, bottom);
+    try p.pack(.right, right);
+    try p.fill(center);
+    p.spacing = 2;
+    p.border = .{ .left = 1, .top = 2, .right = 3, .bottom = 4 };
+    try window.group.setLayout(layout.column(&.{grow(p)}), .{ .border = 0 });
+    try window.show();
+    try app.check();
+    // 30 + 200 wide, and the right one decides the height.
+    try expectRect(0, 0, 4 + 30 + 2 + 200, 6 + 20 + 2 + 10 + 2 + 70, window.widget());
+    try expectRect(1, 2, 232, 20, top);
+    try expectRect(1, 24, 30, 82, left);
+    try expectRect(33, 96, 200, 10, bottom);
+    try expectRect(228, 24, 5, 70, right);
+    try expectRect(33, 24, 193, 70, center);
+    // The middle takes what a hidden one leaves, and all of the change.
+    top.hide();
+    try app.check();
+    try expectRect(33, 2, 193, 92, center);
+    window.widget().resize(.init(0, 0, 336, 210));
+    try app.check();
+    try expectRect(33, 2, 293, 192, center);
+    // Too small for all of them.
+    window.widget().resize(.init(0, 0, 20, 5));
+    try app.check();
+    for (g.children.items) |w| try expect(w.rect.w >= 0 and w.rect.h >= 0);
+    center.destroy();
+    try app.check();
+    try expectEqual(6 + 70 + 2 + 10, (try g.widget.measure()).h);
+}
+
+test "bars that close" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(0, 0, "test");
+    defer window.destroy();
+    const p: *fltk.PackedGroup = try .create(&window.group, .{});
+    const top: *fltk.BarGroup = try .create(&p.group, .{}, "Top");
+    const field: *fltk.Input = try .create(&top.group, .{}, "&Name:");
+    try top.group.setLayout(layout.row(&.{grow(field)}), .{ .border = 1 });
+    const side: *fltk.BarGroup = try .create(&p.group, .{}, "Side");
+    const button: *fltk.Button = try .create(&side.group, .{}, "&Go");
+    button.widget.setCallback(countCall, null);
+    try p.pack(.left, side);
+    try side.group.setLayout(layout.column(&.{grow(button)}), .{ .border = 1 });
+    const center = try sizedWidget(&p.group, 100, 60);
+    try p.fill(center);
+    // One beside it in a layout.
+    const other: *fltk.BarGroup = try .create(&window.group, .{}, "Other");
+    _ = try sizedWidget(&other.group, 20, 20);
+    try other.group.setLayout(layout.row(&.{grow(other.group.children.items[0])}), .{ .border = 0 });
+    try window.group.setLayout(layout.column(&.{ grow(p), fixed(other) }), .{ .border = 0, .spacing = 0 });
+    try window.show();
+    try s.headless.post(window, .focus_in);
+    try app.check();
+    calls = 0;
+    const open_size = (try top.group.widget.measure()).h;
+    try expectEqual(open_size, top.group.widget.rect.h);
+    try expect(open_size > 20);
+    try expectEqual(1 + top.strip + 1 + (try field.widget.labelMargins()).left, field.widget.rect.x);
+    const center_h = center.rect.h;
+    _ = field.widget.takeFocus();
+
+    // A click on the strip closes it, and nothing in it has the focus then.
+    try single(&s, window, 5, 10, .{});
+    try expect(!top.is_open);
+    try expect(!top.group.widget.containsOptional(app.focus()));
+    try expectEqual(top.strip, top.group.widget.rect.h);
+    try expectEqual(center_h + open_size - top.strip, center.rect.h);
+    // The tab key does not go there.
+    for (0..4) |_| {
+        try press(&s, window, .tab, "");
+        try expect(!top.group.widget.containsOptional(app.focus()));
+    }
+    // A shortcut for a button works while its bar is closed.
+    try expect(side.setOpen(false));
+    try expect(!side.setOpen(false));
+    try app.check();
+    try expectEqual(side.strip, side.group.widget.rect.w);
+    try hold(&s, window, .char('g'), .{ .alt = true });
+    try expectEqual(1, calls);
+    try expect(!side.is_open);
+    // One for a field has to show it.
+    try hold(&s, window, .char('n'), .{ .alt = true });
+    try expect(top.is_open and field.widget.isFocused());
+    try expectEqual(open_size, top.group.widget.rect.h);
+    // Leaving the strip before the release does nothing.
+    try mouse(&s, window, 5, 10, true);
+    try moveTo(&s, window, 60, 60);
+    try mouse(&s, window, 60, 60, false);
+    try expect(top.is_open);
+    // Anywhere on the closed bar opens it.
+    try expect(top.setOpen(false));
+    try app.check();
+    try single(&s, window, 60, 5, .{});
+    try expect(top.is_open);
+
+    const other_y = other.group.widget.rect.y;
+    try expect(other.setOpen(false));
+    try app.check();
+    try expectEqual(other.strip, other.group.widget.rect.h);
+    try expect(other.group.widget.rect.y > other_y);
+    try expect(other.setOpen(true));
+    try app.check();
+    try expectEqual(other_y, other.group.widget.rect.y);
+    top.group.widget.callback = .{ .function = destroyIt };
+    try single(&s, window, 5, 10, .{});
+    try expectEqual(1, p.group.children.items.len - 1);
+}
+
+test "a bar that is placed by coordinates" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(200, 100, "test");
+    defer window.destroy();
+    window.group.resizable = .all;
+    const b: *fltk.BarGroup = try .create(&window.group, .init(0, 0, 200, 30), "Bar");
+    const inside: *fltk.Widget = try .create(&b.group, .init(20, 5, 50, 20), "");
+    try window.show();
+    try app.check();
+    try expectEqual(30, (try b.group.widget.measure()).h);
+    try expect(b.setOpen(false));
+    try app.check();
+    try expectEqual(b.strip, b.group.widget.rect.h);
+    // It must not grow back with the window.
+    window.widget().resize(.init(0, 0, 300, 100));
+    try app.check();
+    try expectRect(0, 0, 300, b.strip, &b.group.widget);
+    try expectRect(20, 5, 50, 20, inside);
+    try expect(b.setOpen(true));
+    try app.check();
+    try expectRect(0, 0, 300, 30, &b.group.widget);
+    try expectRect(20, 5, 50, 20, inside);
+    try expectEqual(30, (try b.group.widget.measure()).h);
+}
+
+test "a bar with coordinates keeps the size it was made for" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(0, 0, "test");
+    defer window.destroy();
+    const p: *fltk.PackedGroup = try .create(&window.group, .{});
+    const packed_bar: *fltk.BarGroup = try .create(&p.group, .init(0, 0, 200, 30), "One");
+    const upright: *fltk.BarGroup = try .create(&p.group, .init(0, 0, 40, 50), "Two");
+    try p.pack(.left, upright);
+    const below: *fltk.BarGroup = try .create(&window.group, .init(0, 0, 150, 26), "Three");
+    try window.group.setLayout(layout.column(&.{ grow(p), fixed(below) }), .{ .border = 0, .spacing = 0 });
+    try window.show();
+    try app.check();
+    const before = try window.widget().measure();
+    try expectEqual(200, before.w);
+    window.widget().resize(.init(0, 0, 500, 300));
+    try app.check();
+    for ([_]*fltk.BarGroup{ packed_bar, upright, below }) |b| {
+        const size = try b.group.widget.measure();
+        try expect(b.setOpen(false));
+        try app.check();
+        try expect(b.setOpen(true));
+        try app.check();
+        const after = try b.group.widget.measure();
+        try expectEqual(size.w, after.w);
+        try expectEqual(size.h, after.h);
+    }
+    const after = try window.widget().measure();
+    try expectEqual(before.w, after.w);
+    try expectEqual(before.h, after.h);
+    window.widget().resize(.init(0, 0, 210, 120));
+    try app.check();
+    try expectRect(0, 0, 210, 30, &packed_bar.group.widget);
+    try expectRect(0, 30, 40, 64, &upright.group.widget);
+    // The label is a tooltip while there is no room for it.
+    _ = upright.setOpen(false);
+    try expectText("Two", upright.group.widget.tooltip);
+    _ = upright.setOpen(true);
+    try expectText("", upright.group.widget.tooltip);
+}
+
+test "status bar" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(0, 0, "test");
+    defer window.destroy();
+    const bar: *fltk.StatusBar = try .create(&window.group, .{});
+    try window.group.setLayout(layout.column(&.{fixed(bar)}), .{ .border = 0 });
+    try window.show();
+    try app.check();
+    const size = window.widget().rect;
+    const h: u32 = @intCast(size.h);
+    const w: u32 = @intCast(size.w);
+    try expectEqual(null, firstInk(window, 2, w - 2, 3, h - 3));
+    try bar.set(.right, "{d}%", .{50});
+    try app.check();
+    try expectText("50%", bar.text(.right));
+    try expect(firstInk(window, 2, w - 2, 3, h - 3).? > w / 2);
+    // It keeps its size with a text that is too long, and shows the right one.
+    try bar.set(.left, "a text that is a lot longer than there is room for it", .{});
+    try app.check();
+    try expect(size.eql(window.widget().rect));
+    try expect(firstInk(window, 2, w - 2, 3, h - 3).? < 12);
+    try bar.set(.left, "", .{});
+    try bar.set(.right, "", .{});
+    try bar.set(.center, "x", .{});
+    try app.check();
+    try expect(@abs(@as(i32, @intCast(firstInk(window, 2, w - 2, 3, h - 3).?)) - @divTrunc(size.w, 2)) < 6);
+}
+
+fn textWindow(s: *Setup, w: i32, h: i32) !struct { *fltk.Window, *fltk.TextDisplay } {
+    const window: *fltk.Window = try .create(w, h, "test");
+    errdefer window.destroy();
+    const d: *fltk.TextDisplay = try .createEditor(&window.group, .init(0, 0, w, h), "");
+    d.group.widget.setCallback(countCall, null);
+    d.group.widget.when = .{ .changed = true };
+    try window.show();
+    try s.headless.post(window, .focus_in);
+    try app.check();
+    calls = 0;
+    return .{ window, d };
+}
+
+test "editing in a text editor" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window, const d = try textWindow(&s, 300, 200);
+    defer window.destroy();
+    try expect(d.group.widget.isFocused());
+    try typeText(&s, window, "one two");
+    try press(&s, window, .enter, "");
+    try press(&s, window, .tab, "");
+    try typeText(&s, window, "three");
+    try expectText("one two\n\tthree", d.text());
+    try expectEqual(14, calls);
+    try hold(&s, window, .left, ctrl);
+    try expectEqual(9, d.cursor);
+    try hold(&s, window, .left, .{ .ctrl = true, .shift = true });
+    try expectText("two\n\t", d.selected());
+    try hold(&s, window, .char('x'), ctrl);
+    try expectText("one three", d.text());
+    try hold(&s, window, .char('v'), ctrl);
+    try hold(&s, window, .char('v'), ctrl);
+    try expectText("one two\n\ttwo\n\tthree", d.text());
+    for (0..2) |_| try hold(&s, window, .char('z'), ctrl);
+    try expectText("one three", d.text());
+    try hold(&s, window, .char('y'), ctrl);
+    try expectText("one two\n\tthree", d.text());
+    while (d.buffer.done > 0) try hold(&s, window, .char('z'), ctrl);
+    try expectText("", d.text());
+    try hold(&s, window, .char('z'), ctrl);
+
+    try d.setText("a\u{e9}c\nxy");
+    try hold(&s, window, .home, ctrl);
+    try press(&s, window, .right, "");
+    try press(&s, window, .delete, "");
+    try expectText("ac\nxy", d.text());
+    // Replacing what is there, but not the end of the line.
+    try press(&s, window, .insert, "");
+    try typeText(&s, window, "123");
+    try expectText("a123\nxy", d.text());
+    try press(&s, window, .insert, "");
+    try press(&s, window, .down, "");
+    try expectEqual(d.buffer.len(), d.cursor);
+    // Going back up it stays in the same column.
+    try press(&s, window, .up, "");
+    try expectEqual(4, d.cursor);
+    try hold(&s, window, .char('a'), ctrl);
+    try expectText(d.text(), d.selected());
+    try press(&s, window, .backspace, "");
+    try expectText("", d.text());
+    // Only to be read.
+    const count = calls;
+    d.editable = false;
+    try d.setText("fixed");
+    try typeText(&s, window, "x");
+    try press(&s, window, .enter, "");
+    try press(&s, window, .delete, "");
+    try hold(&s, window, .char('v'), ctrl);
+    try expectText("fixed", d.text());
+    try expectEqual(count, calls);
+    // The callback may destroy it.
+    d.editable = true;
+    d.cursor_callback = null;
+    d.group.widget.callback = .{ .function = destroyIt };
+    try typeText(&s, window, "x");
+    try expectEqual(0, window.group.children.items.len);
+}
+
+test "the mouse in a text" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window, const d = try textWindow(&s, 300, 100);
+    defer window.destroy();
+    try d.setText("some words here\nand (more) here\nlast\n" ++ "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\nm\nn\no\n");
+    try app.check();
+    const letter = d.looks[0].ascii['a'];
+    const x0 = d.area.view.x + 3;
+    const y0 = d.area.view.y + 5;
+    const at = struct {
+        fn f(x: i32, w: f32, column: f32) i32 {
+            return x + @as(i32, @intFromFloat(w * column));
+        }
+    }.f;
+    try single(&s, window, at(x0, letter, 5.2), y0, .{});
+    try expectEqual(5, d.cursor);
+    // The second and third click select words and lines.
+    for ([_][]const u8{ "words", "some words here\n" }) |wanted| {
+        for ([_]bool{ true, false }) |down| try mouse(&s, window, at(x0, letter, 5.2), y0, down);
+        try expectText(wanted, d.selected());
+    }
+    try single(&s, window, at(x0, letter, 2.1), y0, .{});
+    try single(&s, window, at(x0, letter, 3.1), y0 + d.line_height, shift);
+    try expectText("me words here\nand", d.selected());
+    try expectText("me words here\nand", s.headless.clipboards.get(.primary).items);
+    // The middle button puts it somewhere else.
+    try moveTo(&s, window, x0, y0 + 2 * d.line_height);
+    for ([_]bool{ true, false }) |down| try s.headless.post(window, .{ .button = .{ .at = .{ .x = x0, .y = y0 + 2 * d.line_height }, .button = .middle, .down = down, .time_ms = 9000 } });
+    try app.check();
+    try expectText("me words here", d.buffer.lineText(2));
+    try expectText("andlast", d.buffer.lineText(3));
+    // Below the edge it goes on scrolling.
+    try expectEqual(0, d.area.y);
+    try hold(&s, window, .home, ctrl);
+    try single(&s, window, x0, y0, .{});
+    try mouse(&s, window, x0, y0, true);
+    try moveTo(&s, window, x0, 130);
+    const first = d.area.y;
+    for (0..5) |_| try app.wait(0.06);
+    try expect(d.area.y > first);
+    try expect(d.cursor > d.mark);
+    try mouse(&s, window, x0, 130, false);
+    const stopped = d.area.y;
+    try app.wait(0.06);
+    try expectEqual(stopped, d.area.y);
+    // The wheel, and a key brings the cursor back.
+    try wheel(&s, window, 50, 50, -100);
+    try expectEqual(0, d.area.y);
+    try hold(&s, window, .end, ctrl);
+    try expect(d.area.y > 0);
+    try expectEqual(d.area.content.h - d.area.view.h, d.area.y);
+}
+
+/// Everything after a "<" is in a comment, until a ">" on any line.
+fn comments(_: ?*anyopaque, state: u32, line: []const u8, styles: []u8) u32 {
+    var inside = state;
+    for (line, styles) |c, *style| {
+        styled += 1;
+        if (c == '<') inside = 1;
+        style.* = @intCast(inside);
+        if (c == '>') inside = 0;
+    }
+    return inside;
+}
+var styled: usize = 0;
+
+test "two displays of a text that changes at random" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    var buffer: fltk.TextBuffer = .init(testing.allocator);
+    defer buffer.deinit();
+    const window: *fltk.Window = try .create(400, 150, "test");
+    defer window.destroy();
+    const styles = [_]fltk.TextDisplay.TextStyle{.{ .color = .red, .font = .courier_bold }};
+    const wide = [_]fltk.TextDisplay.TextStyle{.{ .size = 17, .font = .helvetica_bold, .underline = true }};
+    var all: [3]*fltk.TextDisplay = undefined;
+    for (&all, 0..) |*d, i| {
+        d.* = try .createEditor(&window.group, .init(@intCast(130 * i), 0, 130, 150), "");
+        try d.*.setBuffer(&buffer);
+    }
+    all[1].setWrap(true, 0);
+    all[1].setHighlighter(.{ .function = comments }, &styles);
+    all[2].setWrap(true, 9);
+    all[2].setHighlighter(.{ .function = comments }, &wide);
+    try window.show();
+    var prng: std.Random.DefaultPrng = .init(3);
+    const random = prng.random();
+    for (0..700) |round| {
+        const d = all[random.uintLessThan(usize, 3)];
+        const start = random.uintAtMost(usize, buffer.len());
+        const end = @min(buffer.len(), start + random.uintLessThan(usize, if (buffer.len() > 2000) 300 else 20));
+        var new: [30]u8 = undefined;
+        const n = random.uintLessThan(usize, new.len);
+        for (new[0..n]) |*c| c.* = "abcdef  \n\t<>\x01"[random.uintLessThan(usize, 13)];
+        // Also pieces of characters.
+        if (n > 8 and round % 4 == 0) new[1..8].* = "\u{e9}\u{20ac}\xff\xe2".*;
+        switch (random.uintLessThan(u8, 10)) {
+            0 => _ = try buffer.undo(),
+            1 => _ = try buffer.redo(),
+            2 => try d.append(new[0..n]),
+            3, 4 => try buffer.replace(start, end, new[0..n]),
+            else => try d.replace(start, end, new[0..n]),
+        }
+        // Several changes at once, too.
+        if (round % 3 == 0) continue;
+        if (round % 40 == 1) window.widget().resize(.init(0, 0, random.intRangeLessThan(i32, 300, 500), 150));
+        try app.check();
+        for (all) |v| {
+            try expect(v.cursor <= buffer.len() and v.mark <= buffer.len());
+            try v.expectConsistent(random);
+        }
+    }
+}
+
+test "a text of many lines" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window, const d = try textWindow(&s, 400, 200);
+    defer window.destroy();
+    const styles = [_]fltk.TextDisplay.TextStyle{.{ .color = .red }};
+    d.setHighlighter(.{ .function = comments }, &styles);
+    var long: std.ArrayList(u8) = .empty;
+    defer long.deinit(testing.allocator);
+    const lines = 100_000;
+    for (0..lines) |i| try long.print(testing.allocator, "This is line {d}.\n", .{i});
+    styled = 0;
+    try d.setText(long.items);
+    try app.check();
+    // Only a few of the lines were looked at.
+    try expect(styled < 10_000);
+    try expectEqual(lines + 1, d.rowCount());
+    try hold(&s, window, .end, ctrl);
+    try expectEqual(d.area.content.h - d.area.view.h, d.area.y);
+    try expect(styled > long.items.len / 2);
+    // Now it is known for all of them, and stays so.
+    styled = 0;
+    try typeText(&s, window, "x");
+    try d.buffer.insert(0, "first\n");
+    try app.check();
+    try expect(styled < 10_000);
+    // The part that is seen stays the same.
+    try expectEqual(d.area.content.h - d.area.view.h, d.area.y);
+    // A comment that changes all of them.
+    try d.buffer.insert(0, "<");
+    try app.check();
+    try expect(styled > long.items.len / 2);
+    // Without wrapping every line it is still known how many rows there are.
+    d.setHighlighter(null, &.{});
+    d.setWrap(true, 12);
+    try app.check();
+    try expectEqual(2 * lines + 2, d.rowCount());
+    try d.insert("y");
+    try app.check();
+    try expectEqual(2 * lines + 2, d.rowCount());
+}
+
+test "a change above does not move what is seen" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window, const d = try textWindow(&s, 300, 100);
+    defer window.destroy();
+    for (0..50) |i| try d.buffer.insert(d.buffer.len(), if (i % 2 == 0) "even\n" else "a line that is a bit longer than the others, and wraps\n");
+    for ([_]bool{ false, true }) |wraps| {
+        d.setWrap(wraps, 0);
+        try app.check();
+        d.area.scrollTo(0, 20 * d.line_height + 5);
+        try app.check();
+        const at = d.lineOfRow(20);
+        const start = d.buffer.lineStart(at.line);
+        try d.buffer.insert(0, "one\ntwo\n");
+        try app.check();
+        const now = d.lineOfRow(@intCast(@divTrunc(d.area.y, d.line_height)));
+        try expectEqual(start + 8, d.buffer.lineStart(now.line));
+        try expectEqual(@as(i32, 5), @mod(d.area.y, d.line_height));
+        // Another width.
+        window.widget().resize(.init(0, 0, 300, 100));
+        d.group.widget.resize(.init(0, 0, 200, 100));
+        try app.check();
+        try expectEqual(now.line, d.lineOfRow(@intCast(@divTrunc(d.area.y, d.line_height))).line);
+        d.group.widget.resize(.init(0, 0, 300, 100));
+    }
+}
+
+test "a log stays at its end" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(0, 0, "test");
+    defer window.destroy();
+    const d: *fltk.TextDisplay = try .create(&window.group, .{}, "");
+    d.rows = 5;
+    d.columns = 20;
+    d.showLineNumbers(true);
+    try window.group.setLayout(layout.column(&.{grow(d)}), .{ .border = 0 });
+    try window.show();
+    try s.headless.post(window, .focus_in);
+    try app.check();
+    const size = window.widget().rect;
+    try expectEqual((try d.group.widget.measure()).h, size.h);
+    for (0..1200) |_| try d.append("message\n");
+    try app.check();
+    try expectEqual(d.area.content.h - d.area.view.h, d.area.y);
+    // It does not grow with the text.
+    try expect(size.eql(window.widget().rect));
+    try expectEqual(size.w, (try window.widget().measure()).w);
+    try d.append("message\n");
+    try app.check();
+    try expectEqual(d.area.content.h - d.area.view.h, d.area.y);
+    // Not if the user looks at something else. The keys scroll.
+    try expect(d.group.widget.takeFocus());
+    try press(&s, window, .home, "");
+    try expectEqual(0, d.area.y);
+    try press(&s, window, .down, "");
+    try expectEqual(d.line_height, d.area.y);
+    try d.append("message\n");
+    try app.check();
+    try expectEqual(d.line_height, d.area.y);
+    // Finding, which selects.
+    try expect(d.findNext("SAGE", .{}));
+    try expectEqual(3, d.mark);
+    try expect(d.findNext("SAGE", .{ .backwards = true }) == false);
+    try d.append("a line that is wider than the display is\n");
+    try expect(d.findNext("display", .{}));
+    try app.check();
+    try expect(d.area.x > 0);
+    try expect(d.area.horizontal_bar.slider.widget.visible());
+}
+
+test "the keys and the mouse in wrapped lines" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window, const d = try textWindow(&s, 300, 100);
+    defer window.destroy();
+    try d.setText("aaaa bbbb cccc\nd");
+    d.setWrap(true, 6);
+    try app.check();
+    try expectEqual(4, d.rowCount());
+    // Right of the first row, which is not the start of the second one.
+    try single(&s, window, 200, d.area.view.y + 5, .{});
+    try expectEqual(4, d.cursor);
+    try expectEqual(0, (try d.placeOf(d.cursor)).row);
+    try press(&s, window, .down, "");
+    try expectEqual(9, d.cursor);
+    try press(&s, window, .down, "");
+    try expectEqual(14, d.cursor);
+    try press(&s, window, .down, "");
+    try expectEqual(16, d.cursor);
+    try press(&s, window, .up, "");
+    try expectEqual(14, d.cursor);
+    try press(&s, window, .home, "");
+    try expectEqual(0, d.cursor);
+    // A word that is too long is broken anywhere.
+    try d.setText("abcdefghijklmnop");
+    try app.check();
+    try expectEqual(3, d.rowCount());
+}
+
+test "a text before it is laid out" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window, const d = try textWindow(&s, 300, 100);
+    defer window.destroy();
+    // Nothing was measured for this one.
+    const other: *fltk.TextDisplay = try .create(&window.group, .{}, "");
+    try other.setText("one two three\nfour");
+    other.setWrap(true, 5);
+    try expectEqual(3, (try other.placeOf(16)).row);
+    try expectEqual(16, try other.placeIn(3, (try other.placeOf(16)).x));
+    other.group.widget.destroy();
+
+    try d.setText("one two three\n\nx\ny\nz");
+    d.setWrap(true, 5);
+    try app.check();
+    const styles = [_]fltk.TextDisplay.TextStyle{.{ .color = .red }};
+    d.setHighlighter(.{ .function = comments }, &styles);
+    try press(&s, window, .down, "");
+    try expectEqual(4, d.cursor);
+    d.setHighlighter(null, &.{});
+    d.setWrap(true, 0);
+    try single(&s, window, 200, d.area.view.y + 5, .{});
+    try expectEqual(13, d.cursor);
+    // Several events before the next layout.
+    try hold(&s, window, .end, ctrl);
+    try d.replace(1, d.buffer.len(), "");
+    for (0..2) |_| try s.headless.post(window, .{ .key = .{ .key = .up, .text = "", .down = true } });
+    try app.check();
+    try expectEqual(0, d.cursor);
+    // A piece of a character at the end of a line.
+    try d.setText("ab\xe2\x82\nc\xff");
+    try app.check();
+    try hold(&s, window, .end, ctrl);
+    try expectEqual(d.buffer.len(), d.cursor);
+    // One step for each broken byte.
+    for (0..5) |_| try press(&s, window, .left, "");
+    try expectEqual(2, d.cursor);
+}
+
+fn swallowUp(_: *fltk.TextDisplay, data: ?*anyopaque) bool {
+    const count: *u32 = @ptrCast(@alignCast(data));
+    count.* += 1;
+    return app.current.key == .up;
+}
+
+test "hooks of a text editor" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window, const d = try textWindow(&s, 300, 100);
+    defer window.destroy();
+    try d.setText("a\nb");
+    try app.check();
+    var count: u32 = 0;
+    d.key_hook = swallowUp;
+    d.key_hook_data = &count;
+    try hold(&s, window, .end, ctrl);
+    try press(&s, window, .up, "");
+    try expectEqual(3, d.cursor);
+    try expectEqual(2, count);
+    d.key_hook = null;
+    // Told when it moves, but not if it stays.
+    calls = 0;
+    d.cursor_callback = .{ .function = countCall };
+    try press(&s, window, .up, "");
+    try expectEqual(1, calls);
+    try hold(&s, window, .home, ctrl);
+    try hold(&s, window, .home, ctrl);
+    try expect(calls <= 2);
+    d.cursor_callback = null;
+    // What is marked moves with the text.
+    d.highlight(2, 3);
+    try d.buffer.insert(0, "xx");
+    try expectEqual([2]usize{ 4, 5 }, d.highlighted);
+    // Its callback may destroy it when something is pasted.
+    d.select(0, 2);
+    try hold(&s, window, .char('c'), ctrl);
+    d.group.widget.callback = .{ .function = destroyIt };
+    try hold(&s, window, .char('v'), ctrl);
+    try expectEqual(0, window.group.children.items.len);
 }
