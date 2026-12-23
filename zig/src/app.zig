@@ -1,0 +1,551 @@
+// Part of the Zig port of FLTK 2. Derived from FLTK 2.0,
+// Copyright 1998-2011 by Bill Spitzak and others.
+// Licensed under the FLTK Library License (GNU LGPL v2 with exceptions);
+// see COPYING at the top of the repository.
+
+//! The state of the toolkit: event loop, timeouts, focus, and which widget
+//! gets each event. All of it belongs to the thread that called init(),
+//! except for awake().
+
+const std = @import("std");
+const platform = @import("platform.zig");
+const event = @import("event.zig");
+const Event = event.Event;
+const Widget = @import("Widget.zig");
+const Window = @import("Window.zig");
+const Popup = @import("Popup.zig");
+const Fonts = @import("fonts.zig").Fonts;
+const Rectangle = @import("geometry.zig").Rectangle;
+
+/// What `zig build -Dbackend` chose.
+const default_backend = @import("build_options").backend;
+
+pub const Error = platform.Error;
+pub const InitError = Error || error{ NoDisplay, UnsupportedDisplay, NoFontFound, NoBackend };
+
+pub const Options = struct {
+    /// If null, the one that was chosen when building. app.deinit() also ends
+    /// the backend.
+    backend: ?platform.Backend = null,
+    /// Absolute paths, searched before the system's fonts.
+    font_dirs: []const []const u8 = &.{},
+};
+
+pub var gpa: std.mem.Allocator = undefined;
+pub var io: std.Io = undefined;
+pub var fonts: Fonts = undefined;
+pub var backend: platform.Backend = undefined;
+
+/// The current event.
+pub var current: event.State = .{};
+
+/// The visible ones, last used first.
+pub var windows: std.ArrayList(*Window) = .empty;
+/// Something may need layout or drawing.
+pub var damaged: bool = false;
+
+var focus_widget: ?*Widget = null;
+var pushed_widget: ?*Widget = null;
+var below_mouse: ?*Widget = null;
+var modal_widget: ?*Widget = null;
+var exit_modal_flag: bool = false;
+/// A menu is open, so the focus stays where it is.
+var grabbed: bool = false;
+var paste_target: ?*Widget = null;
+/// Was edited, and will call back when the focus leaves it.
+var pending_callback: ?*Widget = null;
+var failure: ?Error = null;
+/// The window that the system gives the keyboard to.
+var focus_window: ?*Window = null;
+/// The window that the current event came to.
+pub var event_window: ?*Window = null;
+
+const Push = struct { x: i32 = 0, y: i32 = 0, time_ms: u64 = 0, button: event.Button = .left };
+var last_push: Push = .{};
+
+pub fn init(allocator: std.mem.Allocator, io_: std.Io, options: Options) InitError!void {
+    gpa = allocator;
+    io = io_;
+    fonts = try .init(gpa, io, options.font_dirs);
+    errdefer fonts.deinit();
+    backend = options.backend orelse switch (default_backend) {
+        .x11 => try @import("X11.zig").create(gpa),
+        .sdl3 => try @import("Sdl3.zig").create(gpa),
+        .none => return error.NoBackend,
+    };
+    windows = .empty;
+    timeouts = .empty;
+    checks = .empty;
+    current = .{};
+    damaged = false;
+    focus_widget = null;
+    pushed_widget = null;
+    below_mouse = null;
+    modal_widget = null;
+    focus_window = null;
+    event_window = null;
+    last_push = .{};
+    grabbed = false;
+    paste_target = null;
+    pending_callback = null;
+    failure = null;
+}
+
+/// Destroy all windows first.
+pub fn deinit() void {
+    std.debug.assert(windows.items.len == 0);
+    windows.deinit(gpa);
+    timeouts.deinit(gpa);
+    checks.deinit(gpa);
+    backend.vtable.deinit(backend.context);
+    fonts.deinit();
+}
+
+// The loop
+
+/// Until all windows are closed.
+pub fn run() Error!void {
+    while (windows.items.len > 0) try wait(null);
+}
+
+/// Handles events that have arrived, without waiting for more.
+pub fn check() Error!void {
+    try wait(0);
+}
+
+/// Draws what has changed, then waits for events or timeouts and handles them.
+pub fn wait(seconds: ?f64) Error!void {
+    var i: usize = checks.items.len;
+    while (i > 0) {
+        i -= 1;
+        // A check may remove itself or others.
+        if (i < checks.items.len) checks.items[i].call();
+    }
+    try flush();
+
+    var limit: ?i96 = if (seconds) |s| toNs(s) else null;
+    if (timeouts.items.len > 0) {
+        const left = @max(0, timeouts.items[0].deadline - now());
+        limit = if (limit) |l| @min(l, left) else left;
+    }
+    try backend.vtable.wait(backend.context, if (limit) |l| std.math.lossyCast(u64, l) else null);
+
+    const time = now();
+    while (timeouts.items.len > 0 and timeouts.items[0].deadline <= time) {
+        const t = timeouts.orderedRemove(0);
+        last_deadline = t.deadline;
+        t.callback.call();
+    }
+    last_deadline = null;
+    if (failure) |err| {
+        failure = null;
+        return err;
+    }
+    try flush();
+}
+
+/// For handle() and callbacks, which cannot return errors: wait() and run()
+/// will return this one.
+pub fn fail(err: Error) void {
+    if (failure == null) failure = err;
+}
+
+/// Makes wait() return soon. The only function that other threads may call.
+pub fn awake() void {
+    backend.vtable.wake(backend.context);
+}
+
+/// Lays out, draws and shows everything that has changed.
+pub fn flush() Error!void {
+    if (!damaged) return;
+    damaged = false;
+    for (windows.items) |w| try w.flush();
+}
+
+pub fn redraw() void {
+    for (windows.items) |w| w.widget().redraw();
+}
+
+// Timeouts and checks
+
+pub const Callback = struct {
+    function: *const fn (?*anyopaque) void,
+    data: ?*anyopaque = null,
+
+    fn call(c: Callback) void {
+        c.function(c.data);
+    }
+    fn eql(a: Callback, b: Callback) bool {
+        return a.function == b.function and a.data == b.data;
+    }
+};
+
+const Timeout = struct { deadline: i96, callback: Callback };
+var timeouts: std.ArrayList(Timeout) = .empty;
+var last_deadline: ?i96 = null;
+var checks: std.ArrayList(Callback) = .empty;
+
+fn now() i96 {
+    return std.Io.Clock.awake.now(io).nanoseconds;
+}
+fn toNs(seconds: f64) i96 {
+    return @intFromFloat(std.math.clamp(seconds, 0, 1e9) * std.time.ns_per_s);
+}
+
+/// Calls back once.
+pub fn addTimeout(seconds: f64, callback: Callback) error{OutOfMemory}!void {
+    try insertTimeout(now() + toNs(seconds), callback);
+}
+
+/// From within a timeout: counts from when that was due, so that repeating
+/// ones do not drift.
+pub fn repeatTimeout(seconds: f64, callback: Callback) error{OutOfMemory}!void {
+    const time = now();
+    const base = last_deadline orelse time;
+    const late_limit = 50 * std.time.ns_per_ms;
+    var deadline = base + toNs(seconds);
+    if (deadline < time - late_limit) deadline = time;
+    try insertTimeout(deadline, callback);
+}
+
+fn insertTimeout(deadline: i96, callback: Callback) error{OutOfMemory}!void {
+    var i = timeouts.items.len;
+    while (i > 0 and timeouts.items[i - 1].deadline > deadline) i -= 1;
+    try timeouts.insert(gpa, i, .{ .deadline = deadline, .callback = callback });
+}
+
+pub fn hasTimeout(callback: Callback) bool {
+    for (timeouts.items) |t| if (t.callback.eql(callback)) return true;
+    return false;
+}
+
+pub fn removeTimeout(callback: Callback) void {
+    var i = timeouts.items.len;
+    while (i > 0) {
+        i -= 1;
+        if (timeouts.items[i].callback.eql(callback)) _ = timeouts.orderedRemove(i);
+    }
+}
+
+/// Calls back each time before the loop waits.
+pub fn addCheck(callback: Callback) error{OutOfMemory}!void {
+    try checks.append(gpa, callback);
+}
+
+pub fn removeCheck(callback: Callback) void {
+    var i = checks.items.len;
+    while (i > 0) {
+        i -= 1;
+        if (checks.items[i].eql(callback)) _ = checks.orderedRemove(i);
+    }
+}
+
+// Which widgets have the focus, the mouse and so on
+
+pub fn focus() ?*Widget {
+    return focus_widget;
+}
+/// The widget that got the last push; it also gets the drags and the release.
+pub fn pushed() ?*Widget {
+    return pushed_widget;
+}
+pub fn belowMouse() ?*Widget {
+    return below_mouse;
+}
+pub fn modal() ?*Widget {
+    return modal_widget;
+}
+
+pub fn setFocus(target: ?*Widget) void {
+    // Last, as the callback may do anything.
+    defer if (pending_callback != focus_widget) callPending();
+    const old = focus_widget;
+    if (target == old) return;
+    focus_widget = target;
+    var lost = old;
+    while (lost) |w| : (lost = w.parentWidget()) {
+        if (target) |t| if (w.contains(t)) break;
+        w.flags.focused = false;
+        _ = w.handle(.unfocus);
+    }
+    const w = target orelse return;
+    // Widgets should not think that a key moved the focus.
+    const key = current.key;
+    current.key = .none;
+    defer current.key = key;
+    if (w.topWindow()) |window| raise(window);
+    _ = w.handle(.focus);
+    w.flags.focused = true;
+    var parent = w.parentWidget();
+    while (parent) |p| : (parent = p.parentWidget()) {
+        p.flags.focused = true;
+        _ = p.handle(.focus_change);
+    }
+}
+
+/// The widget calls back when it loses the focus.
+pub fn setPendingCallback(w: *Widget) void {
+    if (pending_callback != w) callPending();
+    pending_callback = w;
+}
+/// True if it was waiting to call back.
+pub fn cancelPendingCallback(w: *Widget) bool {
+    if (pending_callback != w) return false;
+    pending_callback = null;
+    return true;
+}
+pub fn callPending() void {
+    const w = pending_callback orelse return;
+    pending_callback = null;
+    w.doCallback();
+}
+
+pub fn setBelowMouse(target: ?*Widget) void {
+    var old = below_mouse;
+    if (target == old) return;
+    below_mouse = target;
+    while (old) |w| : (old = w.parentWidget()) {
+        if (target) |t| if (w.contains(t)) break;
+        w.flags.highlight = false;
+        _ = w.handle(.leave);
+    }
+}
+
+pub fn setPushed(target: ?*Widget) void {
+    pushed_widget = target;
+}
+
+/// Events for anything outside of this widget will go to it instead.
+pub fn setModal(target: ?*Widget) void {
+    modal_widget = target;
+    exit_modal_flag = false;
+    fixFocus();
+}
+
+/// Sends all events to the widget and leaves the focus alone. For menus.
+/// Returns what endGrab() needs.
+pub fn beginGrab(target: *Widget, handle: platform.Handle) ?*Widget {
+    const saved = modal_widget;
+    modal_widget = target;
+    grabbed = true;
+    backend.vtable.grab(backend.context, handle);
+    return saved;
+}
+pub fn endGrab(saved: ?*Widget) void {
+    backend.vtable.grab(backend.context, null);
+    modal_widget = saved;
+    grabbed = false;
+    exit_modal_flag = false;
+    fixFocus();
+}
+
+/// Makes Window.exec() return.
+pub fn exitModal() void {
+    exit_modal_flag = true;
+}
+pub fn exitingModal() bool {
+    return exit_modal_flag;
+}
+
+/// Forgets a widget that is going away or was hidden.
+pub fn forget(w: *Widget) void {
+    if (w.containsOptional(pushed_widget)) pushed_widget = null;
+    if (w.containsOptional(below_mouse)) {
+        below_mouse = null;
+        current.is_click = false;
+    }
+    if (w.containsOptional(focus_widget)) focus_widget = null;
+    if (w.containsOptional(paste_target)) paste_target = null;
+    if (w.asWindow()) |window| {
+        if (focus_window == window) focus_window = null;
+        if (event_window == window) event_window = null;
+    }
+    if (modal_widget == w) {
+        modal_widget = null;
+        exitModal();
+    }
+}
+
+/// Moves the window to the front of the list.
+fn raise(window: *Window) void {
+    const i = std.mem.indexOfScalar(*Window, windows.items, window) orelse return;
+    std.mem.copyBackwards(*Window, windows.items[1 .. i + 1], windows.items[0..i]);
+    windows.items[0] = window;
+}
+
+fn fixFocus() void {
+    if (grabbed) return;
+    const window = focus_window orelse return setFocus(null);
+    const w = modal_widget orelse window.widget();
+    if (w.containsOptional(focus_widget)) return;
+    const key = current.key;
+    current.key = .none;
+    defer current.key = key;
+    if (!w.takeFocus()) setFocus(null);
+}
+
+fn outsideModal(target: ?*Widget) bool {
+    const m = modal_widget orelse return false;
+    var w = target;
+    while (w) |v| {
+        if (v == m) return false;
+        w = v.parentWidget() orelse if (v.asWindow()) |window|
+            (if (window.child_of) |o| o.widget() else null)
+        else
+            null;
+    }
+    return true;
+}
+
+// Events
+
+/// Backends call this for each thing that happens.
+pub fn dispatch(window: *Window, incoming: platform.Incoming) void {
+    switch (incoming) {
+        .close => if (!outsideModal(window.widget())) window.widget().doCallback(),
+        .rect => |r| window.systemMoved(r),
+        .expose => |r| window.exposed(r),
+        .focus_in => {
+            focus_window = window;
+            fixFocus();
+        },
+        .focus_out => if (focus_window == window) {
+            focus_window = null;
+            fixFocus();
+        },
+        .pointer_enter => |p| {
+            pointer(window, p);
+            _ = send(.enter, window);
+        },
+        .pointer_leave => _ = send(.leave, window),
+        .pointer_move => |p| {
+            pointer(window, p);
+            _ = send(.move, window);
+        },
+        .button => |b| {
+            pointer(window, b.at);
+            if (b.time_ms -% last_push.time_ms > 1000) current.is_click = false;
+            const bit = @as(u8, 1) << @backingInt(b.button);
+            if (b.down) {
+                const again = current.is_click and last_push.button == b.button;
+                current.clicks = if (again) current.clicks + 1 else 0;
+                current.is_click = true;
+                last_push = .{ .x = current.x_root, .y = current.y_root, .time_ms = b.time_ms, .button = b.button };
+                current.buttons |= bit;
+            } else {
+                current.buttons &= ~bit;
+            }
+            current.button = b.button;
+            _ = send(if (b.down) .push else .release, window);
+        },
+        .wheel => |v| {
+            pointer(window, v.at);
+            current.dx = v.dx;
+            current.dy = v.dy;
+            _ = send(.mouse_wheel, window);
+        },
+        .key => |k| {
+            current.key = k.key;
+            current.key_repeated = k.repeated;
+            current.modifiers = k.modifiers;
+            current.text = k.text;
+            current.is_click = false;
+            _ = send(if (k.down) .key else .key_up, window);
+            current.text = "";
+            current.key = .none;
+        },
+        .text => |text| {
+            current.key = .none;
+            current.key_repeated = false;
+            current.modifiers = .{};
+            current.text = text;
+            current.is_click = false;
+            _ = send(.key, window);
+            current.text = "";
+        },
+        .grab_lost => if (Popup.active) |p| p.cancel(),
+    }
+}
+
+/// Offers the current key to the shortcuts of all widgets.
+pub fn tryShortcut() bool {
+    const window = event_window orelse return false;
+    const top = window.widget();
+    return (if (outsideModal(top)) modal_widget.? else top).send(.shortcut);
+}
+
+// The clipboard
+
+pub fn copy(text: []const u8, to: event.Clipboard) Error!void {
+    try backend.vtable.setClipboard(backend.context, to, text);
+}
+
+/// The widget will get .paste, now or later, if there is any text.
+pub fn paste(target: *Widget, source: event.Clipboard) void {
+    paste_target = target;
+    backend.vtable.requestClipboard(backend.context, source);
+}
+
+/// Backends call this with the text that was requested.
+pub fn pasted(text: []const u8) void {
+    const target = paste_target orelse return;
+    paste_target = null;
+    const saved = current.text;
+    current.text = text;
+    defer current.text = saved;
+    _ = target.handle(.paste);
+}
+
+/// The part of the screen around this point that menus may cover.
+pub fn screen(x: i32, y: i32) Rectangle {
+    return backend.vtable.screen(backend.context, x, y);
+}
+
+fn pointer(window: *Window, p: platform.Incoming.Pointer) void {
+    const r = window.widget().rect;
+    current.x = p.x;
+    current.y = p.y;
+    current.x_root = r.x + p.x;
+    current.y_root = r.y + p.y;
+    current.modifiers = p.modifiers;
+    if (@abs(current.x_root - last_push.x) + @abs(current.y_root - last_push.y) > 3) current.is_click = false;
+}
+
+/// Finds the widget that should get the event. True if one used it.
+pub fn send(e: Event, window: *Window) bool {
+    event_window = window;
+    const top = window.widget();
+    var to: ?*Widget = top;
+    switch (e) {
+        .push => if (pushed_widget) |w| {
+            to = w;
+        },
+        .enter, .move, .drag => {
+            if (pushed_widget) |w| return w.send(.drag);
+            if (e == .enter and top.containsOptional(below_mouse)) return false;
+            if (outsideModal(to)) to = modal_widget;
+            return to.?.send(.move);
+        },
+        .release => {
+            const was = pushed_widget;
+            if (current.buttons == 0) pushed_widget = null;
+            if (was) |w| return w.send(.release);
+        },
+        .leave => {
+            if (pushed_widget == null) setBelowMouse(null);
+            return true;
+        },
+        .key => {
+            to = focus_widget;
+            if (outsideModal(to)) to = modal_widget;
+            while (to) |w| : (to = w.parentWidget()) if (w.send(.key)) return true;
+            to = top;
+            if (outsideModal(to)) to = modal_widget;
+            return to.?.send(.shortcut);
+        },
+        .key_up => to = focus_widget,
+        else => {},
+    }
+    if (outsideModal(to)) to = modal_widget;
+    return if (to) |w| w.send(e) else false;
+}

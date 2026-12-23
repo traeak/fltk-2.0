@@ -1,0 +1,121 @@
+# FLTK 2 in Zig
+
+A Zig library with the widget model and the look of FLTK 2. The C++ sources in
+the rest of this repository are what it is ported from.
+
+    zig build                 # examples, in zig-out/bin
+    zig build run-hello       # also run-button, run-nine_patch, run-widgets
+    zig build test            # needs no display
+
+Windows are shown with Xlib on Linux and BSD, or with SDL 3 on any system:
+
+    zig build -Dbackend=sdl3  # also for run-... and test
+
+Needs Zig 0.17.1, and libX11 or SDL 3.2 or newer. At run time it needs the
+Liberation or DejaVu fonts; `font_dirs` in the options of `fltk.init` adds
+places to look for them. A smallest program:
+
+```zig
+const std = @import("std");
+const fltk = @import("fltk");
+
+pub fn main(process: std.process.Init) !void {
+    try fltk.init(process.gpa, process.io, .{});
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(200, 100, "example");
+    defer window.destroy();
+    const button: *fltk.Button = try .create(&window.group, .init(20, 20, 100, 25), "&Close");
+    button.widget.setCallback(close, null);
+    try window.show();
+    try fltk.run();
+}
+
+fn close(w: *fltk.Widget, _: ?*anyopaque) void {
+    w.topWindow().?.hide();
+}
+```
+
+## Differences from the C++ version
+
+- A `Widget` has a `rect`; it is not one. `Group` embeds a `Widget`, and
+  `Window` a `Group`. A custom widget embeds one of them and has a `VTable`.
+- The parent is an argument of `create`; there is no begin() and end().
+  Groups own their children.
+- Styles have optional fields and a parent. `widget.setStyle(.color, .red)`
+  changes one widget, `Button.default_style` all buttons.
+- Drawing goes through a `Canvas` that is passed to `draw`. It renders into
+  memory with its own rasterizer and TrueType reader, so that a window looks
+  the same on every backend.
+
+## Sizes and layouts
+
+Every widget has `measure`, which tells how big it should be for its contents;
+`fit` makes it that big, and `wanted` overrides it. Groups and windows can place
+their children by that, with rows and columns in the manner of fltkl:
+
+```zig
+try window.group.setLayout(column(&.{
+    fixed(name),
+    grow(notes),
+    fixed(row(&.{ grow(space), fixed(ok), fixed(cancel) })),
+}), .{});
+```
+
+A window that is created with size 0, 0 gets the size of its contents, and cannot
+be made smaller. The layout follows when labels change or widgets are hidden.
+Labels to the left of the widgets in a column line up. Compared to fltkl:
+`presize` is `measure` and `fit`, `GroupStack` is `stack`, `presizeToMaxWide` is
+`sameWidth`, and brackets in a `LayoutAdder` are `grow`. See src/Layout.zig,
+which is under the MIT license like fltkl.
+
+## Nine patch images
+
+`NinePatch.initPng` reads an image with a border of one pixel that marks which
+parts are fixed or stretched, and `NinePatchBox` makes a box of up to
+five of them (normal, pushed, highlight, inactive, focus). Such a box can be
+used in any style, and `Popup.box` for menus. The scaling is
+src/nine_patch_scale.zig, a copy from the zninepatch project with its own
+license. The border can also mark parts as tiles, but those are not repeated
+yet: they keep their size, like fixed ones.
+
+## Backends
+
+src/platform.zig is all that a backend has to implement: fourteen functions, plus a
+call to `app.dispatch` for each event. There are X11 (src/X11.zig), SDL 3
+(src/Sdl3.zig) and one without a screen (src/Headless.zig) for tests and
+pictures. Others can be passed to `fltk.init` without changing the library.
+
+`zig build -Dbackend=x11|sdl3|none` chooses. The default is x11 on Linux and BSD,
+and none elsewhere. SDL 3 also gives input methods, dead keys and separate
+monitors. What to know about it:
+
+- It was tested on Linux, with X11 and Wayland, but not yet on Windows and macOS.
+- With Wayland, menus that are taller than the screen cannot be scrolled, and a
+  click on the empty desktop may not close a menu.
+- A key that is held while the program starts counts as pressed.
+- On X11 this turns off SDL's use of XInput2, which reported some clicks twice.
+  Set SDL_VIDEO_X11_XINPUT2=1 in the environment to get it back.
+
+The X11 backend ignores X errors in the whole process, as they are normal when
+other programs go away. Set your own handler after `fltk.init` to see them.
+
+## Not there yet
+
+- Check buttons, numeric input, browsers, scrolling, sliders, tabs, choosers and
+  so on. There are Widget, Group, Window, Button, Input and Menu, which is a
+  menu bar, a choice, a menu button or a context menu.
+- Titles of popup menus, and opening the menu bar by tapping alt.
+- Separate monitors with the X11 backend: menus treat them as one screen.
+- With the X11 backend, copying more than the X server takes in one request (it depends on the server,
+  often 16 MB) to other programs. Pasting has no such limit.
+- From fltkl: `Label` and `LeadingLabel`, which attach a label with a tooltip to
+  another widget, and the preferences.
+- Watching file descriptors and idle callbacks in the event loop.
+- WM_CLASS, input methods and dead keys with the X11 backend.
+- Showing input methods next to the text cursor with SDL 3.
+- Drag and drop, cursors, icons, high DPI scaling, tooltips.
+- Text shaping, and falling back to other fonts for missing characters.
+- The shadow, rounded, oval and diamond boxes.
+
+Left out on purpose: forms and GLUT compatibility, OpenGL, old X11 features,
+themes and plugins.

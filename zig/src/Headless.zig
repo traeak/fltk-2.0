@@ -1,0 +1,134 @@
+// Part of the Zig port of FLTK 2. Derived from FLTK 2.0,
+// Copyright 1998-2011 by Bill Spitzak and others.
+// Licensed under the FLTK Library License (GNU LGPL v2 with exceptions);
+// see COPYING at the top of the repository.
+
+//! A backend without a screen, for tests and for making pictures of windows.
+//! Events come from post().
+
+const std = @import("std");
+const app = @import("app.zig");
+const platform = @import("platform.zig");
+const event = @import("event.zig");
+const Rectangle = @import("geometry.zig").Rectangle;
+const Surface = @import("Surface.zig");
+const Window = @import("Window.zig");
+const Headless = @This();
+
+const Error = platform.Error;
+
+gpa: std.mem.Allocator,
+io: std.Io,
+queue: std.ArrayList(Posted) = .empty,
+woken: std.atomic.Value(bool) = .init(false),
+/// What present() was last called with.
+presented: Rectangle = .{},
+present_count: usize = 0,
+clipboards: std.EnumArray(event.Clipboard, std.ArrayList(u8)) = .initFill(.empty),
+grabbed: bool = false,
+screen_rect: Rectangle = .sized(1920, 1080),
+
+const Posted = struct { window: *Window, incoming: platform.Incoming };
+
+pub fn init(gpa: std.mem.Allocator, io: std.Io) Headless {
+    return .{ .gpa = gpa, .io = io };
+}
+
+/// Valid until app.deinit().
+pub fn backend(h: *Headless) platform.Backend {
+    return .{ .context = h, .vtable = &.{
+        .deinit = deinit,
+        .create = create,
+        .destroy = destroy,
+        .show = ignore,
+        .setTitle = setTitle,
+        .setLimits = setLimits,
+        .setRect = setRect,
+        .present = present,
+        .setClipboard = setClipboard,
+        .requestClipboard = requestClipboard,
+        .grab = grab,
+        .screen = screen,
+        .wait = wait,
+        .wake = wake,
+    } };
+}
+
+pub fn post(h: *Headless, window: *Window, incoming: platform.Incoming) error{OutOfMemory}!void {
+    try h.queue.append(h.gpa, .{ .window = window, .incoming = incoming });
+}
+
+/// Moves there, pushes and releases the left button.
+pub fn click(h: *Headless, window: *Window, x: i32, y: i32) error{OutOfMemory}!void {
+    try h.post(window, .{ .pointer_move = .{ .x = x, .y = y } });
+    for ([_]bool{ true, false }) |down|
+        try h.post(window, .{ .button = .{ .at = .{ .x = x, .y = y }, .button = .left, .down = down, .time_ms = 0 } });
+}
+
+fn from(context: *anyopaque) *Headless {
+    return @ptrCast(@alignCast(context));
+}
+
+fn deinit(context: *anyopaque) void {
+    const h = from(context);
+    h.queue.deinit(h.gpa);
+    for (&h.clipboards.values) |*text| text.deinit(h.gpa);
+}
+
+fn setClipboard(context: *anyopaque, which: event.Clipboard, text: []const u8) Error!void {
+    const h = from(context);
+    const kept = h.clipboards.getPtr(which);
+    kept.clearRetainingCapacity();
+    try kept.appendSlice(h.gpa, text);
+}
+fn requestClipboard(context: *anyopaque, which: event.Clipboard) void {
+    app.pasted(from(context).clipboards.get(which).items);
+}
+fn grab(context: *anyopaque, handle: ?platform.Handle) void {
+    from(context).grabbed = handle != null;
+}
+fn screen(context: *anyopaque, _: i32, _: i32) Rectangle {
+    return from(context).screen_rect;
+}
+
+fn create(_: *anyopaque, options: platform.Options) Error!platform.Handle {
+    return @fromBackingInt(@intCast(@intFromPtr(options.window)));
+}
+
+fn destroy(context: *anyopaque, handle: platform.Handle) void {
+    const h = from(context);
+    var i = h.queue.items.len;
+    while (i > 0) {
+        i -= 1;
+        if (@intFromPtr(h.queue.items[i].window) == @backingInt(handle)) _ = h.queue.orderedRemove(i);
+    }
+}
+
+fn ignore(_: *anyopaque, _: platform.Handle) void {}
+fn setTitle(_: *anyopaque, _: platform.Handle, _: []const u8) Error!void {}
+fn setLimits(_: *anyopaque, _: platform.Handle, _: platform.SizeLimits) void {}
+fn setRect(_: *anyopaque, _: platform.Handle, _: Rectangle) void {}
+
+fn present(context: *anyopaque, _: platform.Handle, _: *const Surface, r: Rectangle) Error!void {
+    const h = from(context);
+    h.presented = r;
+    h.present_count += 1;
+}
+
+fn wait(context: *anyopaque, timeout_ns: ?u64) Error!void {
+    const h = from(context);
+    if (h.queue.items.len == 0 and !h.woken.load(.acquire)) {
+        // Nothing could ever end this.
+        const ns = timeout_ns orelse return error.BackendFailed;
+        if (ns > 0) h.io.sleep(.fromNanoseconds(ns), .awake) catch return error.BackendFailed;
+    }
+    h.woken.store(false, .release);
+    while (h.queue.items.len > 0) {
+        const p = h.queue.orderedRemove(0);
+        app.dispatch(p.window, p.incoming);
+    }
+}
+
+fn wake(context: *anyopaque) void {
+    from(context).woken.store(true, .release);
+}

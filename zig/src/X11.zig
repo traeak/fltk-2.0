@@ -1,0 +1,911 @@
+// Part of the Zig port of FLTK 2. Derived from FLTK 2.0,
+// Copyright 1998-2011 by Bill Spitzak and others.
+// Licensed under the FLTK Library License (GNU LGPL v2 with exceptions);
+// see COPYING at the top of the repository.
+
+//! Shows windows with Xlib. All drawing has been done already, so this uses
+//! no fonts, colors or graphics operations of the server.
+
+const std = @import("std");
+const app = @import("app.zig");
+const event = @import("event.zig");
+const platform = @import("platform.zig");
+const Rectangle = @import("geometry.zig").Rectangle;
+const Surface = @import("Surface.zig");
+const Window = @import("Window.zig");
+const X11 = @This();
+
+const Error = platform.Error;
+
+gpa: std.mem.Allocator,
+display: *x.Display,
+root: x.Id,
+visual: *x.Visual,
+depth: c_int,
+gc: x.GC,
+atoms: Atoms,
+/// Written to by wake().
+pipe: [2]std.c.fd_t,
+shown: std.ArrayList(Shown) = .empty,
+/// Never visible. Owns the copied text and receives the pasted.
+clip_window: x.Id,
+copied: std.EnumArray(event.Clipboard, std.ArrayList(u8)) = .initFill(.empty),
+/// A paste that arrives in pieces.
+incoming: std.ArrayList(u8) = .empty,
+incoming_active: bool = false,
+/// Which keys are down, to tell when one repeats.
+keys_down: std.StaticBitSet(256) = .empty,
+
+const Shown = struct { id: x.Id, window: *Window, kind: platform.Kind };
+
+const Atoms = struct {
+    WM_PROTOCOLS: x.Atom,
+    WM_DELETE_WINDOW: x.Atom,
+    _NET_WM_NAME: x.Atom,
+    UTF8_STRING: x.Atom,
+    CLIPBOARD: x.Atom,
+    TARGETS: x.Atom,
+    INCR: x.Atom,
+    /// Where other programs put what is pasted.
+    _FLTK_PASTE: x.Atom,
+    _NET_WM_WINDOW_TYPE: x.Atom,
+    _NET_WM_WINDOW_TYPE_POPUP_MENU: x.Atom,
+    _NET_WM_WINDOW_TYPE_TOOLTIP: x.Atom,
+};
+
+pub fn create(gpa: std.mem.Allocator) app.InitError!platform.Backend {
+    const b = try gpa.create(X11);
+    errdefer gpa.destroy(b);
+    const display = x.XOpenDisplay(null) orelse return error.NoDisplay;
+    errdefer _ = x.XCloseDisplay(display);
+    // The default is to end the program. But errors are normal: a program that
+    // asks for the copied text may be gone before it gets the answer.
+    _ = x.XSetErrorHandler(ignoreError);
+    const screen = x.XDefaultScreen(display);
+    const depth = x.XDefaultDepth(display, screen);
+    const visual = x.XDefaultVisual(display, screen);
+    if ((depth != 24 and depth != 32) or visual.red_mask != 0xff0000 or
+        visual.green_mask != 0xff00 or visual.blue_mask != 0xff) return error.UnsupportedDisplay;
+    const root = x.XRootWindow(display, screen);
+
+    var atoms: Atoms = undefined;
+    inline for (comptime std.meta.fieldNames(Atoms)) |name|
+        @field(atoms, name) = x.XInternAtom(display, name, 0);
+
+    var pipe: [2]std.c.fd_t = undefined;
+    if (std.c.pipe(&pipe) != 0) return error.BackendFailed;
+    errdefer for (pipe) |fd| {
+        _ = std.c.close(fd);
+    };
+    // Neither end may ever block.
+    for (pipe) |fd| {
+        const flags = std.c.fcntl(fd, std.c.F.GETFL, @as(c_int, 0));
+        const nonblock: c_int = @bitCast(std.c.O{ .NONBLOCK = true });
+        if (flags < 0 or std.c.fcntl(fd, std.c.F.SETFL, flags | nonblock) < 0) return error.BackendFailed;
+    }
+    // Without this a held key looks like it is released all the time.
+    _ = x.XkbSetDetectableAutoRepeat(display, 1, null);
+
+    const clip_window = x.XCreateSimpleWindow(display, root, -10, -10, 1, 1, 0, 0, 0);
+    _ = x.XSelectInput(display, clip_window, x.PropertyChangeMask);
+
+    b.* = .{
+        .clip_window = clip_window,
+        .gpa = gpa,
+        .display = display,
+        .root = root,
+        .visual = visual,
+        .depth = depth,
+        .gc = x.XCreateGC(display, root, 0, null) orelse return error.BackendFailed,
+        .atoms = atoms,
+        .pipe = pipe,
+    };
+    return .{ .context = b, .vtable = &.{
+        .deinit = deinit,
+        .create = createWindow,
+        .destroy = destroyWindow,
+        .show = show,
+        .setTitle = setTitle,
+        .setLimits = setLimits,
+        .setRect = setRect,
+        .present = present,
+        .setClipboard = setClipboard,
+        .requestClipboard = requestClipboard,
+        .grab = grab,
+        .screen = screenAt,
+        .wait = wait,
+        .wake = wake,
+    } };
+}
+
+fn ignoreError(_: *x.Display, _: *anyopaque) callconv(.c) c_int {
+    return 0;
+}
+
+fn from(context: *anyopaque) *X11 {
+    return @ptrCast(@alignCast(context));
+}
+
+fn deinit(context: *anyopaque) void {
+    const b = from(context);
+    _ = x.XFreeGC(b.display, b.gc);
+    _ = x.XCloseDisplay(b.display);
+    for (b.pipe) |fd| _ = std.c.close(fd);
+    b.shown.deinit(b.gpa);
+    for (&b.copied.values) |*text| text.deinit(b.gpa);
+    b.incoming.deinit(b.gpa);
+    b.gpa.destroy(b);
+}
+
+fn createWindow(context: *anyopaque, options: platform.Options) Error!platform.Handle {
+    const b = from(context);
+    try b.shown.ensureUnusedCapacity(b.gpa, 1);
+    const title = try b.gpa.dupeSentinel(u8, options.title, 0);
+    defer b.gpa.free(title);
+    const r = options.rect;
+    const managed = options.kind == .normal;
+    var attributes: x.SetWindowAttributes = .{
+        // No background, or else it would flicker when resized.
+        .bit_gravity = x.NorthWestGravity,
+        .override_redirect = @intFromBool(!managed),
+        .event_mask = x.ExposureMask | x.StructureNotifyMask | x.FocusChangeMask | x.KeyPressMask |
+            x.KeyReleaseMask | x.ButtonPressMask | x.ButtonReleaseMask | x.EnterWindowMask |
+            x.LeaveWindowMask | x.PointerMotionMask,
+    };
+    const id = x.XCreateWindow(
+        b.display,
+        b.root,
+        if (options.position) |p| p.x else 0,
+        if (options.position) |p| p.y else 0,
+        size(r.w),
+        size(r.h),
+        0,
+        b.depth,
+        x.InputOutput,
+        b.visual,
+        x.CWBitGravity | x.CWOverrideRedirect | x.CWEventMask,
+        &attributes,
+    );
+    if (id == 0) return error.BackendFailed;
+    b.shown.appendAssumeCapacity(.{ .id = id, .window = options.window, .kind = options.kind });
+
+    _ = x.XSetWMProtocols(b.display, id, &b.atoms.WM_DELETE_WINDOW, 1);
+    if (options.parent) |p| _ = x.XSetTransientForHint(b.display, id, @backingInt(p));
+    const type_atom: ?x.Atom = switch (options.kind) {
+        .normal => null,
+        .popup => b.atoms._NET_WM_WINDOW_TYPE_POPUP_MENU,
+        .tooltip => b.atoms._NET_WM_WINDOW_TYPE_TOOLTIP,
+    };
+    if (type_atom) |atom| _ = x.XChangeProperty(b.display, id, b.atoms._NET_WM_WINDOW_TYPE, x.XA_ATOM, 32, 0, &atom, 1);
+    b.writeTitle(id, title);
+    b.writeLimits(id, options.limits, options.position != null);
+    return @fromBackingInt(@intCast(id));
+}
+
+fn size(v: i32) c_uint {
+    return @intCast(std.math.clamp(v, 1, 32767));
+}
+
+fn destroyWindow(context: *anyopaque, handle: platform.Handle) void {
+    const b = from(context);
+    for (b.shown.items, 0..) |s, i| if (s.id == @backingInt(handle)) {
+        _ = b.shown.swapRemove(i);
+        break;
+    };
+    _ = x.XDestroyWindow(b.display, @backingInt(handle));
+    _ = x.XFlush(b.display);
+}
+
+fn show(context: *anyopaque, handle: platform.Handle) void {
+    _ = x.XMapRaised(from(context).display, @backingInt(handle));
+}
+
+fn setTitle(context: *anyopaque, handle: platform.Handle, title: []const u8) Error!void {
+    const b = from(context);
+    const copy = try b.gpa.dupeSentinel(u8, title, 0);
+    defer b.gpa.free(copy);
+    b.writeTitle(@backingInt(handle), copy);
+}
+
+fn writeTitle(b: *X11, id: x.Id, title: [:0]const u8) void {
+    _ = x.XStoreName(b.display, id, title);
+    _ = x.XChangeProperty(b.display, id, b.atoms._NET_WM_NAME, b.atoms.UTF8_STRING, 8, 0, title.ptr, @intCast(title.len));
+}
+
+fn setLimits(context: *anyopaque, handle: platform.Handle, limits: platform.SizeLimits) void {
+    from(context).writeLimits(@backingInt(handle), limits, false);
+}
+
+fn writeLimits(b: *X11, id: x.Id, limits: platform.SizeLimits, positioned: bool) void {
+    var hints: x.SizeHints = .{
+        .flags = x.PMinSize,
+        .min_width = @max(1, limits.min_w),
+        .min_height = @max(1, limits.min_h),
+    };
+    if (positioned) hints.flags |= x.USPosition;
+    if (limits.max_w > 0 or limits.max_h > 0) {
+        hints.flags |= x.PMaxSize;
+        hints.max_width = if (limits.max_w > 0) limits.max_w else 32767;
+        hints.max_height = if (limits.max_h > 0) limits.max_h else 32767;
+    }
+    x.XSetWMNormalHints(b.display, id, &hints);
+}
+
+fn setRect(context: *anyopaque, handle: platform.Handle, r: Rectangle) void {
+    _ = x.XMoveResizeWindow(from(context).display, @backingInt(handle), r.x, r.y, size(r.w), size(r.h));
+}
+
+fn present(context: *anyopaque, handle: platform.Handle, surface: *const Surface, r: Rectangle) Error!void {
+    const b = from(context);
+    const image = x.XCreateImage(
+        b.display,
+        b.visual,
+        @intCast(b.depth),
+        x.ZPixmap,
+        0,
+        @ptrCast(surface.pixels.ptr),
+        surface.width,
+        surface.height,
+        32,
+        @intCast(surface.width * 4),
+    ) orelse return error.OutOfMemory;
+    // Only the description: the pixels are ours.
+    defer _ = x.XFree(image);
+    _ = x.XPutImage(b.display, @backingInt(handle), b.gc, image, r.x, r.y, r.x, r.y, size(r.w), size(r.h));
+}
+
+fn wake(context: *anyopaque) void {
+    // If the pipe is full there is a wakeup in it already.
+    _ = std.c.write(from(context).pipe[1], "!", 1);
+}
+
+fn wait(context: *anyopaque, timeout_ns: ?u64) Error!void {
+    const b = from(context);
+    // This also flushes the requests made so far.
+    if (x.XPending(b.display) == 0) {
+        var fds = [_]std.posix.pollfd{
+            .{ .fd = x.XConnectionNumber(b.display), .events = std.posix.POLL.IN, .revents = 0 },
+            .{ .fd = b.pipe[0], .events = std.posix.POLL.IN, .revents = 0 },
+        };
+        // Rounded up, or else it would spin until the time is over.
+        const ms: i32 = if (timeout_ns) |ns| std.math.lossyCast(i32, (ns +| 999_999) / 1_000_000) else -1;
+        _ = std.posix.poll(&fds, ms) catch return error.BackendFailed;
+        var buffer: [64]u8 = undefined;
+        if (fds[1].revents != 0) while (std.c.read(b.pipe[0], &buffer, buffer.len) > 0) {};
+    }
+    // Not those that arrive meanwhile, so that drawing gets its turn.
+    var left = x.XPending(b.display);
+    while (left > 0) : (left -= 1) {
+        // A menu or dialog has its own loop, which may have handled them.
+        if (x.XEventsQueued(b.display, x.QueuedAlready) == 0) break;
+        var e: x.Event = undefined;
+        _ = x.XNextEvent(b.display, &e);
+        b.dispatch(&e);
+    }
+}
+
+fn dispatch(b: *X11, e: *x.Event) void {
+    if (e.type == x.MappingNotify) {
+        _ = x.XRefreshKeyboardMapping(&e.mapping);
+        return;
+    }
+    if (e.any.window == b.clip_window) return b.dispatchClipboard(e);
+    const shown = for (b.shown.items) |s| {
+        if (s.id == e.any.window) break s;
+    } else return;
+    const incoming: platform.Incoming = switch (e.type) {
+        x.Expose => .{ .expose = .init(e.expose.x, e.expose.y, e.expose.width, e.expose.height) },
+        x.ConfigureNotify => configure: {
+            // Several may be waiting, and they are relative to the frame that
+            // the window manager made. Ask for the final place instead.
+            var last = e.*;
+            while (x.XCheckTypedWindowEvent(b.display, shown.id, x.ConfigureNotify, &last) != 0) {}
+            var left: c_int = 0;
+            var top: c_int = 0;
+            var child: x.Id = 0;
+            _ = x.XTranslateCoordinates(b.display, shown.id, b.root, 0, 0, &left, &top, &child);
+            break :configure .{ .rect = .init(left, top, last.configure.width, last.configure.height) };
+        },
+        x.ClientMessage => message: {
+            const is_close = e.client.message_type == b.atoms.WM_PROTOCOLS and
+                e.client.data[0] == @as(c_long, @bitCast(b.atoms.WM_DELETE_WINDOW));
+            if (!is_close) return;
+            break :message .close;
+        },
+        x.FocusIn, x.FocusOut => focus: {
+            // Grabs, for instance by the window manager, are none of our business.
+            if (e.focus.mode == x.NotifyGrab or e.focus.mode == x.NotifyUngrab or
+                e.focus.detail == x.NotifyPointer) return;
+            // A key that is held already, such as the escape that closed
+            // another window, must not count as pressed here.
+            var held: [32]u8 = @splat(0);
+            if (e.type == x.FocusIn) _ = x.XQueryKeymap(b.display, &held);
+            for (0..256) |i| b.keys_down.setValue(i, held[i / 8] >> @intCast(i % 8) & 1 != 0);
+            break :focus if (e.type == x.FocusIn) .focus_in else .focus_out;
+        },
+        x.EnterNotify => .{ .pointer_enter = at(e.crossing.x, e.crossing.y, e.crossing.state) },
+        x.LeaveNotify => if (e.crossing.detail == x.NotifyInferior) return else .pointer_leave,
+        x.MotionNotify => .{ .pointer_move = at(e.motion.x, e.motion.y, e.motion.state) },
+        x.ButtonPress, x.ButtonRelease => press: {
+            const p = at(e.button.x, e.button.y, e.button.state);
+            const down = e.type == x.ButtonPress;
+            const button: event.Button = switch (e.button.button) {
+                1 => .left,
+                2 => .middle,
+                3 => .right,
+                4...7 => |n| {
+                    if (!down) return;
+                    const step: f32 = if (n % 2 == 0) -1 else 1;
+                    break :press .{ .wheel = .{ .at = p, .dx = if (n > 5) step else 0, .dy = if (n < 6) step else 0 } };
+                },
+                8 => .back,
+                9 => .forward,
+                else => return,
+            };
+            break :press .{ .button = .{ .at = p, .button = button, .down = down, .time_ms = e.button.time } };
+        },
+        x.KeyPress, x.KeyRelease => return b.dispatchKey(shown.window, &e.key),
+        else => return,
+    };
+    if (shown.kind == .tooltip) switch (incoming) {
+        .expose, .rect => {},
+        else => return,
+    };
+    app.dispatch(shown.window, incoming);
+}
+
+// Copy and paste
+
+fn selectionAtom(b: *const X11, which: event.Clipboard) x.Atom {
+    return switch (which) {
+        .clipboard => b.atoms.CLIPBOARD,
+        .primary => x.XA_PRIMARY,
+    };
+}
+
+fn setClipboard(context: *anyopaque, which: event.Clipboard, text: []const u8) Error!void {
+    const b = from(context);
+    const kept = b.copied.getPtr(which);
+    kept.clearRetainingCapacity();
+    try kept.appendSlice(b.gpa, text);
+    _ = x.XSetSelectionOwner(b.display, b.selectionAtom(which), b.clip_window, x.CurrentTime);
+}
+
+fn requestClipboard(context: *anyopaque, which: event.Clipboard) void {
+    const b = from(context);
+    const selection = b.selectionAtom(which);
+    if (x.XGetSelectionOwner(b.display, selection) == b.clip_window)
+        return app.pasted(b.copied.get(which).items);
+    b.incoming_active = false;
+    _ = x.XConvertSelection(b.display, selection, b.atoms.UTF8_STRING, b.atoms._FLTK_PASTE, b.clip_window, x.CurrentTime);
+}
+
+fn dispatchClipboard(b: *X11, e: *x.Event) void {
+    switch (e.type) {
+        x.SelectionRequest => b.answerRequest(&e.selection_request),
+        x.SelectionNotify => {
+            const n = e.selection;
+            if (n.property != 0) return b.receive(false) catch |err| app.fail(err);
+            // Old programs have only Latin 1.
+            if (n.target == b.atoms.UTF8_STRING)
+                _ = x.XConvertSelection(b.display, n.selection, x.XA_STRING, b.atoms._FLTK_PASTE, b.clip_window, x.CurrentTime);
+        },
+        x.PropertyNotify => {
+            const n = e.property;
+            if (b.incoming_active and n.atom == b.atoms._FLTK_PASTE and n.state == x.PropertyNewValue)
+                b.receive(true) catch |err| app.fail(err);
+        },
+        else => {},
+    }
+}
+
+/// Large texts arrive in pieces, ended by an empty one.
+fn receive(b: *X11, piece: bool) error{OutOfMemory}!void {
+    var kind: x.Atom = 0;
+    var format: c_int = 0;
+    var count: c_ulong = 0;
+    var after: c_ulong = 0;
+    var data: ?[*]u8 = null;
+    // Deleting it asks for the next piece.
+    const status = x.XGetWindowProperty(b.display, b.clip_window, b.atoms._FLTK_PASTE, 0, 1 << 28, 1, 0, &kind, &format, &count, &after, &data);
+    defer if (data) |d| {
+        _ = x.XFree(d);
+    };
+    if (status != 0) return;
+    if (kind == b.atoms.INCR) {
+        b.incoming.clearRetainingCapacity();
+        b.incoming_active = true;
+        return;
+    }
+    const bytes: []const u8 = if (format == 8 and data != null) data.?[0..count] else "";
+    if (!piece) {
+        b.incoming.clearRetainingCapacity();
+        b.incoming_active = false;
+    }
+    if (kind == x.XA_STRING) {
+        for (bytes) |byte| {
+            var utf8: [4]u8 = undefined;
+            const n = std.unicode.utf8Encode(byte, &utf8) catch unreachable;
+            try b.incoming.appendSlice(b.gpa, utf8[0..n]);
+        }
+    } else try b.incoming.appendSlice(b.gpa, bytes);
+    if (piece and bytes.len > 0) return;
+    b.incoming_active = false;
+    if (b.incoming.items.len > 0) app.pasted(b.incoming.items);
+}
+
+fn answerRequest(b: *X11, r: *const x.SelectionRequestEvent) void {
+    // Very old programs give no property.
+    const property = if (r.property != 0) r.property else r.target;
+    const text = b.copied.get(if (r.selection == x.XA_PRIMARY) .primary else .clipboard).items;
+    const is_ascii = for (text) |c| {
+        if (c >= 128) break false;
+    } else true;
+    var given = true;
+    if (r.target == b.atoms.TARGETS) {
+        const targets = [_]x.Atom{ b.atoms.TARGETS, b.atoms.UTF8_STRING, x.XA_STRING };
+        const n: c_int = if (is_ascii) 3 else 2;
+        _ = x.XChangeProperty(b.display, r.requestor, property, x.XA_ATOM, 32, 0, &targets, n);
+    } else if ((r.target == b.atoms.UTF8_STRING or (r.target == x.XA_STRING and is_ascii)) and
+        text.len < 4 * @max(x.XMaxRequestSize(b.display), x.XExtendedMaxRequestSize(b.display)) - 100)
+    {
+        _ = x.XChangeProperty(b.display, r.requestor, property, r.target, 8, 0, text.ptr, @intCast(text.len));
+    } else given = false;
+    var answer: x.Event = .{ .selection = .{
+        .type = x.SelectionNotify,
+        .serial = 0,
+        .send_event = 1,
+        .display = b.display,
+        .window = r.requestor,
+        .selection = r.selection,
+        .target = r.target,
+        .property = if (given) property else 0,
+        .time = r.time,
+    } };
+    _ = x.XSendEvent(b.display, r.requestor, 0, 0, &answer);
+}
+
+// Menus
+
+fn grab(context: *anyopaque, handle: ?platform.Handle) void {
+    const b = from(context);
+    if (handle) |h| {
+        const id: x.Id = @backingInt(h);
+        const mask = x.ButtonPressMask | x.ButtonReleaseMask | x.PointerMotionMask | x.EnterWindowMask | x.LeaveWindowMask;
+        // If another program has a grab the menu works anyway, but does not
+        // notice clicks elsewhere.
+        _ = x.XGrabPointer(b.display, id, 1, mask, x.GrabModeAsync, x.GrabModeAsync, 0, 0, x.CurrentTime);
+        _ = x.XGrabKeyboard(b.display, id, 1, x.GrabModeAsync, x.GrabModeAsync, x.CurrentTime);
+    } else {
+        _ = x.XUngrabKeyboard(b.display, x.CurrentTime);
+        _ = x.XUngrabPointer(b.display, x.CurrentTime);
+    }
+    _ = x.XFlush(b.display);
+}
+
+/// All monitors together: telling them apart takes another library.
+fn screenAt(context: *anyopaque, _: i32, _: i32) Rectangle {
+    const b = from(context);
+    const n = x.XDefaultScreen(b.display);
+    return .sized(x.XDisplayWidth(b.display, n), x.XDisplayHeight(b.display, n));
+}
+
+fn at(px: c_int, py: c_int, state: c_uint) platform.Incoming.Pointer {
+    return .{ .x = px, .y = py, .modifiers = modifiers(state) };
+}
+
+fn modifiers(state: c_uint) event.Modifiers {
+    return .{
+        .shift = state & 1 != 0,
+        .caps_lock = state & 2 != 0,
+        .ctrl = state & 4 != 0,
+        .alt = state & 8 != 0,
+        .num_lock = state & 16 != 0,
+        .meta = state & 64 != 0,
+    };
+}
+
+fn dispatchKey(b: *X11, window: *Window, e: *x.KeyEvent) void {
+    const down = e.type == x.KeyPress;
+    const code: u8 = @truncate(e.keycode);
+    const repeated = down and b.keys_down.isSet(code);
+    b.keys_down.setValue(code, down);
+
+    var bytes: [32]u8 = undefined;
+    var typed: x.KeySym = 0;
+    const len = x.XLookupString(e, &bytes, bytes.len, &typed, null);
+    var utf8: [4]u8 = undefined;
+    var text: []const u8 = "";
+    if (e.state & 4 != 0 and len == 1) {
+        // Control characters, which have no keysym of their own.
+        text = bytes[0..1];
+    } else if (character(typed)) |c| {
+        const n = std.unicode.utf8Encode(c, &utf8) catch 0;
+        text = utf8[0..n];
+    }
+
+    // The key without shift, so that shortcuts work the same everywhere.
+    var key = x.XkbKeycodeToKeysym(b.display, code, 0, 0);
+    if (key >= 0xff95 and key <= 0xff9f) {
+        // The keypad gives digits or moves the cursor, depending on num lock.
+        const cursor = [_]event.Key{ .home, .left, .up, .right, .down, .page_up, .page_down, .end, .clear, .insert, .delete };
+        if (typed != key) key = typed else {
+            key = @backingInt(cursor[key - 0xff95]);
+            text = "";
+        }
+    }
+    key = switch (key) {
+        0xffeb => @backingInt(event.Key.left_meta),
+        0xffec => @backingInt(event.Key.right_meta),
+        0xfe03, 0xff7e => @backingInt(event.Key.right_alt),
+        // Shift and tab.
+        0xfe20 => @backingInt(event.Key.tab),
+        else => key,
+    };
+    app.dispatch(window, .{ .key = .{
+        .key = @fromBackingInt(@intCast(@as(u32, @truncate(key)))),
+        .down = down,
+        .repeated = repeated,
+        .modifiers = modifiers(e.state),
+        .text = if (down) text else "",
+    } });
+}
+
+/// What a key types. Input methods and dead keys are not supported yet.
+fn character(key: x.KeySym) ?u21 {
+    return switch (key) {
+        0x20...0x7e, 0xa0...0xff => @intCast(key),
+        0x01000100...0x0110ffff => @intCast(key - 0x01000000),
+        0x20ac => 0x20ac,
+        0xff08, 0xff09, 0xff0d, 0xff1b => @intCast(key & 0x7f),
+        0xff8d => '\r',
+        0xffaa...0xffaf, 0xffb0...0xffb9 => @intCast(key - 0xff80),
+        0xffff => 127,
+        else => null,
+    };
+}
+
+/// The few parts of Xlib that are used.
+const x = struct {
+    const Id = c_ulong;
+    const Atom = c_ulong;
+    const KeySym = c_ulong;
+    const Time = c_ulong;
+    const Bool = c_int;
+    const Display = opaque {};
+    const Image = opaque {};
+    const GC = *opaque {};
+    const Visual = extern struct {
+        ext_data: ?*anyopaque,
+        visualid: c_ulong,
+        class: c_int,
+        red_mask: c_ulong,
+        green_mask: c_ulong,
+        blue_mask: c_ulong,
+        bits_per_rgb: c_int,
+        map_entries: c_int,
+    };
+
+    const SetWindowAttributes = extern struct {
+        background_pixmap: Id = 0,
+        background_pixel: c_ulong = 0,
+        border_pixmap: Id = 0,
+        border_pixel: c_ulong = 0,
+        bit_gravity: c_int = 0,
+        win_gravity: c_int = 0,
+        backing_store: c_int = 0,
+        backing_planes: c_ulong = 0,
+        backing_pixel: c_ulong = 0,
+        save_under: Bool = 0,
+        event_mask: c_long = 0,
+        do_not_propagate_mask: c_long = 0,
+        override_redirect: Bool = 0,
+        colormap: Id = 0,
+        cursor: Id = 0,
+    };
+
+    const SizeHints = extern struct {
+        flags: c_long = 0,
+        x: c_int = 0,
+        y: c_int = 0,
+        width: c_int = 0,
+        height: c_int = 0,
+        min_width: c_int = 0,
+        min_height: c_int = 0,
+        max_width: c_int = 0,
+        max_height: c_int = 0,
+        width_inc: c_int = 0,
+        height_inc: c_int = 0,
+        min_aspect: [2]c_int = .{ 0, 0 },
+        max_aspect: [2]c_int = .{ 0, 0 },
+        base_width: c_int = 0,
+        base_height: c_int = 0,
+        win_gravity: c_int = 0,
+    };
+
+    const AnyEvent = extern struct {
+        type: c_int,
+        serial: c_ulong,
+        send_event: Bool,
+        display: ?*Display,
+        window: Id,
+    };
+    const KeyEvent = extern struct {
+        type: c_int,
+        serial: c_ulong,
+        send_event: Bool,
+        display: ?*Display,
+        window: Id,
+        root: Id,
+        subwindow: Id,
+        time: Time,
+        x: c_int,
+        y: c_int,
+        x_root: c_int,
+        y_root: c_int,
+        state: c_uint,
+        keycode: c_uint,
+        same_screen: Bool,
+    };
+    const ButtonEvent = extern struct {
+        type: c_int,
+        serial: c_ulong,
+        send_event: Bool,
+        display: ?*Display,
+        window: Id,
+        root: Id,
+        subwindow: Id,
+        time: Time,
+        x: c_int,
+        y: c_int,
+        x_root: c_int,
+        y_root: c_int,
+        state: c_uint,
+        button: c_uint,
+        same_screen: Bool,
+    };
+    const MotionEvent = extern struct {
+        type: c_int,
+        serial: c_ulong,
+        send_event: Bool,
+        display: ?*Display,
+        window: Id,
+        root: Id,
+        subwindow: Id,
+        time: Time,
+        x: c_int,
+        y: c_int,
+        x_root: c_int,
+        y_root: c_int,
+        state: c_uint,
+        is_hint: u8,
+        same_screen: Bool,
+    };
+    const CrossingEvent = extern struct {
+        type: c_int,
+        serial: c_ulong,
+        send_event: Bool,
+        display: ?*Display,
+        window: Id,
+        root: Id,
+        subwindow: Id,
+        time: Time,
+        x: c_int,
+        y: c_int,
+        x_root: c_int,
+        y_root: c_int,
+        mode: c_int,
+        detail: c_int,
+        same_screen: Bool,
+        focus: Bool,
+        state: c_uint,
+    };
+    const FocusEvent = extern struct {
+        type: c_int,
+        serial: c_ulong,
+        send_event: Bool,
+        display: ?*Display,
+        window: Id,
+        mode: c_int,
+        detail: c_int,
+    };
+    const ExposeEvent = extern struct {
+        type: c_int,
+        serial: c_ulong,
+        send_event: Bool,
+        display: ?*Display,
+        window: Id,
+        x: c_int,
+        y: c_int,
+        width: c_int,
+        height: c_int,
+        count: c_int,
+    };
+    const ConfigureEvent = extern struct {
+        type: c_int,
+        serial: c_ulong,
+        send_event: Bool,
+        display: ?*Display,
+        event: Id,
+        window: Id,
+        x: c_int,
+        y: c_int,
+        width: c_int,
+        height: c_int,
+        border_width: c_int,
+        above: Id,
+        override_redirect: Bool,
+    };
+    const ClientMessageEvent = extern struct {
+        type: c_int,
+        serial: c_ulong,
+        send_event: Bool,
+        display: ?*Display,
+        window: Id,
+        message_type: Atom,
+        format: c_int,
+        data: [5]c_long,
+    };
+    const MappingEvent = extern struct {
+        type: c_int,
+        serial: c_ulong,
+        send_event: Bool,
+        display: ?*Display,
+        window: Id,
+        request: c_int,
+        first_keycode: c_int,
+        count: c_int,
+    };
+    const SelectionRequestEvent = extern struct {
+        type: c_int,
+        serial: c_ulong,
+        send_event: Bool,
+        display: ?*Display,
+        owner: Id,
+        requestor: Id,
+        selection: Atom,
+        target: Atom,
+        property: Atom,
+        time: Time,
+    };
+    const SelectionEvent = extern struct {
+        type: c_int,
+        serial: c_ulong,
+        send_event: Bool,
+        display: ?*Display,
+        /// Really the requestor.
+        window: Id,
+        selection: Atom,
+        target: Atom,
+        property: Atom,
+        time: Time,
+    };
+    const PropertyEvent = extern struct {
+        type: c_int,
+        serial: c_ulong,
+        send_event: Bool,
+        display: ?*Display,
+        window: Id,
+        atom: Atom,
+        time: Time,
+        state: c_int,
+    };
+    const Event = extern union {
+        selection_request: SelectionRequestEvent,
+        selection: SelectionEvent,
+        property: PropertyEvent,
+        type: c_int,
+        any: AnyEvent,
+        key: KeyEvent,
+        button: ButtonEvent,
+        motion: MotionEvent,
+        crossing: CrossingEvent,
+        focus: FocusEvent,
+        expose: ExposeEvent,
+        configure: ConfigureEvent,
+        client: ClientMessageEvent,
+        mapping: MappingEvent,
+        pad: [24]c_long,
+    };
+
+    const KeyPress = 2;
+    const KeyRelease = 3;
+    const ButtonPress = 4;
+    const ButtonRelease = 5;
+    const MotionNotify = 6;
+    const EnterNotify = 7;
+    const LeaveNotify = 8;
+    const FocusIn = 9;
+    const FocusOut = 10;
+    const Expose = 12;
+    const ConfigureNotify = 22;
+    const PropertyNotify = 28;
+    const SelectionRequest = 30;
+    const SelectionNotify = 31;
+    const ClientMessage = 33;
+    const MappingNotify = 34;
+
+    const KeyPressMask = 1 << 0;
+    const KeyReleaseMask = 1 << 1;
+    const ButtonPressMask = 1 << 2;
+    const ButtonReleaseMask = 1 << 3;
+    const EnterWindowMask = 1 << 4;
+    const LeaveWindowMask = 1 << 5;
+    const PointerMotionMask = 1 << 6;
+    const ExposureMask = 1 << 15;
+    const StructureNotifyMask = 1 << 17;
+    const FocusChangeMask = 1 << 21;
+    const PropertyChangeMask = 1 << 22;
+    const PropertyNewValue = 0;
+    const QueuedAlready = 0;
+    const CurrentTime = 0;
+    const GrabModeAsync = 1;
+
+    const NotifyGrab = 1;
+    const NotifyUngrab = 2;
+    const NotifyInferior = 2;
+    const NotifyPointer = 5;
+
+    const InputOutput = 1;
+    const NorthWestGravity = 1;
+    const CWBitGravity = 1 << 4;
+    const CWOverrideRedirect = 1 << 9;
+    const CWEventMask = 1 << 11;
+    const ZPixmap = 2;
+    const XA_PRIMARY = 1;
+    const XA_ATOM = 4;
+    const XA_STRING = 31;
+    const USPosition = 1 << 0;
+    const PMinSize = 1 << 4;
+    const PMaxSize = 1 << 5;
+
+    extern fn XOpenDisplay(?[*:0]const u8) ?*Display;
+    extern fn XCloseDisplay(*Display) c_int;
+    extern fn XDefaultScreen(*Display) c_int;
+    extern fn XDefaultDepth(*Display, c_int) c_int;
+    extern fn XDefaultVisual(*Display, c_int) *Visual;
+    extern fn XRootWindow(*Display, c_int) Id;
+    extern fn XConnectionNumber(*Display) c_int;
+    extern fn XInternAtom(*Display, [*:0]const u8, Bool) Atom;
+    extern fn XCreateGC(*Display, Id, c_ulong, ?*anyopaque) ?GC;
+    extern fn XFreeGC(*Display, GC) c_int;
+    extern fn XCreateWindow(*Display, Id, c_int, c_int, c_uint, c_uint, c_uint, c_int, c_uint, *Visual, c_ulong, *SetWindowAttributes) Id;
+    extern fn XDestroyWindow(*Display, Id) c_int;
+    extern fn XMapRaised(*Display, Id) c_int;
+    extern fn XMoveResizeWindow(*Display, Id, c_int, c_int, c_uint, c_uint) c_int;
+    extern fn XTranslateCoordinates(*Display, Id, Id, c_int, c_int, *c_int, *c_int, *Id) Bool;
+    extern fn XStoreName(*Display, Id, [*:0]const u8) c_int;
+    extern fn XChangeProperty(*Display, Id, Atom, Atom, c_int, c_int, *const anyopaque, c_int) c_int;
+    extern fn XSetWMProtocols(*Display, Id, *Atom, c_int) c_int;
+    extern fn XSetWMNormalHints(*Display, Id, *SizeHints) void;
+    extern fn XSetTransientForHint(*Display, Id, Id) c_int;
+    extern fn XCreateImage(*Display, *Visual, c_uint, c_int, c_int, [*]const u8, c_uint, c_uint, c_int, c_int) ?*Image;
+    extern fn XPutImage(*Display, Id, GC, *Image, c_int, c_int, c_int, c_int, c_uint, c_uint) c_int;
+    extern fn XFree(*anyopaque) c_int;
+    extern fn XCreateSimpleWindow(*Display, Id, c_int, c_int, c_uint, c_uint, c_uint, c_ulong, c_ulong) Id;
+    extern fn XSelectInput(*Display, Id, c_long) c_int;
+    extern fn XSetSelectionOwner(*Display, Atom, Id, Time) c_int;
+    extern fn XGetSelectionOwner(*Display, Atom) Id;
+    extern fn XConvertSelection(*Display, Atom, Atom, Atom, Id, Time) c_int;
+    extern fn XGetWindowProperty(*Display, Id, Atom, c_long, c_long, Bool, Atom, *Atom, *c_int, *c_ulong, *c_ulong, *?[*]u8) c_int;
+    extern fn XSendEvent(*Display, Id, Bool, c_long, *Event) c_int;
+    extern fn XMaxRequestSize(*Display) c_long;
+    extern fn XExtendedMaxRequestSize(*Display) c_long;
+    extern fn XGrabPointer(*Display, Id, Bool, c_uint, c_int, c_int, Id, Id, Time) c_int;
+    extern fn XGrabKeyboard(*Display, Id, Bool, c_int, c_int, Time) c_int;
+    extern fn XUngrabPointer(*Display, Time) c_int;
+    extern fn XUngrabKeyboard(*Display, Time) c_int;
+    extern fn XDisplayWidth(*Display, c_int) c_int;
+    extern fn XDisplayHeight(*Display, c_int) c_int;
+    extern fn XEventsQueued(*Display, c_int) c_int;
+    extern fn XSetErrorHandler(*const fn (*Display, *anyopaque) callconv(.c) c_int) ?*const anyopaque;
+    extern fn XFlush(*Display) c_int;
+    extern fn XPending(*Display) c_int;
+    extern fn XNextEvent(*Display, *Event) c_int;
+    extern fn XCheckTypedWindowEvent(*Display, Id, c_int, *Event) Bool;
+    extern fn XRefreshKeyboardMapping(*MappingEvent) c_int;
+    extern fn XQueryKeymap(*Display, *[32]u8) c_int;
+    extern fn XLookupString(*KeyEvent, [*]u8, c_int, *KeySym, ?*anyopaque) c_int;
+    extern fn XkbKeycodeToKeysym(*Display, u8, c_uint, c_uint) KeySym;
+    extern fn XkbSetDetectableAutoRepeat(*Display, Bool, ?*Bool) Bool;
+};

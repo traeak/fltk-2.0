@@ -1,0 +1,447 @@
+// Part of the Zig port of FLTK 2. Derived from FLTK 2.0,
+// Copyright 1998-2011 by Bill Spitzak and others.
+// Licensed under the FLTK Library License (GNU LGPL v2 with exceptions);
+// see COPYING at the top of the repository.
+
+//! Formats labels: line breaks, tabs, wrapping, & before the shortcut letter
+//! and @ commands.
+//!
+//! Commands end at a space, another @, or a semicolon that is swallowed:
+//!   @b @i @f @n      bold, italic, fixed width, back to normal
+//!   @s18 @s+4        font size
+//!   @Cred @C#f00     text color
+//!   @Bred            background color
+//!   @l @c @r         alignment of this line
+//!   @x+5 @y+5        move right or up
+//!   @.               the rest is plain text
+//!   @-> @> @circle   shapes, see Symbol.shapes. Digits before the name turn
+//!                    it, like the keys of a keypad or in degrees.
+
+const std = @import("std");
+const Canvas = @import("Canvas.zig");
+const Symbol = @import("Symbol.zig");
+const Rectangle = @import("geometry.zig").Rectangle;
+const Color = @import("color.zig").Color;
+const Flags = @import("flags.zig").Flags;
+const Font = @import("fonts.zig").Font;
+
+const Error = Canvas.Error;
+
+pub const LabelType = enum {
+    none,
+    normal,
+    shadow,
+    engraved,
+    embossed,
+
+    const Copy = struct { i32, i32, Color };
+
+    pub fn draw(t: LabelType, c: *Canvas, text: []const u8, r: Rectangle, flags: Flags) Error!void {
+        const copies: []const Copy = switch (t) {
+            .none => return,
+            .normal => if (c.flags.inactive) &.{.{ 1, 1, .gray90 }} else &.{},
+            .shadow => &.{.{ 2, 2, .gray33 }},
+            .engraved => &.{
+                .{ 1, 0, .gray99 },  .{ 1, 1, .gray99 },   .{ 0, 1, .gray99 },
+                .{ -1, 0, .gray33 }, .{ -1, -1, .gray33 }, .{ 0, -1, .gray33 },
+            },
+            .embossed => &.{
+                .{ -1, 0, .gray99 }, .{ -1, -1, .gray99 }, .{ 0, -1, .gray99 },
+                .{ 1, 0, .gray33 },  .{ 1, 1, .gray33 },   .{ 0, 1, .gray33 },
+            },
+        };
+        const color = c.color;
+        const saved_flags = c.flags;
+        // Keeps color commands from applying to the copies.
+        c.flags.inactive_r = true;
+        for (copies) |copy| {
+            c.color = copy[2];
+            try drawText(c, text, r.moved(copy[0], copy[1]), flags);
+        }
+        c.flags = saved_flags;
+        c.color = color;
+        try drawText(c, text, r, flags);
+    }
+};
+
+/// Fits the text into the rectangle, aligned by the flags.
+pub fn drawText(c: *Canvas, text: []const u8, area: Rectangle, flags: Flags) Error!void {
+    if (text.len == 0) return;
+    var layout: Layout = .init(c, flags);
+    defer layout.deinit();
+    const r = c.transform(area);
+    try layout.format(text, r.w);
+    // Shapes and text are placed in whole surface pixels.
+    try c.pushMatrix();
+    defer c.popMatrix();
+    c.matrix = .{};
+
+    const h: i32 = @intFromFloat(layout.max_y + 0.5);
+    var y = r.y;
+    if (flags.align_bottom) {
+        y = r.bottom() - h;
+        if (flags.align_top) y = @min(y, r.y);
+    } else if (!flags.align_top) {
+        y = r.y + ((r.h - h) >> 1);
+    }
+    defer layout.restore();
+    const color = c.color;
+    defer c.color = color;
+    if (layout.background) |background| if (!c.flags.inactive_r) {
+        const w: i32 = @intFromFloat(layout.max_x + 0.5);
+        const placed = Rectangle.aligned(.init(r.x, y, r.w, h), w, h, flags);
+        c.color = background;
+        c.fillRect(placed);
+        c.color = color;
+    };
+    const dx: f32 = @floatFromInt(r.x);
+    const dy: f32 = @floatFromInt(y);
+    for (layout.segments.items) |s| {
+        const x = s.x + dx;
+        switch (s.item) {
+            .text => |t| try c.drawText(t, x, s.y + dy),
+            .shape => |shape| {
+                const box: Rectangle = .init(@intFromFloat(@floor(x)), @intFromFloat(@floor(s.y + dy)), @intFromFloat(s.width), @intFromFloat(s.width));
+                try shape.shape.drawTurned(c, box, shape.degrees);
+            },
+            .command => |command| {
+                layout.apply(command);
+                switch (command) {
+                    .color => |v| if (!c.flags.inactive_r) {
+                        c.color = v;
+                    },
+                    .normal => c.color = color,
+                    else => {},
+                }
+            },
+        }
+    }
+}
+
+/// The size of the text. `width` matters if the flags say to wrap.
+pub fn measure(c: *Canvas, text: []const u8, width: i32, flags: Flags) Error!Symbol.Size {
+    if (text.len == 0) return .{ .w = 0, .h = @intFromFloat(c.size + 0.5) };
+    var layout: Layout = .init(c, flags);
+    defer layout.deinit();
+    try layout.format(text, width);
+    return .{ .w = @intFromFloat(layout.max_x + 0.5), .h = @intFromFloat(layout.max_y + 0.5) };
+}
+
+/// Like measure(), when not drawing.
+pub fn measureWith(font: Font, size: f32, text: []const u8, width: i32, flags: Flags) Error!Symbol.Size {
+    const app = @import("app.zig");
+    var surface: @import("Surface.zig") = .{};
+    var c: Canvas = .init(app.gpa, &surface, &app.fonts);
+    defer c.deinit();
+    c.font = font;
+    c.size = size;
+    return measure(&c, text, width, flags);
+}
+
+const Command = union(enum) {
+    normal,
+    bold,
+    italic,
+    fixed,
+    size: f32,
+    color: Color,
+};
+
+const Shape = struct { shape: *const Symbol.Shape, degrees: f32 };
+
+const Segment = struct {
+    item: union(enum) { text: []const u8, shape: Shape, command: Command },
+    x: f32,
+    /// The baseline for text, the top for shapes.
+    y: f32,
+    width: f32,
+    ascent: f32,
+    height: f32,
+};
+
+const Layout = struct {
+    c: *Canvas,
+    flags: Flags,
+    font: Font,
+    size: f32,
+    segments: std.ArrayList(Segment) = .empty,
+    max_x: f32 = 0,
+    max_y: f32 = 0,
+    background: ?Color = null,
+
+    fn init(c: *Canvas, flags: Flags) Layout {
+        return .{ .c = c, .flags = flags, .font = c.font, .size = c.size };
+    }
+
+    fn deinit(l: *Layout) void {
+        l.segments.deinit(l.c.gpa);
+    }
+
+    fn restore(l: *Layout) void {
+        l.c.font = l.font;
+        l.c.size = l.size;
+    }
+
+    fn apply(l: *Layout, command: Command) void {
+        switch (command) {
+            .normal => l.restore(),
+            .bold => l.c.font = l.c.font.bold(),
+            .italic => l.c.font = l.c.font.italic(),
+            .fixed => l.c.font = .courier,
+            .size => |v| l.c.size = v,
+            .color => {},
+        }
+    }
+
+    fn format(l: *Layout, text: []const u8, area_width: i32) Error!void {
+        defer l.restore();
+        const width: f32 = @floatFromInt(area_width);
+        var x: f32 = 0;
+        var y: f32 = 0;
+        var line: usize = 0;
+        var start: usize = 0;
+        while (true) {
+            const end = std.mem.indexOfAnyPos(u8, text, start, "\n\t") orelse text.len;
+            const tab = end < text.len and text[end] == '\t';
+            const columns: f32 = @floatFromInt((end - line + 4) / 4 * 4);
+            const w = if (tab) columns * try l.c.textWidth("2") else width - x;
+            try l.wrap(text[start..end], x, y, w);
+            if (end == text.len) return;
+            start = end + 1;
+            if (tab) {
+                x += w;
+            } else {
+                x = 0;
+                y = l.max_y;
+                line = start;
+            }
+        }
+    }
+
+    const Line = struct { spacing: f32, ascent: f32 };
+
+    fn lineMetrics(l: *Layout) Error!Line {
+        const m = try l.c.fonts.metrics(l.c.font, l.c.size);
+        const Style = @import("Style.zig");
+        const h = l.c.size + Style.default.get(.leading);
+        return .{ .spacing = @floor(h + 0.5), .ascent = @floor((h + m.ascent - m.descent + 1.5) / 2) };
+    }
+
+    /// Formats one line of the source, which may become several.
+    fn wrap(l: *Layout, text: []const u8, left: f32, top: f32, width: f32) Error!void {
+        var end = text.len;
+        var y = top;
+        var x = left;
+        var rise: f32 = 0;
+        var first = l.segments.items.len;
+        var line = try l.lineMetrics();
+        var pos: usize = 0;
+        // The run of text that is not yet a segment, and the last place in it
+        // where the line can be broken.
+        var start: usize = 0;
+        var break_at: ?usize = null;
+
+        while (true) {
+            const stop = l.nextSpecial(text[0..end], pos);
+            const run = text[start..stop.at];
+            if (l.flags.align_wrap and run.len > 0) {
+                const fits = x + try l.c.textWidth(std.mem.trimEnd(u8, run, " ")) <= left + width;
+                if (!fits and (break_at != null or l.segments.items.len > first)) {
+                    const cut = break_at orelse start;
+                    const keep = std.mem.trimEnd(u8, text[start..cut], " ");
+                    if (keep.len > 0) x += try l.addText(keep, x, y + line.ascent - rise, line);
+                    y = l.alignLine(first, left, y, width, x);
+                    first = l.segments.items.len;
+                    x = left;
+                    start = cut;
+                    break_at = null;
+                    pos = @max(cut, pos);
+                    continue;
+                }
+            }
+            if (stop.kind == .space) {
+                pos = stop.next;
+                break_at = stop.next;
+                continue;
+            }
+            if (run.len > 0) x += try l.addText(run, x, y + line.ascent - rise, line);
+            break_at = null;
+            start = stop.next;
+            pos = stop.next;
+            switch (stop.kind) {
+                .end => break,
+                .space => unreachable,
+                .literal => {
+                    start = stop.at + 1;
+                    pos = stop.next;
+                },
+                .shortcut => if (!l.c.hide_shortcuts) {
+                    const letter = text[start..][0 .. std.unicode.utf8ByteSequenceLength(text[start]) catch 1];
+                    const bar = try l.c.textWidth("_");
+                    const m = try l.c.fonts.metrics(l.c.font, l.c.size);
+                    const dx = (try l.c.textWidth(letter) - bar) / 2;
+                    _ = try l.addText("_", x + dx, y + line.ascent - rise + @floor(m.descent / 2), line);
+                },
+                .command => |word| switch (l.interpret(word)) {
+                    .nothing => {},
+                    .stop => end = stop.at,
+                    .move => |d| x += d,
+                    .rise => |d| rise += d,
+                    .command => |command| {
+                        l.apply(command);
+                        if (command == .normal) rise = 0;
+                        line = try l.lineMetrics();
+                        try l.add(.{ .item = .{ .command = command }, .x = x, .y = y, .width = 0, .ascent = 0, .height = 0 });
+                    },
+                    .shape => |shape| {
+                        const size = @floor(l.c.size);
+                        const m = try l.c.fonts.metrics(l.c.font, l.c.size);
+                        try l.add(.{
+                            .item = .{ .shape = shape },
+                            .x = x,
+                            .y = y - rise,
+                            .width = size,
+                            .ascent = @floor((m.ascent - m.descent + size + 1) / 2),
+                            .height = size,
+                        });
+                        x += size;
+                    },
+                },
+            }
+            if (end < start) break;
+        }
+        if (l.segments.items.len > first) {
+            _ = l.alignLine(first, left, y, width, x);
+        } else {
+            l.max_y = @max(l.max_y, y + line.spacing);
+        }
+    }
+
+    const Stop = struct {
+        at: usize,
+        next: usize,
+        kind: union(enum) { end, space, literal, shortcut, command: []const u8 },
+    };
+
+    /// Finds what ends the plain text that starts at `from`.
+    fn nextSpecial(l: *const Layout, text: []const u8, from: usize) Stop {
+        var i = from;
+        while (i < text.len) : (i += 1) {
+            const next = i + 1;
+            switch (text[i]) {
+                ' ' => if (l.flags.align_wrap) {
+                    var after = next;
+                    while (after < text.len and text[after] == ' ') after += 1;
+                    return .{ .at = i, .next = after, .kind = .space };
+                },
+                '@' => if (!l.flags.raw_label and next < text.len) {
+                    if (text[next] == '@') return .{ .at = i, .next = next + 1, .kind = .literal };
+                    if (text[next] == ';') return .{ .at = i, .next = text.len, .kind = .end };
+                    const after = std.mem.indexOfAnyPos(u8, text, next, " @;") orelse text.len;
+                    const word = text[next..after];
+                    if (word.len == 0 or !isCommand(word)) continue;
+                    const swallow = after < text.len and text[after] == ';';
+                    return .{ .at = i, .next = after + @intFromBool(swallow), .kind = .{ .command = word } };
+                },
+                '&' => if (!l.flags.raw_label and next < text.len) {
+                    if (text[next] == '&') return .{ .at = i, .next = next + 1, .kind = .literal };
+                    if (std.ascii.isAlphanumeric(text[next])) return .{ .at = i, .next = next, .kind = .shortcut };
+                },
+                else => {},
+            }
+        }
+        return .{ .at = text.len, .next = text.len, .kind = .end };
+    }
+
+    const letters = "nbiftsSCBlcrxy.";
+
+    fn isCommand(word: []const u8) bool {
+        return findShape(word) != null or std.mem.indexOfScalar(u8, letters, word[0]) != null;
+    }
+
+    const Meaning = union(enum) { nothing, stop, move: f32, rise: f32, command: Command, shape: Shape };
+
+    fn interpret(l: *Layout, word: []const u8) Meaning {
+        if (findShape(word)) |shape| return .{ .shape = shape };
+        const argument = word[1..];
+        const signed = argument.len > 0 and (argument[0] == '+' or argument[0] == '-');
+        switch (word[0]) {
+            'n' => return .{ .command = .normal },
+            'b' => return .{ .command = .bold },
+            'i' => return .{ .command = .italic },
+            'f', 't' => return .{ .command = .fixed },
+            'C' => return .{ .command = .{ .color = Color.parse(argument) orelse return .nothing } },
+            'B' => l.background = Color.parse(argument),
+            's', 'S' => {
+                const v = l.pixels(argument) orelse return .{ .command = .{ .size = l.size } };
+                const size = if (v < 0) l.c.size / (1 - v / l.c.size) else if (signed) l.c.size + v else v;
+                return .{ .command = .{ .size = std.math.clamp(size, 1, 1000) } };
+            },
+            'l', 'c', 'r' => {
+                l.flags.align_left = word[0] == 'l';
+                l.flags.align_right = word[0] == 'r';
+            },
+            'x' => if (signed) return .{ .move = @round(l.pixels(argument) orelse 0) },
+            'y' => if (signed) return .{ .rise = l.pixels(argument) orelse 0 },
+            '.' => l.flags.raw_label = true,
+            else => {},
+        }
+        return .nothing;
+    }
+
+    /// Numbers are for a 12 pixel font and scale with it, unless they end in p.
+    fn pixels(l: *const Layout, text: []const u8) ?f32 {
+        const absolute = std.mem.endsWith(u8, text, "p");
+        const v = std.fmt.parseFloat(f32, if (absolute) text[0 .. text.len - 1] else text) catch return null;
+        if (!std.math.isFinite(v)) return null;
+        const clamped = std.math.clamp(v, -10000, 10000);
+        return if (absolute) clamped else clamped * l.c.size / 12;
+    }
+
+    fn findShape(word: []const u8) ?Shape {
+        if (Symbol.shapes.get(word)) |shape| return .{ .shape = shape, .degrees = 0 };
+        var digits: usize = 0;
+        while (digits < word.len and std.ascii.isDigit(word[digits])) digits += 1;
+        if (digits == 0) return null;
+        const shape = Symbol.shapes.get(word[digits..]) orelse return null;
+        const n = std.fmt.parseInt(u16, word[0..digits], 10) catch return null;
+        const keypad = [_]f32{ 0, 225, 270, 315, 180, 0, 0, 135, 90, 45 };
+        return .{ .shape = shape, .degrees = if (n < 10 and word[0] != '0') keypad[n] else @floatFromInt(n % 360) };
+    }
+
+    fn add(l: *Layout, s: Segment) Error!void {
+        try l.segments.append(l.c.gpa, s);
+    }
+
+    /// Returns the width.
+    fn addText(l: *Layout, text: []const u8, x: f32, y: f32, line: Line) Error!f32 {
+        const w = try l.c.textWidth(text);
+        try l.add(.{ .item = .{ .text = text }, .x = x, .y = y, .width = w, .ascent = line.ascent, .height = line.spacing });
+        return w;
+    }
+
+    /// Moves the segments since `first` into place, returns the bottom.
+    fn alignLine(l: *Layout, first: usize, x: f32, y: f32, w: f32, right: f32) f32 {
+        l.max_x = @max(l.max_x, right);
+        const spare = w - (right - x);
+        var dx: f32 = 0;
+        if (l.flags.align_right) {
+            dx = if (l.flags.align_left) @min(spare, 0) else spare;
+        } else if (!l.flags.align_left) {
+            dx = spare / 2;
+        }
+        // Do not run into the column to the left.
+        if (x > 0) dx = @max(dx, 0);
+        const line = l.segments.items[first..];
+        var ascent: f32 = 0;
+        for (line) |s| ascent = @max(ascent, s.ascent);
+        var bottom = y;
+        for (line) |*s| {
+            s.x += dx;
+            s.y += ascent - s.ascent;
+            bottom = @max(bottom, y + s.height + ascent - s.ascent);
+        }
+        l.max_y = @max(l.max_y, bottom);
+        return bottom;
+    }
+};

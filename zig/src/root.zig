@@ -1,0 +1,59 @@
+// Part of the Zig port of FLTK 2. Derived from FLTK 2.0,
+// Copyright 1998-2011 by Bill Spitzak and others.
+// Licensed under the FLTK Library License (GNU LGPL v2 with exceptions);
+// see COPYING at the top of the repository.
+
+//! FLTK 2 in Zig. See README.md.
+
+pub const app = @import("app.zig");
+pub const init = app.init;
+pub const deinit = app.deinit;
+pub const run = app.run;
+
+pub const Widget = @import("Widget.zig");
+pub const Group = @import("Group.zig");
+pub const Window = @import("Window.zig");
+pub const Button = @import("Button.zig");
+pub const Input = @import("Input.zig");
+/// Rows and columns, see Group.setLayout.
+pub const layout = @import("Layout.zig");
+pub const Menu = @import("Menu.zig");
+pub const Popup = @import("Popup.zig");
+pub const Item = @import("items.zig").Item;
+pub const Submenu = @import("items.zig").Submenu;
+pub const Divider = @import("items.zig").Divider;
+
+pub const Style = @import("Style.zig");
+pub const Symbol = @import("Symbol.zig");
+pub const boxes = @import("boxes.zig");
+pub const NinePatch = @import("nine_patch.zig").NinePatch;
+pub const NinePatchBox = @import("nine_patch.zig").NinePatchBox;
+pub const ImageSymbol = @import("ImageSymbol.zig");
+pub const label = @import("label.zig");
+pub const LabelType = label.LabelType;
+
+pub const Rectangle = @import("geometry.zig").Rectangle;
+pub const Insets = @import("geometry.zig").Insets;
+pub const Color = @import("color.zig").Color;
+pub const setBackground = @import("color.zig").setBackground;
+pub const Flags = @import("flags.zig").Flags;
+pub const Font = @import("fonts.zig").Font;
+pub const Canvas = @import("Canvas.zig");
+pub const Surface = @import("Surface.zig");
+pub const png = @import("png.zig");
+
+pub const event = @import("event.zig");
+pub const Event = event.Event;
+pub const platform = @import("platform.zig");
+pub const Headless = @import("Headless.zig");
+
+test {
+    @import("std").testing.refAllDecls(@This());
+    _ = @import("color.zig");
+    _ = @import("fonts.zig");
+    _ = @import("nine_patch.zig");
+    _ = @import("nine_patch_scale.zig");
+    // Only what needs no SDL.
+    _ = @import("Sdl3.zig");
+    _ = @import("tests.zig");
+}

@@ -1,0 +1,926 @@
+// Part of the Zig port of FLTK 2. Derived from FLTK 2.0,
+// Copyright 1998-2011 by Bill Spitzak and others.
+// Licensed under the FLTK Library License (GNU LGPL v2 with exceptions);
+// see COPYING at the top of the repository.
+
+//! Runs widgets without a display.
+
+const std = @import("std");
+const fltk = @import("root.zig");
+const app = fltk.app;
+const testing = std.testing;
+const expect = testing.expect;
+const expectEqual = testing.expectEqual;
+
+const Setup = struct {
+    headless: fltk.Headless,
+
+    fn start(s: *Setup) !void {
+        s.headless = .init(testing.allocator, testing.io);
+        fltk.init(testing.allocator, testing.io, .{ .backend = s.headless.backend() }) catch |err| switch (err) {
+            error.NoFontFound => return error.SkipZigTest,
+            else => return err,
+        };
+    }
+};
+
+var calls: u32 = 0;
+fn countCall(_: *fltk.Widget, _: ?*anyopaque) void {
+    calls += 1;
+}
+
+test "a click calls back, and only the button is shown again" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(200, 100, "test");
+    defer window.destroy();
+    const button: *fltk.Button = try .create(&window.group, .init(10, 10, 80, 25), "&Push");
+    button.widget.setCallback(countCall, null);
+    calls = 0;
+    try window.show();
+    try app.check();
+    try expect(s.headless.presented.eql(.init(0, 0, 200, 100)));
+    try expectEqual(0xe0e0e0, window.surface.at(150, 50));
+    const at_rest = window.surface.at(10, 10);
+
+    try s.headless.post(window, .{ .button = .{ .at = .{ .x = 20, .y = 20 }, .button = .left, .down = true, .time_ms = 0 } });
+    try app.check();
+    try expect(button.widget.flags.pushed);
+    try expect(s.headless.presented.eql(.init(10, 10, 80, 25)));
+    try expect(window.surface.at(10, 10) != at_rest);
+    try expectEqual(0, calls);
+    try s.headless.post(window, .{ .button = .{ .at = .{ .x = 20, .y = 20 }, .button = .left, .down = false, .time_ms = 9 } });
+    try app.check();
+    try expectEqual(1, calls);
+    try expectEqual(at_rest, window.surface.at(10, 10));
+
+    // Released elsewhere.
+    try s.headless.post(window, .{ .button = .{ .at = .{ .x = 20, .y = 20 }, .button = .left, .down = true, .time_ms = 0 } });
+    try s.headless.post(window, .{ .button = .{ .at = .{ .x = 150, .y = 80 }, .button = .left, .down = false, .time_ms = 0 } });
+    try s.headless.post(window, .{ .pointer_move = .{ .x = 150, .y = 80 } });
+    try app.check();
+    try expectEqual(2, calls); // Without a drag in between it still counts.
+    try s.headless.post(window, .{ .button = .{ .at = .{ .x = 20, .y = 20 }, .button = .left, .down = true, .time_ms = 0 } });
+    try s.headless.post(window, .{ .pointer_move = .{ .x = 150, .y = 80 } });
+    try s.headless.post(window, .{ .button = .{ .at = .{ .x = 150, .y = 80 }, .button = .left, .down = false, .time_ms = 0 } });
+    try app.check();
+    try expectEqual(2, calls);
+}
+
+test "keys: shortcut letters, tab, space and escape" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(200, 100, "test");
+    defer window.destroy();
+    const a: *fltk.Button = try .create(&window.group, .init(10, 10, 80, 25), "&Apple");
+    const b: *fltk.Button = try .create(&window.group, .init(10, 40, 80, 25), "&Bear");
+    a.widget.setCallback(countCall, null);
+    b.widget.type = .toggle;
+    calls = 0;
+    try window.show();
+    try s.headless.post(window, .focus_in);
+    try app.check();
+    try expect(a.widget.isFocused());
+    try s.headless.post(window, .{ .key = .{ .key = .char('a'), .down = true, .text = "a" } });
+    try app.check();
+    try expectEqual(1, calls);
+    try s.headless.post(window, .{ .key = .{ .key = .tab, .down = true, .text = "\t" } });
+    try app.check();
+    try expect(b.widget.isFocused());
+    try expect(window.widget().flags.focused);
+    try s.headless.post(window, .{ .key = .{ .key = .space, .down = true, .text = " " } });
+    try app.check();
+    try expect(b.value());
+    try s.headless.post(window, .{ .key = .{ .key = .escape, .down = true, .text = "\x1b" } });
+    try app.check();
+    try expect(!window.isShown());
+    try expectEqual(null, app.focus());
+    try fltk.run(); // There is nothing left to wait for.
+}
+
+fn destroyIt(w: *fltk.Widget, _: ?*anyopaque) void {
+    calls += 1;
+    w.destroy();
+}
+
+test "a callback may destroy its button" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(200, 100, "test");
+    defer window.destroy();
+    calls = 0;
+    for (0..3) |i| {
+        const b: *fltk.Button = try .create(&window.group, .init(10, 10, 80, 25), "x");
+        b.widget.type = @fromBackingInt(@intCast(i));
+        b.widget.setCallback(destroyIt, null);
+    }
+    try window.show();
+    for (0..3) |_| try s.headless.click(window, 20, 20);
+    try app.check();
+    try expectEqual(3, calls);
+    try expectEqual(0, window.group.children.items.len);
+}
+
+test "radio buttons" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(300, 100, "test");
+    defer window.destroy();
+    var b: [3]*fltk.Button = undefined;
+    for (&b, 0..) |*v, i| {
+        v.* = try .create(&window.group, .init(@intCast(i * 100), 0, 90, 25), "x");
+        v.*.widget.type = .radio;
+    }
+    try window.show();
+    try s.headless.click(window, 10, 10);
+    try s.headless.click(window, 210, 10);
+    try app.check();
+    try expect(!b[0].value() and !b[1].value() and b[2].value());
+}
+
+test "resizing moves the children, and back again" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(200, 100, "test");
+    defer window.destroy();
+    const left: *fltk.Button = try .create(&window.group, .init(10, 10, 50, 25), "a");
+    const middle: *fltk.Button = try .create(&window.group, .init(70, 10, 60, 80), "b");
+    const right: *fltk.Button = try .create(&window.group, .init(140, 70, 50, 25), "c");
+    window.group.resizable = .{ .child = &middle.widget };
+    try window.show();
+    try app.check();
+    for ([_]i32{ 317, 80, 200 }) |w| {
+        try s.headless.post(window, .{ .rect = .init(5, 5, w, 100) });
+        try app.check();
+        try expect(left.widget.rect.eql(.init(10, 10, 50, 25)));
+        try expect(middle.widget.rect.eql(.init(70, 10, w - 140, 80)));
+        try expect(right.widget.rect.eql(.init(w - 60, 70, 50, 25)));
+        try expectEqual(@as(u32, @intCast(w)), window.surface.width);
+    }
+}
+
+test "hidden and inactive widgets get no clicks" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(200, 100, "test");
+    defer window.destroy();
+    const g: *fltk.Group = try .create(&window.group, .init(10, 10, 100, 50), "");
+    const b: *fltk.Button = try .create(g, .init(5, 5, 50, 25), "x");
+    b.widget.setCallback(countCall, null);
+    calls = 0;
+    try window.show();
+    g.widget.deactivate();
+    try expect(!b.widget.reallyActive());
+    try s.headless.click(window, 20, 20);
+    try app.check();
+    g.widget.activate();
+    b.widget.hide();
+    try s.headless.click(window, 20, 20);
+    try app.check();
+    try expectEqual(0, calls);
+    try expectEqual(0xe0e0e0, window.surface.at(16, 16));
+    b.widget.show();
+    try s.headless.click(window, 20, 20);
+    try app.check();
+    try expectEqual(1, calls);
+}
+
+var ticks: u32 = 0;
+fn tick(_: ?*anyopaque) void {
+    ticks += 1;
+    if (ticks < 3) app.repeatTimeout(0.002, .{ .function = tick }) catch unreachable;
+}
+
+test "timeouts and awake" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    ticks = 0;
+    try app.addTimeout(100, .{ .function = tick, .data = &s });
+    try app.addTimeout(0.001, .{ .function = tick });
+    while (ticks < 3) try app.wait(null);
+    try expect(app.hasTimeout(.{ .function = tick, .data = &s }));
+    app.removeTimeout(.{ .function = tick, .data = &s });
+    const thread = try std.Thread.spawn(.{}, app.awake, .{});
+    thread.join();
+    try app.wait(null);
+    try testing.expectError(error.BackendFailed, app.wait(null));
+}
+
+test "label layout" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    var surface: fltk.Surface = .{};
+    defer surface.deinit(testing.allocator);
+    try surface.resize(testing.allocator, 100, 100);
+    var c: fltk.Canvas = .init(testing.allocator, &surface, &app.fonts);
+    defer c.deinit();
+
+    const measure = fltk.label.measure;
+    const one = try measure(&c, "word", 100, .{});
+    try expectEqual(14, one.h);
+    try expectEqual(28, (try measure(&c, "word\nword", 100, .{})).h);
+    try expectEqual(one.w, (try measure(&c, "word\nword", 100, .{})).w);
+    try expectEqual(one.w, (try measure(&c, "wo&rd", 100, .{})).w);
+    try expectEqual(one.w, (try measure(&c, "@Cred;word", 100, .{})).w);
+    try expect((try measure(&c, "@s24;word", 100, .{})).h == 26);
+    try expect((try measure(&c, "@@word", 100, .{})).w > one.w);
+    try expect((try measure(&c, "@Cred;word", 100, .{ .raw_label = true })).w > one.w);
+    // Wraps between words, and does not hang on words that are too long.
+    const wrap: fltk.Flags = .{ .align_wrap = true };
+    try expectEqual(42, (try measure(&c, "word word word", one.w + 5, wrap)).h);
+    try expectEqual(42, (try measure(&c, "word @b;word word", one.w + 6, wrap)).h);
+    try expectEqual(28, (try measure(&c, "wordwordword word", 10, wrap)).h);
+    try expectEqual(14, (try measure(&c, "word word", 200, wrap)).h);
+    // Odd input.
+    for ([_][]const u8{ "@", "&", "@;", "@@", "&&", "@ ", "@s", "@snan;x", "@99999>", "\t\n\t", "\xff&\xe2", "a@;b", "@b" }) |text| {
+        _ = try measure(&c, text, 10, wrap);
+        try fltk.label.drawText(&c, text, .init(0, 0, 100, 100), .{});
+    }
+}
+
+fn testPatch(edge: [4]u8, middle: [4]u8) [7 * 7 * 4]u8 {
+    var out: [7 * 7 * 4]u8 = undefined;
+    for (0..7) |y| {
+        for (0..7) |x| {
+            const on_border = x == 0 or y == 0 or x == 6 or y == 6;
+            const at = if (y == 0) x else y;
+            out[(y * 7 + x) * 4 ..][0..4].* = if (x == 6)
+                .{ 0, 0, 0, 255 }
+            else if (on_border)
+                (if (at <= 2 or at >= 5) .{ 255, 0, 0, 255 } else .{ 0, 255, 0, 255 })
+            else if (x == 1 or y == 1 or x == 5 or y == 5) edge else middle;
+        }
+    }
+    return out;
+}
+
+test "nine patch box" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const gpa = testing.allocator;
+    var normal: fltk.NinePatch = try .init(gpa, &testPatch(.{ 1, 2, 3, 255 }, .{ 100, 110, 120, 255 }), 7, 7);
+    defer normal.deinit();
+    var pushed: fltk.NinePatch = try .init(gpa, &testPatch(.{ 4, 5, 6, 255 }, .{ 0, 0, 0, 0 }), 7, 7);
+    defer pushed.deinit();
+    try expectEqual(fltk.Insets{ .left = 2, .top = 2, .right = 1, .bottom = 1 }, normal.insets);
+    try expect(normal.is_opaque and !pushed.is_opaque);
+    const box: fltk.NinePatchBox = .init(.{ .normal = &normal, .pushed = &pushed });
+    try expect(!box.symbol.fills_rectangle);
+
+    const window: *fltk.Window = try .create(200, 100, "test");
+    defer window.destroy();
+    const b: *fltk.Button = try .create(&window.group, .init(10, 10, 80, 25), "");
+    try b.widget.setStyle(.button_box, &box.symbol);
+    try window.show();
+    try app.check();
+    const px = &window.surface;
+    // The edges stay one pixel wide.
+    try expectEqual(0x010203, px.at(10, 20));
+    try expectEqual(0x646e78, px.at(11, 20));
+    try expectEqual(0x646e78, px.at(88, 33));
+    try expectEqual(0x010203, px.at(89, 34));
+    try expectEqual(0xe0e0e0, px.at(90, 20));
+    // Transparent parts show the window, not the previous state.
+    try s.headless.post(window, .{ .button = .{ .at = .{ .x = 20, .y = 20 }, .button = .left, .down = true, .time_ms = 0 } });
+    try app.check();
+    try expectEqual(0x040506, px.at(10, 20));
+    try expectEqual(0xe0e0e0, px.at(50, 20));
+
+    // Smaller than the image, down to nothing.
+    for ([_]i32{ 40, 5, 4, 1, 0 }) |size| {
+        b.widget.resize(.init(10, 10, size, size));
+        try app.check();
+    }
+    try testing.expectError(error.InvalidNinePatch, fltk.NinePatch.init(gpa, &@as([16]u8, @splat(0)), 2, 2));
+}
+
+test "every box in every state and size stays inside its rectangle" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    var surface: fltk.Surface = .{};
+    defer surface.deinit(testing.allocator);
+    try surface.resize(testing.allocator, 60, 60);
+    var c: fltk.Canvas = .init(testing.allocator, &surface, &app.fonts);
+    defer c.deinit();
+    inline for (.{ "none", "flat", "border_frame", "down", "up", "thin_down", "thin_up", "engraved", "embossed", "border", "highlight_up", "highlight_down", "round_down", "round_up", "plastic_down", "plastic_up" }) |name| {
+        const symbol = &@field(fltk.boxes, name).symbol;
+        for ([_]fltk.Flags{ .{}, .{ .pushed = true }, .{ .inactive_r = true }, .{ .invisible = true }, .{ .highlight = true } }) |flags| {
+            for ([_]i32{ 0, 1, 2, 3, 7, 40 }) |w| for ([_]i32{ 0, 1, 2, 3, 16, 40 }) |h| {
+                @memset(surface.pixels, 0x123456);
+                c.setStyle(&fltk.Style.default, flags);
+                const r: fltk.Rectangle = .init(10, 10, w, h);
+                try symbol.draw(&c, r);
+                for (0..60) |y| for (0..60) |x| {
+                    const inside = r.contains(@intCast(x), @intCast(y));
+                    const pixel = surface.at(@intCast(x), @intCast(y));
+                    if (!inside and pixel != 0x123456) {
+                        std.debug.print("{s} {d}x{d} painted {d},{d}\n", .{ name, w, h, x, y });
+                        return error.PaintedOutside;
+                    }
+                    if (inside and symbol.fills_rectangle and !flags.invisible) try expect(pixel != 0x123456);
+                };
+            };
+        }
+    }
+}
+
+test "an image next to a label" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const gpa = testing.allocator;
+    var source: fltk.Surface = .{};
+    defer source.deinit(gpa);
+    try source.resize(gpa, 16, 12);
+    @memset(source.pixels, 0x00ff00);
+    const bytes = try fltk.png.encode(gpa, &source);
+    defer gpa.free(bytes);
+    var image: fltk.ImageSymbol = try .initPng(gpa, bytes);
+    defer image.deinit(gpa);
+
+    const window: *fltk.Window = try .create(200, 100, "test");
+    defer window.destroy();
+    const alone: *fltk.Button = try .create(&window.group, .init(0, 0, 60, 40), "");
+    alone.widget.image = &image.symbol;
+    const above: *fltk.Button = try .create(&window.group, .init(100, 0, 80, 60), "Text");
+    above.widget.image = &image.symbol;
+    try window.show();
+    try app.check();
+    var counts: [2]u32 = .{ 0, 0 };
+    var lowest: u32 = 0;
+    for (0..100) |y| for (0..200) |x| if (window.surface.at(@intCast(x), @intCast(y)) == 0x00ff00) {
+        counts[x / 100] += 1;
+        if (x >= 100) lowest = @intCast(y);
+    };
+    try expectEqual([2]u32{ 16 * 12, 16 * 12 }, counts);
+    // The label is below the image.
+    var dark = false;
+    for (lowest + 1..55) |y| for (110..170) |x| {
+        if (window.surface.at(@intCast(x), @intCast(y)) & 0xff < 0x60) dark = true;
+    };
+    try expect(dark);
+}
+
+test "a window inside of a window clips and gets events" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(200, 100, "test");
+    defer window.destroy();
+    const inner: *fltk.Window = try .createInside(&window.group, .init(50, 20, 60, 50), "");
+    try inner.widget().setStyle(.color, .red);
+    // Sticks out on the right and at the bottom.
+    const b: *fltk.Button = try .create(&inner.group, .init(30, 30, 100, 100), "");
+    b.widget.setCallback(countCall, null);
+    calls = 0;
+    try window.show();
+    try app.check();
+    try expectEqual(0xff0000, window.surface.at(50, 20));
+    try expect(window.surface.at(100, 60) != 0xff0000);
+    try expectEqual(0xe0e0e0, window.surface.at(110, 60));
+    try expectEqual(0xe0e0e0, window.surface.at(100, 70));
+    try s.headless.click(window, 100, 60);
+    try s.headless.click(window, 115, 60);
+    try s.headless.click(window, 60, 30);
+    try app.check();
+    try expectEqual(1, calls);
+}
+
+var modal_setup: struct { headless: *fltk.Headless, main: *fltk.Window, dialog: *fltk.Window } = undefined;
+fn useDialog(_: ?*anyopaque) void {
+    const m = modal_setup;
+    // Blocked, then the dialog closes.
+    m.headless.click(m.main, 20, 20) catch unreachable;
+    m.headless.post(m.main, .close) catch unreachable;
+    m.headless.post(m.dialog, .close) catch unreachable;
+}
+
+test "exec blocks other windows" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(200, 100, "test");
+    defer window.destroy();
+    const b: *fltk.Button = try .create(&window.group, .init(10, 10, 80, 25), "x");
+    b.widget.setCallback(countCall, null);
+    const dialog: *fltk.Window = try .create(100, 50, "dialog");
+    defer dialog.destroy();
+    calls = 0;
+    try window.show();
+    modal_setup = .{ .headless = &s.headless, .main = window, .dialog = dialog };
+    try app.addTimeout(0, .{ .function = useDialog });
+    try dialog.exec();
+    try expect(!dialog.isShown() and window.isShown());
+    try expectEqual(0, calls);
+    try expectEqual(null, app.modal());
+    try s.headless.click(window, 20, 20);
+    try app.check();
+    try expectEqual(1, calls);
+}
+
+const layout = fltk.layout;
+const fixed = layout.fixed;
+const grow = layout.grow;
+
+test "layout: rows, columns, stacks and what grows" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(0, 0, "test");
+    defer window.destroy();
+    const g = &window.group;
+    const a: *fltk.Button = try .create(g, .{}, "A");
+    const b: *fltk.Button = try .create(g, .{}, "Longer");
+    const c: *fltk.Button = try .create(g, .{}, "C");
+    const page1: *fltk.Button = try .create(g, .{}, "1");
+    const page2: *fltk.Button = try .create(g, .{}, "Page 2");
+    page2.widget.hide();
+    try g.setLayout(layout.column(&.{
+        fixed(layout.row(&.{ fixed(c), grow(layout.space), fixed(a), fixed(b) })),
+        grow(layout.stack(&.{ fixed(page1), fixed(page2) })),
+    }), .{});
+    // The tab key follows the layout.
+    try expectEqual(&c.widget, g.children.items[0]);
+    try expectEqual(&page2.widget, g.children.items[4]);
+
+    try window.show();
+    try app.check();
+    const small = window.widget().rect;
+    const size_a = try a.widget.measure();
+    const size_b = try b.widget.measure();
+    try expect(size_b.w > size_a.w);
+    // Spacing 5 four times in the row, around the gap, and the border.
+    const size_c = try c.widget.measure();
+    try expectEqual(size_c.w + size_a.w + size_b.w + 15 + 10, small.w);
+    try expectEqual(2 * size_a.h + 5 + 10, small.h);
+    try expectEqual(small.w, window.known_limits.min_w);
+    try expect(c.widget.rect.eql(.init(5, 5, size_c.w, size_a.h)));
+    try expectEqual(small.w - 5, b.widget.rect.right());
+    try expect(page1.widget.rect.eql(page2.widget.rect));
+
+    try s.headless.post(window, .{ .rect = .init(0, 0, small.w + 50, small.h + 30) });
+    try app.check();
+    try expectEqual(5, c.widget.rect.x);
+    try expectEqual(small.w + 45, b.widget.rect.right());
+    try expectEqual(size_b.w, b.widget.rect.w);
+    try expectEqual(size_a.h + 30, page1.widget.rect.h);
+
+    // Hidden ones leave no gap, and longer labels get room at once.
+    a.widget.hide();
+    try app.check();
+    c.widget.setLabel("CCCC");
+    try app.check();
+    try expectEqual((try c.widget.measure()).w, c.widget.rect.w);
+    try expect(c.widget.rect.w > size_a.w);
+    try expectEqual(small.w + 45, b.widget.rect.right());
+    // The window grows if it has to.
+    c.widget.setLabel("Much much much much much longer than all of the window before");
+    try app.check();
+    try expect(window.widget().rect.w > small.w + 50);
+    try expect(b.widget.rect.x >= c.widget.rect.right() + 5);
+
+    a.widget.destroy();
+    window.widget().relayout();
+    try app.check();
+    g.showOnly(&page2.widget);
+    try expect(page2.widget.visible() and !page1.widget.visible());
+}
+
+test "layout: odd pixels, and nothing that grows" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(100, 20, "test");
+    defer window.destroy();
+    var b: [3]*fltk.Button = undefined;
+    for (&b) |*v| {
+        v.* = try .create(&window.group, .{}, "");
+        v.*.widget.wanted = .{ .w = 10, .h = 20 };
+    }
+    const none: layout.Options = .{ .spacing = 0, .border = 0 };
+    try window.group.setLayout(layout.row(&.{ grow(b[0]), grow(b[1]), grow(b[2]) }), none);
+    try window.show();
+    try app.check();
+    try expect(b[0].widget.rect.eql(.init(0, 0, 34, 20)));
+    try expect(b[1].widget.rect.eql(.init(34, 0, 33, 20)));
+    try expect(b[2].widget.rect.eql(.init(67, 0, 33, 20)));
+    try window.group.setLayout(layout.row(&.{ fixed(b[0]), fixed(b[1]), fixed(b[2]) }), none);
+    try app.check();
+    try expectEqual([3]i32{ 0, 45, 90 }, [3]i32{ b[0].widget.rect.x, b[1].widget.rect.x, b[2].widget.rect.x });
+    try layout.sameWidth(&.{ &b[0].widget, &b[1].widget });
+}
+
+test "layout: labels to the left line up, nested groups are measured" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(0, 0, "test");
+    defer window.destroy();
+    const frame: *fltk.Group = try .create(&window.group, .{}, "");
+    try frame.widget.setStyle(.box, &fltk.boxes.engraved.symbol);
+    const x: *fltk.Input = try .create(frame, .{}, "X");
+    const name: *fltk.Input = try .create(frame, .{}, "A longer name");
+    const plain: *fltk.Button = try .create(frame, .{}, "Button");
+    try frame.setLayout(layout.column(&.{ fixed(x), fixed(name), fixed(plain) }), .{});
+    try window.group.setLayout(layout.column(&.{grow(frame)}), .{ .border = 10 });
+    try window.show();
+    try app.check();
+    const margin = (try name.widget.labelMargins()).left;
+    try expect(margin > 40);
+    try expectEqual(2 + 5 + margin, x.widget.rect.x);
+    try expectEqual(x.widget.rect.x, name.widget.rect.x);
+    try expectEqual(7, plain.widget.rect.x);
+    const size = try frame.widget.measure();
+    try expect(frame.widget.rect.eql(.init(10, 10, size.w, size.h)));
+    try expectEqual(size.w + 20, window.widget().rect.w);
+}
+
+const Typist = struct {
+    s: *Setup,
+    window: *fltk.Window,
+
+    fn text(t: Typist, string: []const u8) !void {
+        for (string) |*c| {
+            try t.s.headless.post(t.window, .{ .key = .{ .key = .char(c.*), .down = true, .text = c[0..1] } });
+            try app.check();
+        }
+    }
+    fn key(t: Typist, k: fltk.event.Key, modifiers: fltk.event.Modifiers) !void {
+        try t.s.headless.post(t.window, .{ .key = .{ .key = k, .down = true, .modifiers = modifiers } });
+        try app.check();
+    }
+};
+const ctrl: fltk.event.Modifiers = .{ .ctrl = true };
+const shift: fltk.event.Modifiers = .{ .shift = true };
+
+test "typing, undo, copy and paste" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(300, 100, "test");
+    defer window.destroy();
+    const other: *fltk.Button = try .create(&window.group, .init(200, 10, 80, 25), "&hello");
+    other.widget.setCallback(countCall, null);
+    const input: *fltk.Input = try .create(&window.group, .init(50, 10, 120, 25), "Text");
+    input.widget.setCallback(countCall, null);
+    calls = 0;
+    try window.show();
+    try s.headless.post(window, .focus_in);
+    try app.check();
+    // Fields are preferred, and letters go there instead of to the button.
+    try expect(input.widget.isFocused());
+    const t: Typist = .{ .s = &s, .window = window };
+    const same = testing.expectEqualStrings;
+    try t.text("hello world");
+    try same("hello world", input.text());
+    try expectEqual(0, calls);
+
+    try t.key(.left, .{ .ctrl = true, .shift = true });
+    try same("world", input.selected());
+    try t.key(.char('x'), ctrl);
+    try same("hello ", input.text());
+    try t.key(.char('v'), ctrl);
+    try t.key(.char('v'), ctrl);
+    try same("hello worldworld", input.text());
+    // Changes that touch are undone together, as in the C++ version.
+    try t.key(.char('z'), ctrl);
+    try same("", input.text());
+    try t.key(.char('y'), ctrl);
+    try same("hello worldworld", input.text());
+    try t.key(.home, .{});
+    try t.text("X");
+    try t.key(.char('z'), ctrl);
+    try same("hello worldworld", input.text());
+    try t.key(.char('z'), .{ .ctrl = true, .shift = true });
+    try same("Xhello worldworld", input.text());
+
+    try input.setText("a\u{e9}\u{20ac}b");
+    try t.key(.left, .{});
+    try t.key(.backspace, .{});
+    try same("a\u{e9}b", input.text());
+    try t.key(.backspace, .{});
+    try t.key(.delete, .{});
+    try t.key(.delete, .{});
+    try same("a", input.text());
+    try t.key(.home, .{});
+    try t.key(.left, .{});
+    try t.key(.backspace, .{});
+    try t.key(.end, shift);
+    try same("a", input.selected());
+
+    // Also when the system sends text by itself.
+    try s.headless.post(window, .{ .text = "\u{fc}" });
+    try app.check();
+    try same("\u{fc}", input.text());
+
+    // Calls back when the focus leaves, once.
+    try expectEqual(0, calls);
+    try t.key(.tab, .{});
+    try expect(other.widget.isFocused());
+    try expectEqual(1, calls);
+    try t.key(.tab, shift);
+    try same("\u{fc}", input.selected());
+    try expectEqual(1, calls);
+
+    input.kind = .secret;
+    try t.key(.char('c'), ctrl);
+    try same("world", s.headless.clipboards.get(.clipboard).items);
+    input.kind = .normal;
+
+    // The mouse: a double click takes the word, and copies it for the middle button.
+    try input.setText("one two");
+    try s.headless.click(window, 57, 20);
+    try s.headless.click(window, 57, 20);
+    try app.check();
+    try same("one", input.selected());
+    try same("one", s.headless.clipboards.get(.primary).items);
+}
+
+test "several lines" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(200, 100, "test");
+    defer window.destroy();
+    const input: *fltk.Input = try .create(&window.group, .init(10, 10, 100, 60), "");
+    input.kind = .multiline;
+    try window.show();
+    try s.headless.post(window, .focus_in);
+    try app.check();
+    const t: Typist = .{ .s = &s, .window = window };
+    try t.text("first");
+    try t.key(.enter, .{});
+    try t.text("ab");
+    try t.key(.enter, .{});
+    try t.text("third line");
+    try testing.expectEqualStrings("first\nab\nthird line", input.text());
+    try t.key(.home, .{});
+    try expectEqual(9, input.cursor);
+    try t.key(.end, .{});
+    try t.key(.up, .{});
+    try expectEqual(8, input.cursor);
+    // Remembers where it was.
+    try t.key(.up, .{});
+    try expectEqual(5, input.cursor);
+    try t.key(.home, ctrl);
+    try t.key(.down, shift);
+    try testing.expectEqualStrings("first\n", input.selected());
+    for ([_]fltk.event.Key{ .page_down, .page_down, .page_up, .page_up, .up, .down }) |k| try t.key(k, .{});
+
+    input.kind = .word_wrap;
+    try input.setText("some words that do not fit into one line at all, nor into the few that can be seen at once");
+    try app.check();
+    try expect(try countDark(window, .init(12, 40, 90, 14)) > 10);
+    try t.key(.end, .{});
+    try expect(input.cursor > 5 and input.cursor < 25);
+    try t.key(.down, .{});
+    try expect(input.cursor > 20);
+    try t.key(.end, ctrl);
+    try app.check();
+    try expect(input.scroll_y > 0);
+}
+
+fn countDark(window: *fltk.Window, r: fltk.Rectangle) !u32 {
+    var n: u32 = 0;
+    for (0..@intCast(r.h)) |y| for (0..@intCast(r.w)) |x| {
+        const p = window.surface.at(@intCast(r.x + @as(i32, @intCast(x))), @intCast(r.y + @as(i32, @intCast(y))));
+        n += @intFromBool(p & 0xff < 0x60);
+    };
+    return n;
+}
+
+const MenuTest = struct {
+    s: Setup,
+    window: *fltk.Window,
+    menu: *fltk.Menu,
+    open: *fltk.Widget,
+    wrap: *fltk.Widget,
+    deep: *fltk.Widget,
+
+    fn start(m: *MenuTest, look: fltk.Menu.Look) !void {
+        try m.s.start();
+        m.window = try .create(300, 200, "test");
+        m.menu = try .create(look, &m.window.group, .init(0, 0, if (look == .context) 300 else 150, if (look == .context) 200 else 24), "");
+        const callback: fltk.Widget.Callback = .{ .function = countCall };
+        m.open = try m.menu.add("&File/&Open", .{ .key = .char('o'), .ctrl = true }, callback);
+        _ = try m.menu.add("File/&Close", null, null);
+        _ = try m.menu.add("&Edit/&Undo", null, null);
+        m.wrap = try m.menu.add("Edit/&Wrap", null, callback);
+        m.wrap.type = .toggle;
+        m.deep = try m.menu.add("Edit/More/&Deep", null, callback);
+        calls = 0;
+        try m.window.show();
+        try m.s.headless.post(m.window, .focus_in);
+        try app.check();
+    }
+    fn end(m: *MenuTest) void {
+        m.window.destroy();
+        fltk.deinit();
+    }
+    fn post(m: *MenuTest, incoming: fltk.platform.Incoming) !void {
+        try m.s.headless.post(m.window, incoming);
+    }
+    fn mouse(m: *MenuTest, x: i32, y: i32, down: ?bool) !void {
+        const at: fltk.platform.Incoming.Pointer = .{ .x = x, .y = y };
+        try m.post(.{ .pointer_move = at });
+        if (down) |d| try m.post(.{ .button = .{ .at = at, .button = .left, .down = d, .time_ms = 0 } });
+    }
+    fn key(m: *MenuTest, k: fltk.event.Key, modifiers: fltk.event.Modifiers) !void {
+        try m.post(.{ .key = .{ .key = k, .down = true, .modifiers = modifiers } });
+    }
+};
+
+test "menu bar" {
+    var m: MenuTest = undefined;
+    try m.start(.bar);
+    defer m.end();
+    try expectEqual(2, m.menu.group.children.items.len);
+    const file = m.menu.barItem(0);
+    const edit = m.menu.barItem(1);
+    try expect(edit.x == file.right());
+    const inside_edit = edit.x + 10;
+
+    // Hold the button down all the way.
+    try m.mouse(file.x + 5, 10, true);
+    try m.mouse(inside_edit, 10, null);
+    try m.mouse(inside_edit, 24 + 24, false);
+    try app.check();
+    try expectEqual(1, calls);
+    try expect(m.wrap.flags.state);
+    try expectEqual(m.wrap, m.menu.current().?);
+    // Everything is as before.
+    try expectEqual(1, app.windows.items.len);
+    try expectEqual(null, app.modal());
+    try expect(!m.s.headless.grabbed);
+
+    // One click opens, another chooses.
+    try m.s.headless.click(m.window, file.x + 5, 10);
+    try m.s.headless.click(m.window, file.x + 10, 24 + 8);
+    try app.check();
+    try expectEqual(2, calls);
+    // Clicking the title twice, or elsewhere, chooses nothing.
+    for ([_][2]i32{ .{ file.x + 5, 10 }, .{ 200, 150 } }) |at| {
+        try m.s.headless.click(m.window, file.x + 5, 10);
+        try m.s.headless.click(m.window, at[0], at[1]);
+        try app.check();
+        try expectEqual(1, app.windows.items.len);
+    }
+    try expectEqual(2, calls);
+
+    // Keys: ctrl+O, and alt+E down down down right enter.
+    try m.key(.char('o'), ctrl);
+    try app.check();
+    try expectEqual(3, calls);
+    try m.key(.char('e'), .{ .alt = true });
+    for ([_]fltk.event.Key{ .down, .down, .down, .right, .enter }) |k| try m.key(k, .{});
+    try app.check();
+    try expectEqual(4, calls);
+    try expectEqual(m.deep, m.menu.current().?);
+    // Letters.
+    try m.key(.char('e'), .{ .alt = true });
+    try m.post(.{ .key = .{ .key = .char('w'), .down = true, .text = "w" } });
+    try app.check();
+    try expectEqual(5, calls);
+    try expect(!m.wrap.flags.state);
+    try m.key(.char('f'), .{ .alt = true });
+    try m.key(.escape, .{});
+    try app.check();
+    try expect(m.window.isShown());
+}
+
+test "a menu closes when the grab is lost" {
+    var m: MenuTest = undefined;
+    try m.start(.bar);
+    defer m.end();
+    try m.key(.char('e'), .{ .alt = true });
+    try m.key(.down, .{});
+    try m.post(.focus_out);
+    try m.post(.grab_lost);
+    try app.check();
+    try expectEqual(1, app.windows.items.len);
+    try expect(!m.s.headless.grabbed);
+    try expectEqual(0, calls);
+    // Means nothing without a menu.
+    try m.post(.grab_lost);
+    try app.check();
+    try expect(m.window.isShown());
+}
+
+test "choice" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(300, 200, "test");
+    defer window.destroy();
+    const choice: *fltk.Menu = try .create(.choice, &window.group, .init(100, 100, 100, 24), "Pick");
+    choice.widget().setCallback(countCall, null);
+    for ([_][]const u8{ "One", "Two", "Three" }) |name| _ = try choice.add(name, null, null);
+    try expectEqual(0, choice.value().?);
+    calls = 0;
+    try window.show();
+    try s.headless.post(window, .focus_in);
+    try app.check();
+    const t: Typist = .{ .s = &s, .window = window };
+    try t.key(.down, .{});
+    try expectEqual(1, choice.value().?);
+    try expectEqual(1, calls);
+    // The current item is over the choice, so the next is below it.
+    try s.headless.click(window, 110, 112);
+    try s.headless.click(window, 110, 112 + 18);
+    try app.check();
+    try expectEqual(2, choice.value().?);
+    try expectEqual(2, calls);
+    try s.headless.click(window, 110, 112);
+    try s.headless.post(window, .{ .key = .{ .key = .escape, .down = true } });
+    try app.check();
+    try expectEqual(2, choice.value().?);
+    try expectEqual(2, calls);
+}
+
+fn closeAll(w: *fltk.Widget, _: ?*anyopaque) void {
+    calls += 1;
+    w.topWindow().?.group.clear();
+}
+
+test "context menu, and a callback that destroys the menu" {
+    var m: MenuTest = undefined;
+    try m.start(.context);
+    defer m.end();
+    m.open.callback.function = closeAll;
+    // The left button is for others.
+    try m.s.headless.click(m.window, 100, 100);
+    try app.check();
+    try expectEqual(1, app.windows.items.len);
+    const at: fltk.platform.Incoming.Pointer = .{ .x = 100, .y = 100 };
+    for ([_]bool{ true, false }) |down| try m.post(.{ .button = .{ .at = at, .button = .right, .down = down, .time_ms = 0 } });
+    for ([_]fltk.event.Key{ .down, .right, .enter }) |k| try m.key(k, .{});
+    try app.check();
+    try expectEqual(1, calls);
+    try expectEqual(0, m.window.group.children.items.len);
+}
+
+fn destroyData(data: ?*anyopaque) void {
+    const w: *fltk.Widget = @ptrCast(@alignCast(data.?));
+    w.destroy();
+}
+
+test "a menu that disappears while it is open" {
+    var m: MenuTest = undefined;
+    try m.start(.bar);
+    defer m.end();
+    try app.addTimeout(0, .{ .function = destroyData, .data = m.menu.widget() });
+    try m.key(.char('f'), .{ .alt = true });
+    try app.check();
+    try expectEqual(1, app.windows.items.len);
+    try expectEqual(null, app.modal());
+    try expect(!m.s.headless.grabbed);
+}
+
+var tall: struct { s: *Setup, window: *fltk.Window, top: i32, last: i32 } = undefined;
+fn lookAtTall(_: ?*anyopaque) void {
+    tall.top = app.windows.items[0].widget().rect.y;
+    tall.s.headless.post(tall.window, .{ .key = .{ .key = .char('z'), .down = true, .text = "z" } }) catch unreachable;
+    app.addTimeout(0, .{ .function = lookAgain }) catch unreachable;
+}
+fn lookAgain(_: ?*anyopaque) void {
+    tall.last = app.windows.items[0].widget().rect.bottom();
+    // At the top edge of the screen it scrolls back.
+    for (0..3) |i| tall.s.headless.post(tall.window, .{ .pointer_move = .{ .x = 20 + @as(i32, @intCast(i)), .y = 0 } }) catch unreachable;
+    tall.s.headless.post(tall.window, .{ .key = .{ .key = .enter, .down = true } }) catch unreachable;
+}
+
+test "a menu that is taller than the screen scrolls" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    s.headless.screen_rect = .sized(300, 200);
+    const window: *fltk.Window = try .create(300, 200, "test");
+    defer window.destroy();
+    const m: *fltk.Menu = try .create(.button, &window.group, .init(10, 10, 100, 24), "&Menu");
+    m.widget().setCallback(countCall, null);
+    for (0..30) |_| _ = try m.add("item", null, null);
+    // Two of them, so that the letter only selects.
+    _ = try m.add("z1", null, null);
+    _ = try m.add("z2", null, null);
+    calls = 0;
+    try window.show();
+    try app.check();
+    tall = .{ .s = &s, .window = window, .top = -1, .last = -1 };
+    try app.addTimeout(0, .{ .function = lookAtTall });
+    try s.headless.post(window, .{ .key = .{ .key = .char('m'), .down = true, .text = "m" } });
+    try app.check();
+    try expectEqual(0, tall.top);
+    try expect(tall.last >= 200 and tall.last < 240);
+    try expectEqual(1, calls);
+    try expect(m.value().? < 30);
+}

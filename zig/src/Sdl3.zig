@@ -1,0 +1,790 @@
+// Part of the Zig port of FLTK 2. Derived from FLTK 2.0,
+// Copyright 1998-2011 by Bill Spitzak and others.
+// Licensed under the FLTK Library License (GNU LGPL v2 with exceptions);
+// see COPYING at the top of the repository.
+
+//! Shows windows with SDL 3, for Windows, macOS, Wayland and others. Use it with
+//! zig build -Dbackend=sdl3. Windows are drawn in memory as with any backend,
+//! so this needs neither SDL's renderer nor a GPU.
+
+const std = @import("std");
+const app = @import("app.zig");
+const event = @import("event.zig");
+const platform = @import("platform.zig");
+const Rectangle = @import("geometry.zig").Rectangle;
+const Surface = @import("Surface.zig");
+const Window = @import("Window.zig");
+const Sdl3 = @This();
+
+const Error = platform.Error;
+
+gpa: std.mem.Allocator,
+shown: std.ArrayList(Shown) = .empty,
+/// The type of the event that wake() sends.
+wake_type: u32,
+/// One is in the queue already.
+woken: std.atomic.Value(bool) = .init(false),
+/// A menu is open.
+grabbed: bool = false,
+/// The mouse buttons at the last look, while a menu is open.
+buttons: u32 = 0,
+/// Programs do not know where their windows are.
+is_wayland: bool,
+/// The keys that are down, by scancode.
+held: std.StaticBitSet(512) = .empty,
+/// When SDL last said that all keys were released, in nanoseconds.
+reset_time: u64 = 0,
+
+const Shown = struct {
+    id: sdl.WindowId,
+    sdl_window: *sdl.Window,
+    window: *Window,
+    kind: platform.Kind,
+    /// Zero if none.
+    parent: sdl.WindowId,
+    /// Relative to the screen, as the toolkit knows it.
+    rect: Rectangle,
+    visible: bool = false,
+};
+
+pub fn create(gpa: std.mem.Allocator) app.InitError!platform.Backend {
+    const b = try gpa.create(Sdl3);
+    errdefer gpa.destroy(b);
+    // These do not override what the user sets in the environment.
+    for ([_][2][*:0]const u8{
+        // Ctrl+C in the terminal ends the program as usual.
+        .{ "SDL_NO_SIGNAL_HANDLERS", "1" },
+        // app.run() decides about that.
+        .{ "SDL_QUIT_ON_LAST_WINDOW_CLOSE", "0" },
+        // The click that activates a window also counts.
+        .{ "SDL_MOUSE_FOCUS_CLICKTHROUGH", "1" },
+        .{ "SDL_VIDEO_ALLOW_SCREENSAVER", "1" },
+        // On X11 only. With it SDL 3.4 sometimes reports each click twice, and
+        // menus do not notice clicks elsewhere.
+        .{ "SDL_VIDEO_X11_XINPUT2", "0" },
+    }) |hint| _ = sdl.SDL_SetHint(hint[0], hint[1]);
+    sdl.SDL_SetMainReady();
+    if (!sdl.SDL_InitSubSystem(sdl.INIT_VIDEO)) return error.NoDisplay;
+    errdefer sdl.SDL_QuitSubSystem(sdl.INIT_VIDEO);
+    const wake_type = sdl.SDL_RegisterEvents(1);
+    if (wake_type == 0) return error.BackendFailed;
+    const driver = sdl.SDL_GetCurrentVideoDriver();
+    b.* = .{
+        .gpa = gpa,
+        .wake_type = wake_type,
+        .is_wayland = if (driver) |name| std.mem.orderZ(u8, name, "wayland") == .eq else false,
+    };
+    return .{ .context = b, .vtable = &.{
+        .deinit = deinit,
+        .create = createWindow,
+        .destroy = destroyWindow,
+        .show = show,
+        .setTitle = setTitle,
+        .setLimits = setLimits,
+        .setRect = setRect,
+        .present = present,
+        .setClipboard = setClipboard,
+        .requestClipboard = requestClipboard,
+        .grab = grab,
+        .screen = screenAt,
+        .wait = wait,
+        .wake = wake,
+    } };
+}
+
+fn from(context: *anyopaque) *Sdl3 {
+    return @ptrCast(@alignCast(context));
+}
+
+fn deinit(context: *anyopaque) void {
+    const b = from(context);
+    b.shown.deinit(b.gpa);
+    sdl.SDL_QuitSubSystem(sdl.INIT_VIDEO);
+    b.gpa.destroy(b);
+}
+
+fn find(b: *Sdl3, id: sdl.WindowId) ?*Shown {
+    for (b.shown.items) |*s| if (s.id == id) return s;
+    return null;
+}
+
+fn get(b: *Sdl3, handle: platform.Handle) ?*Shown {
+    return b.find(@intCast(@backingInt(handle)));
+}
+
+// Windows
+
+fn createWindow(context: *anyopaque, options: platform.Options) Error!platform.Handle {
+    const b = from(context);
+    try b.shown.ensureUnusedCapacity(b.gpa, 1);
+    const title = try b.gpa.dupeSentinel(u8, options.title, 0);
+    defer b.gpa.free(title);
+    const parent = if (options.parent) |p| b.get(p) else null;
+    const r = options.rect;
+
+    const p = sdl.SDL_CreateProperties();
+    if (p == 0) return error.OutOfMemory;
+    defer sdl.SDL_DestroyProperties(p);
+    _ = sdl.SDL_SetStringProperty(p, "SDL.window.create.title", title);
+    _ = sdl.SDL_SetNumberProperty(p, "SDL.window.create.width", size(r.w));
+    _ = sdl.SDL_SetNumberProperty(p, "SDL.window.create.height", size(r.h));
+    _ = sdl.SDL_SetBooleanProperty(p, "SDL.window.create.hidden", true);
+    if (parent) |s| _ = sdl.SDL_SetPointerProperty(p, "SDL.window.create.parent", s.sdl_window);
+    if (options.kind == .normal) {
+        _ = sdl.SDL_SetBooleanProperty(p, "SDL.window.create.resizable", !isFixed(options.limits));
+        _ = sdl.SDL_SetNumberProperty(p, "SDL.window.create.x", if (options.position) |o| o.x else sdl.WINDOWPOS_UNDEFINED);
+        _ = sdl.SDL_SetNumberProperty(p, "SDL.window.create.y", if (options.position) |o| o.y else sdl.WINDOWPOS_UNDEFINED);
+    } else {
+        const over = parent orelse return error.BackendFailed;
+        const kind = if (options.kind == .popup) "SDL.window.create.menu" else "SDL.window.create.tooltip";
+        _ = sdl.SDL_SetBooleanProperty(p, kind, true);
+        // The keys stay with the window that opened the menu.
+        _ = sdl.SDL_SetBooleanProperty(p, "SDL.window.create.focusable", false);
+        // Menus stay on the screen by themselves, or stick out in order to be
+        // scrolled. With Wayland only the system can do that.
+        _ = sdl.SDL_SetBooleanProperty(p, "SDL.window.create.constrain_popup", b.is_wayland);
+        // SDL wants these relative to the parent.
+        _ = sdl.SDL_SetNumberProperty(p, "SDL.window.create.x", r.x - over.rect.x);
+        _ = sdl.SDL_SetNumberProperty(p, "SDL.window.create.y", r.y - over.rect.y);
+    }
+    const window = sdl.SDL_CreateWindowWithProperties(p) orelse return error.BackendFailed;
+    const id = sdl.SDL_GetWindowID(window);
+    b.shown.appendAssumeCapacity(.{
+        .id = id,
+        .sdl_window = window,
+        .window = options.window,
+        .kind = options.kind,
+        .parent = if (parent) |s| s.id else 0,
+        .rect = r,
+    });
+    if (options.kind == .normal) {
+        writeLimits(window, options.limits);
+        // Also turns on input methods.
+        _ = sdl.SDL_StartTextInput(window);
+    }
+    return @fromBackingInt(@intCast(id));
+}
+
+fn size(v: i32) c_int {
+    return std.math.clamp(v, 1, 32767);
+}
+
+fn destroyWindow(context: *anyopaque, handle: platform.Handle) void {
+    const b = from(context);
+    for (b.shown.items, 0..) |s, i| if (s.id == @backingInt(handle)) {
+        _ = b.shown.swapRemove(i);
+        sdl.SDL_DestroyWindow(s.sdl_window);
+        break;
+    };
+}
+
+fn show(context: *anyopaque, handle: platform.Handle) void {
+    const s = from(context).get(handle) orelse return;
+    if (s.visible) {
+        _ = sdl.SDL_RaiseWindow(s.sdl_window);
+    } else {
+        s.visible = true;
+        _ = sdl.SDL_ShowWindow(s.sdl_window);
+    }
+}
+
+fn setTitle(context: *anyopaque, handle: platform.Handle, title: []const u8) Error!void {
+    const b = from(context);
+    const s = b.get(handle) orelse return;
+    const copy = try b.gpa.dupeSentinel(u8, title, 0);
+    defer b.gpa.free(copy);
+    _ = sdl.SDL_SetWindowTitle(s.sdl_window, copy);
+}
+
+fn setLimits(context: *anyopaque, handle: platform.Handle, limits: platform.SizeLimits) void {
+    const s = from(context).get(handle) orelse return;
+    if (s.kind != .normal) return;
+    _ = sdl.SDL_SetWindowResizable(s.sdl_window, !isFixed(limits));
+    writeLimits(s.sdl_window, limits);
+}
+
+fn isFixed(l: platform.SizeLimits) bool {
+    return l.max_w > 0 and l.max_h > 0 and l.max_w <= l.min_w and l.max_h <= l.min_h;
+}
+
+fn writeLimits(window: *sdl.Window, limits: platform.SizeLimits) void {
+    // SDL refuses a minimum that is over the old maximum.
+    _ = sdl.SDL_SetWindowMaximumSize(window, 0, 0);
+    _ = sdl.SDL_SetWindowMinimumSize(window, @max(0, limits.min_w), @max(0, limits.min_h));
+    _ = sdl.SDL_SetWindowMaximumSize(window, @max(0, limits.max_w), @max(0, limits.max_h));
+}
+
+fn setRect(context: *anyopaque, handle: platform.Handle, r: Rectangle) void {
+    const b = from(context);
+    const s = b.get(handle) orelse return;
+    const old = s.rect;
+    s.rect = r;
+    if (r.w != old.w or r.h != old.h) _ = sdl.SDL_SetWindowSize(s.sdl_window, size(r.w), size(r.h));
+    if (r.x == old.x and r.y == old.y) return;
+    const origin = b.originOf(s);
+    _ = sdl.SDL_SetWindowPosition(s.sdl_window, r.x - origin.x, r.y - origin.y);
+}
+
+/// What SDL's position of the window is relative to.
+fn originOf(b: *Sdl3, s: *const Shown) Rectangle {
+    if (s.kind == .normal) return .{};
+    return if (b.find(s.parent)) |parent| parent.rect else .{};
+}
+
+/// Tells the toolkit if the window is not where it thinks.
+fn checkRect(b: *Sdl3, s: *Shown) void {
+    var r = s.rect;
+    var x: c_int = 0;
+    var y: c_int = 0;
+    var w: c_int = 0;
+    var h: c_int = 0;
+    // The current ones, as the values in events may be outdated.
+    if (sdl.SDL_GetWindowPosition(s.sdl_window, &x, &y)) {
+        const origin = b.originOf(s);
+        r.x = origin.x + x;
+        r.y = origin.y + y;
+    }
+    if (sdl.SDL_GetWindowSize(s.sdl_window, &w, &h)) {
+        r.w = w;
+        r.h = h;
+    }
+    if (r.eql(s.rect)) return;
+    s.rect = r;
+    const window = s.window;
+    // Its place was relative to the old one.
+    if (b.grabbed and s.kind == .normal) app.dispatch(window, .grab_lost);
+    app.dispatch(window, .{ .rect = r });
+}
+
+fn present(context: *anyopaque, handle: platform.Handle, surface: *const Surface, r: Rectangle) Error!void {
+    const s = from(context).get(handle) orelse return;
+    // Has to be asked for each time: resizing the window makes a new one.
+    const target = sdl.SDL_GetWindowSurface(s.sdl_window) orelse return error.BackendFailed;
+    const source = sdl.SDL_CreateSurfaceFrom(
+        @intCast(surface.width),
+        @intCast(surface.height),
+        sdl.PIXELFORMAT_XRGB8888,
+        surface.pixels.ptr,
+        @intCast(surface.width * 4),
+    ) orelse return error.OutOfMemory;
+    defer sdl.SDL_DestroySurface(source);
+    var part: sdl.Rect = .{ .x = r.x, .y = r.y, .w = r.w, .h = r.h };
+    // A new one is empty, so it needs everything.
+    const properties = sdl.SDL_GetSurfaceProperties(target);
+    if (!sdl.SDL_GetBooleanProperty(properties, "fltk.filled", false)) {
+        part = .{ .x = 0, .y = 0, .w = @intCast(surface.width), .h = @intCast(surface.height) };
+        _ = sdl.SDL_SetBooleanProperty(properties, "fltk.filled", true);
+    }
+    // This also converts the pixels if the screen needs others.
+    var place = part;
+    if (!sdl.SDL_BlitSurface(source, &part, target, &place)) return error.BackendFailed;
+    // Fails if the window was resized just now, but then there will be an
+    // event that shows it again.
+    _ = sdl.SDL_UpdateWindowSurfaceRects(s.sdl_window, &part, 1);
+}
+
+// Copy and paste
+
+fn setClipboard(context: *anyopaque, which: event.Clipboard, text: []const u8) Error!void {
+    const b = from(context);
+    const copy = try b.gpa.dupeSentinel(u8, text, 0);
+    defer b.gpa.free(copy);
+    _ = switch (which) {
+        .clipboard => sdl.SDL_SetClipboardText(copy),
+        .primary => sdl.SDL_SetPrimarySelectionText(copy),
+    };
+}
+
+fn requestClipboard(_: *anyopaque, which: event.Clipboard) void {
+    const text = switch (which) {
+        .clipboard => sdl.SDL_GetClipboardText(),
+        .primary => sdl.SDL_GetPrimarySelectionText(),
+    } orelse return;
+    defer sdl.SDL_free(text);
+    const bytes = std.mem.span(text);
+    if (bytes.len > 0) app.pasted(bytes);
+}
+
+// Menus
+
+fn grab(context: *anyopaque, handle: ?platform.Handle) void {
+    const b = from(context);
+    b.grabbed = handle != null;
+    // Not all systems can do this, or only while a button is down. So the menu
+    // also closes if the window loses the focus, and see checkButtons().
+    _ = sdl.SDL_CaptureMouse(b.grabbed);
+    b.buttons = sdl.SDL_GetGlobalMouseState(null, null);
+}
+
+/// While a menu is open SDL may not report what happens outside of all windows,
+/// so this sends what is missing: a press, which closes the menu, or the
+/// release after dragging there.
+fn checkButtons(b: *Sdl3) void {
+    if (!b.grabbed) return;
+    var x: f32 = 0;
+    var y: f32 = 0;
+    const old = b.buttons;
+    b.buttons = sdl.SDL_GetGlobalMouseState(&x, &y);
+    // SDL's idea of the window below the mouse is late.
+    const place = at(x, y);
+    for (b.shown.items) |s| if (s.rect.contains(place.x, place.y)) return;
+    const s = for (b.shown.items) |s| {
+        if (s.kind == .normal) break s;
+    } else return;
+    if (old == 0 and b.buttons != 0) return app.dispatch(s.window, .grab_lost);
+    for ([_]event.Button{ .left, .middle, .right }, 0..) |button, i| {
+        const is_down = b.buttons >> @intCast(i) & 1 != 0;
+        const was_down = app.current.buttons >> @backingInt(button) & 1 != 0;
+        if (!was_down or is_down) continue;
+        var p = place;
+        p.x -= s.rect.x;
+        p.y -= s.rect.y;
+        app.dispatch(s.window, .{ .button = .{ .at = p, .button = button, .down = false, .time_ms = sdl.SDL_GetTicks() } });
+    }
+}
+
+fn screenAt(context: *anyopaque, x: i32, y: i32) Rectangle {
+    // The system will move menus that do not fit.
+    if (from(context).is_wayland) return .init(x - 16000, y - 16000, 32000, 32000);
+    var r: sdl.Rect = undefined;
+    const display = sdl.SDL_GetDisplayForPoint(&.{ .x = x, .y = y });
+    if (display == 0 or !sdl.SDL_GetDisplayUsableBounds(display, &r)) return .init(x - 16000, y - 16000, 32000, 32000);
+    return .init(r.x, r.y, r.w, r.h);
+}
+
+// Events
+
+fn wake(context: *anyopaque) void {
+    const b = from(context);
+    if (b.woken.swap(true, .acq_rel)) return;
+    var e: sdl.Event = .{ .type = b.wake_type };
+    if (!sdl.SDL_PushEvent(&e)) b.woken.store(false, .release);
+}
+
+fn wait(context: *anyopaque, timeout_ns: ?u64) Error!void {
+    const b = from(context);
+    // SDL does not report where a new window is if it chose that itself.
+    var i: usize = 0;
+    while (i < b.shown.items.len) : (i += 1) if (b.shown.items[i].visible) b.checkRect(&b.shown.items[i]);
+
+    // Rounded up, or else it would spin until the time is over.
+    var ms: i32 = if (app.damaged) 0 else if (timeout_ns) |ns| std.math.lossyCast(i32, (ns +| 999_999) / 1_000_000) else -1;
+    // Such a press is no event. With Wayland it cannot be found out at all.
+    if (b.grabbed and !b.is_wayland and (ms < 0 or ms > 25)) ms = 25;
+    defer b.checkButtons();
+    var e: sdl.Event = undefined;
+    if (!sdl.SDL_WaitEventTimeout(&e, ms)) return;
+    b.dispatch(&e);
+    // One at a time, as a menu or dialog has its own loop that takes some. It
+    // ends when those are done that were there, so that drawing gets its turn.
+    while (sdl.SDL_PollEvent(&e)) b.dispatch(&e);
+}
+
+fn dispatch(b: *Sdl3, e: *const sdl.Event) void {
+    if (e.type == b.wake_type) {
+        b.woken.store(false, .release);
+        return;
+    }
+    if (e.type == sdl.EVENT_QUIT) return b.closeAll();
+    const id = switch (e.type) {
+        sdl.EVENT_WINDOW_FIRST...sdl.EVENT_WINDOW_CLOSE_REQUESTED,
+        sdl.EVENT_KEY_DOWN,
+        sdl.EVENT_KEY_UP,
+        sdl.EVENT_TEXT_INPUT,
+        sdl.EVENT_MOUSE_MOTION,
+        sdl.EVENT_MOUSE_BUTTON_DOWN,
+        sdl.EVENT_MOUSE_BUTTON_UP,
+        sdl.EVENT_MOUSE_WHEEL,
+        => e.window.window_id,
+        else => return,
+    };
+    // Also for windows that are gone.
+    const repeated = b.trackKey(e);
+    const s = b.find(id) orelse return;
+    const window = s.window;
+    const incoming: platform.Incoming = switch (e.type) {
+        sdl.EVENT_WINDOW_EXPOSED => .{ .expose = .sized(s.rect.w, s.rect.h) },
+        sdl.EVENT_WINDOW_MOVED, sdl.EVENT_WINDOW_RESIZED => return b.checkRect(s),
+        sdl.EVENT_WINDOW_MOUSE_ENTER => enter: {
+            // Only the current position is known.
+            if (sdl.SDL_GetMouseFocus() != s.sdl_window) return;
+            var x: f32 = 0;
+            var y: f32 = 0;
+            _ = sdl.SDL_GetMouseState(&x, &y);
+            break :enter .{ .pointer_enter = at(x, y) };
+        },
+        sdl.EVENT_WINDOW_MOUSE_LEAVE => .pointer_leave,
+        sdl.EVENT_WINDOW_FOCUS_GAINED => if (s.kind == .normal) .focus_in else return,
+        sdl.EVENT_WINDOW_FOCUS_LOST => {
+            if (s.kind != .normal) return;
+            if (b.grabbed) app.dispatch(window, .grab_lost);
+            return app.dispatch(window, .focus_out);
+        },
+        sdl.EVENT_WINDOW_CLOSE_REQUESTED => .close,
+        sdl.EVENT_KEY_DOWN, sdl.EVENT_KEY_UP => return b.dispatchKey(window, &e.key, repeated),
+        sdl.EVENT_TEXT_INPUT => {
+            // Freed when a menu or dialog waits for events.
+            const text = b.gpa.dupe(u8, std.mem.span(e.text.text orelse return)) catch |err| return app.fail(err);
+            defer b.gpa.free(text);
+            if (text.len > 0) app.dispatch(window, .{ .text = text });
+            return;
+        },
+        sdl.EVENT_MOUSE_MOTION => .{ .pointer_move = at(e.motion.x, e.motion.y) },
+        sdl.EVENT_MOUSE_BUTTON_DOWN, sdl.EVENT_MOUSE_BUTTON_UP => .{ .button = .{
+            .at = at(e.button.x, e.button.y),
+            .button = switch (e.button.button) {
+                1 => .left,
+                2 => .middle,
+                3 => .right,
+                4 => .back,
+                5 => .forward,
+                else => return,
+            },
+            .down = e.type == sdl.EVENT_MOUSE_BUTTON_DOWN,
+            .time_ms = e.button.timestamp / 1_000_000,
+        } },
+        // Up is positive in SDL.
+        sdl.EVENT_MOUSE_WHEEL => .{ .wheel = .{ .at = at(e.wheel.mouse_x, e.wheel.mouse_y), .dx = e.wheel.x, .dy = -e.wheel.y } },
+        else => return,
+    };
+    app.dispatch(window, incoming);
+}
+
+/// The user quits the program, or the session ends.
+fn closeAll(b: *Sdl3) void {
+    // Each may close others, or ask something first.
+    var last: sdl.WindowId = std.math.maxInt(sdl.WindowId);
+    while (true) {
+        var next: ?*const Shown = null;
+        for (b.shown.items) |*s| {
+            if (s.kind == .normal and s.id < last and (next == null or s.id > next.?.id)) next = s;
+        }
+        const s = next orelse return;
+        last = s.id;
+        app.dispatch(s.window, .close);
+    }
+}
+
+fn at(x: f32, y: f32) platform.Incoming.Pointer {
+    return .{
+        .x = std.math.lossyCast(i32, @floor(x)),
+        .y = std.math.lossyCast(i32, @floor(y)),
+        .modifiers = modifiers(sdl.SDL_GetModState()),
+    };
+}
+
+fn modifiers(mod: u16) event.Modifiers {
+    return .{
+        .shift = mod & 0x0003 != 0,
+        .ctrl = mod & 0x00c0 != 0,
+        .alt = mod & 0x0300 != 0,
+        .meta = mod & 0x0c00 != 0,
+        .num_lock = mod & 0x1000 != 0,
+        .caps_lock = mod & 0x2000 != 0,
+    };
+}
+
+/// True if the key was down already. SDL releases all keys when a window loses
+/// the focus. If one is really held, such as the escape that closed a dialog,
+/// it then looks like it is pressed again in the next window.
+fn trackKey(b: *Sdl3, e: *const sdl.Event) bool {
+    if (e.type != sdl.EVENT_KEY_DOWN and e.type != sdl.EVENT_KEY_UP) return false;
+    const code = e.key.scancode;
+    if (code >= b.held.capacity()) return e.key.repeat;
+    if (e.type == sdl.EVENT_KEY_DOWN) {
+        // It repeats sooner than that. After that it may have been released
+        // without anyone telling.
+        const recent = e.key.timestamp -| b.reset_time < std.time.ns_per_s;
+        defer b.held.set(code);
+        return e.key.repeat or (recent and b.held.isSet(code));
+    }
+    // Only real ones come from a keyboard.
+    if (e.key.which == 0 and e.key.raw == 0) b.reset_time = e.key.timestamp else b.held.unset(code);
+    return false;
+}
+
+fn dispatchKey(b: *Sdl3, window: *Window, e: *const sdl.KeyboardEvent, repeated: bool) void {
+    const down = e.type == sdl.EVENT_KEY_DOWN;
+    var held = modifiers(e.mod);
+    var text: []u8 = "";
+    defer b.gpa.free(text);
+    if (down) {
+        text = b.takeText(e.window_id) catch |err| return app.fail(err);
+        const command = held.ctrl or held.alt or held.meta;
+        // An input method took it, or it is a dead key. The text comes later,
+        // and until then no shortcut should think that this is one.
+        if (text.len == 0 and !command and isCharacter(e.key)) return;
+        // On a Mac, alt types other characters.
+        if (text.len > 0 and @import("builtin").os.tag.isDarwin()) held.alt = false;
+    }
+    app.dispatch(window, .{ .key = .{
+        .key = translate(e.key, held.num_lock, text),
+        .down = down,
+        .repeated = repeated,
+        .modifiers = held,
+        .text = text,
+    } });
+}
+
+/// SDL sends what a key types as an event of its own, right after the key. They
+/// belong together, or else a shortcut could act on a key that a text field
+/// is about to insert.
+fn takeText(b: *Sdl3, id: sdl.WindowId) error{OutOfMemory}![]u8 {
+    var next: sdl.Event = undefined;
+    for (0..2) |attempt| {
+        // On some systems the text is not in the queue yet.
+        if (attempt == 1) sdl.SDL_PumpEvents();
+        const n = sdl.SDL_PeepEvents(@ptrCast(&next), 1, sdl.PEEKEVENT, sdl.EVENT_KEY_DOWN, sdl.EVENT_TEXT_INPUT);
+        if (n < 1) continue;
+        if (next.type != sdl.EVENT_TEXT_INPUT or next.text.window_id != id) return "";
+        const text = try b.gpa.dupe(u8, if (next.text.text) |t| std.mem.span(t) else "");
+        _ = sdl.SDL_PeepEvents(@ptrCast(&next), 1, sdl.GETEVENT, sdl.EVENT_TEXT_INPUT, sdl.EVENT_TEXT_INPUT);
+        return text;
+    }
+    return "";
+}
+
+fn isCharacter(key: u32) bool {
+    return key >= ' ' and key != 127 and key < 0x20000000;
+}
+
+fn translate(key: u32, num_lock: bool, text: []const u8) event.Key {
+    const first_f13 = @backingInt(event.Key.f12) + 1;
+    return switch (key) {
+        8 => .backspace,
+        9, 0x20000001 => .tab,
+        13 => .enter,
+        27 => .escape,
+        127 => .delete,
+        ' '...126, 128...0xfeff => @fromBackingInt(@intCast(key)),
+        // As X11 does, away from the keys that are no characters.
+        0xff00...0x10ffff => @fromBackingInt(@intCast(key + 0x01000000)),
+        0x40000039 => .caps_lock,
+        0x4000003a...0x40000045 => @fromBackingInt(@intCast(@backingInt(event.Key.f1) + key - 0x4000003a)),
+        0x40000046 => .print,
+        0x40000047 => .scroll_lock,
+        0x40000048 => .pause,
+        0x40000049 => .insert,
+        0x4000004a => .home,
+        0x4000004b => .page_up,
+        0x4000004d => .end,
+        0x4000004e => .page_down,
+        0x4000004f => .right,
+        0x40000050 => .left,
+        0x40000051 => .down,
+        0x40000052 => .up,
+        0x40000053 => .num_lock,
+        0x40000054 => keypad('/'),
+        0x40000055 => keypad('*'),
+        0x40000056 => keypad('-'),
+        0x40000057 => keypad('+'),
+        0x40000058 => .keypad_enter,
+        // 1 to 9, 0 and the decimal point.
+        0x40000059...0x40000063 => number: {
+            const i = key - 0x40000059;
+            const cursor = [_]event.Key{ .end, .down, .page_down, .left, .clear, .right, .home, .up, .page_up, .insert, .delete };
+            break :number if (num_lock or text.len > 0) keypad("1234567890."[i]) else cursor[i];
+        },
+        0x40000065, 0x40000076 => .menu,
+        0x40000068...0x40000073 => @fromBackingInt(@intCast(first_f13 + key - 0x40000068)),
+        0x400000e0 => .left_ctrl,
+        0x400000e1 => .left_shift,
+        0x400000e2 => .left_alt,
+        0x400000e3 => .left_meta,
+        0x400000e4 => .right_ctrl,
+        0x400000e5 => .right_shift,
+        0x400000e6, 0x40000101 => .right_alt,
+        0x400000e7 => .right_meta,
+        else => .none,
+    };
+}
+
+/// The same as from X11.
+fn keypad(c: u8) event.Key {
+    return @fromBackingInt(@intCast(@as(u32, 0xff80) + c));
+}
+
+test translate {
+    const expectEqual = std.testing.expectEqual;
+    try expectEqual(event.Key.char('a'), translate('a', false, "A"));
+    try expectEqual(event.Key.escape, translate(27, false, ""));
+    try expectEqual(event.Key.f12, translate(0x40000045, false, ""));
+    // The keypad types digits or moves the cursor.
+    try expectEqual(event.Key.home, translate(0x4000005f, false, ""));
+    try expectEqual(@as(u32, 0xffb7), @backingInt(translate(0x4000005f, true, "7")));
+    try expectEqual(event.Key.insert, translate(0x40000062, false, ""));
+    try expectEqual(@as(u32, 0xffae), @backingInt(translate(0x40000063, true, ".")));
+    try expectEqual(event.Key.none, translate(0x40000110, false, ""));
+}
+
+/// The few parts of SDL that are used.
+const sdl = struct {
+    const WindowId = u32;
+    const PropertiesId = u32;
+    const DisplayId = u32;
+    const Window = opaque {};
+    const WindowSurface = opaque {};
+    const Point = extern struct { x: c_int, y: c_int };
+    const Rect = extern struct { x: c_int, y: c_int, w: c_int, h: c_int };
+
+    const INIT_VIDEO: u32 = 0x20;
+    const WINDOWPOS_UNDEFINED = 0x1FFF0000;
+    const PIXELFORMAT_XRGB8888: c_uint = 0x16161804;
+    const PEEKEVENT: c_uint = 1;
+    const GETEVENT: c_uint = 2;
+
+    const EVENT_QUIT = 0x100;
+    const EVENT_WINDOW_FIRST = 0x202;
+    const EVENT_WINDOW_EXPOSED = 0x204;
+    const EVENT_WINDOW_MOVED = 0x205;
+    const EVENT_WINDOW_RESIZED = 0x206;
+    const EVENT_WINDOW_MOUSE_ENTER = 0x20c;
+    const EVENT_WINDOW_MOUSE_LEAVE = 0x20d;
+    const EVENT_WINDOW_FOCUS_GAINED = 0x20e;
+    const EVENT_WINDOW_FOCUS_LOST = 0x20f;
+    const EVENT_WINDOW_CLOSE_REQUESTED = 0x210;
+    const EVENT_KEY_DOWN = 0x300;
+    const EVENT_KEY_UP = 0x301;
+    const EVENT_TEXT_INPUT = 0x303;
+    const EVENT_MOUSE_MOTION = 0x400;
+    const EVENT_MOUSE_BUTTON_DOWN = 0x401;
+    const EVENT_MOUSE_BUTTON_UP = 0x402;
+    const EVENT_MOUSE_WHEEL = 0x403;
+
+    /// All events of a window start like this.
+    const WindowEvent = extern struct {
+        type: u32,
+        reserved: u32,
+        timestamp: u64,
+        window_id: WindowId,
+        data1: i32,
+        data2: i32,
+    };
+    const KeyboardEvent = extern struct {
+        type: u32,
+        reserved: u32,
+        timestamp: u64,
+        window_id: WindowId,
+        which: u32,
+        scancode: c_uint,
+        key: u32,
+        mod: u16,
+        raw: u16,
+        down: bool,
+        repeat: bool,
+    };
+    const TextInputEvent = extern struct {
+        type: u32,
+        reserved: u32,
+        timestamp: u64,
+        window_id: WindowId,
+        text: ?[*:0]const u8,
+    };
+    const MouseMotionEvent = extern struct {
+        type: u32,
+        reserved: u32,
+        timestamp: u64,
+        window_id: WindowId,
+        which: u32,
+        state: u32,
+        x: f32,
+        y: f32,
+        xrel: f32,
+        yrel: f32,
+    };
+    const MouseButtonEvent = extern struct {
+        type: u32,
+        reserved: u32,
+        timestamp: u64,
+        window_id: WindowId,
+        which: u32,
+        button: u8,
+        down: bool,
+        clicks: u8,
+        padding: u8,
+        x: f32,
+        y: f32,
+    };
+    const MouseWheelEvent = extern struct {
+        type: u32,
+        reserved: u32,
+        timestamp: u64,
+        window_id: WindowId,
+        which: u32,
+        x: f32,
+        y: f32,
+        direction: c_uint,
+        mouse_x: f32,
+        mouse_y: f32,
+        integer_x: i32,
+        integer_y: i32,
+    };
+    const Event = extern union {
+        type: u32,
+        window: WindowEvent,
+        key: KeyboardEvent,
+        text: TextInputEvent,
+        motion: MouseMotionEvent,
+        button: MouseButtonEvent,
+        wheel: MouseWheelEvent,
+        padding: [128]u8,
+    };
+
+    extern fn SDL_SetHint([*:0]const u8, [*:0]const u8) bool;
+    extern fn SDL_SetMainReady() void;
+    extern fn SDL_InitSubSystem(u32) bool;
+    extern fn SDL_QuitSubSystem(u32) void;
+    extern fn SDL_GetCurrentVideoDriver() ?[*:0]const u8;
+
+    extern fn SDL_CreateProperties() PropertiesId;
+    extern fn SDL_DestroyProperties(PropertiesId) void;
+    extern fn SDL_SetPointerProperty(PropertiesId, [*:0]const u8, ?*anyopaque) bool;
+    extern fn SDL_SetStringProperty(PropertiesId, [*:0]const u8, [*:0]const u8) bool;
+    extern fn SDL_SetNumberProperty(PropertiesId, [*:0]const u8, i64) bool;
+    extern fn SDL_SetBooleanProperty(PropertiesId, [*:0]const u8, bool) bool;
+    extern fn SDL_GetBooleanProperty(PropertiesId, [*:0]const u8, bool) bool;
+
+    extern fn SDL_CreateWindowWithProperties(PropertiesId) ?*sdl.Window;
+    extern fn SDL_DestroyWindow(*sdl.Window) void;
+    extern fn SDL_GetWindowID(*sdl.Window) WindowId;
+    extern fn SDL_ShowWindow(*sdl.Window) bool;
+    extern fn SDL_RaiseWindow(*sdl.Window) bool;
+    extern fn SDL_SetWindowTitle(*sdl.Window, [*:0]const u8) bool;
+    extern fn SDL_SetWindowResizable(*sdl.Window, bool) bool;
+    extern fn SDL_SetWindowMinimumSize(*sdl.Window, c_int, c_int) bool;
+    extern fn SDL_SetWindowMaximumSize(*sdl.Window, c_int, c_int) bool;
+    extern fn SDL_SetWindowPosition(*sdl.Window, c_int, c_int) bool;
+    extern fn SDL_GetWindowPosition(*sdl.Window, *c_int, *c_int) bool;
+    extern fn SDL_SetWindowSize(*sdl.Window, c_int, c_int) bool;
+    extern fn SDL_GetWindowSize(*sdl.Window, *c_int, *c_int) bool;
+    extern fn SDL_GetDisplayForPoint(*const Point) DisplayId;
+    extern fn SDL_GetDisplayUsableBounds(DisplayId, *Rect) bool;
+
+    extern fn SDL_GetWindowSurface(*sdl.Window) ?*WindowSurface;
+    extern fn SDL_UpdateWindowSurfaceRects(*sdl.Window, *const Rect, c_int) bool;
+    extern fn SDL_CreateSurfaceFrom(c_int, c_int, c_uint, *anyopaque, c_int) ?*WindowSurface;
+    extern fn SDL_DestroySurface(*WindowSurface) void;
+    extern fn SDL_GetSurfaceProperties(*WindowSurface) PropertiesId;
+    extern fn SDL_BlitSurface(*WindowSurface, *const Rect, *WindowSurface, *const Rect) bool;
+
+    extern fn SDL_SetClipboardText([*:0]const u8) bool;
+    extern fn SDL_GetClipboardText() ?[*:0]u8;
+    extern fn SDL_SetPrimarySelectionText([*:0]const u8) bool;
+    extern fn SDL_GetPrimarySelectionText() ?[*:0]u8;
+    extern fn SDL_free(?*anyopaque) void;
+
+    extern fn SDL_StartTextInput(*sdl.Window) bool;
+    extern fn SDL_GetModState() u16;
+    extern fn SDL_GetMouseState(*f32, *f32) u32;
+    extern fn SDL_GetGlobalMouseState(?*f32, ?*f32) u32;
+    extern fn SDL_GetMouseFocus() ?*sdl.Window;
+    extern fn SDL_CaptureMouse(bool) bool;
+    extern fn SDL_GetTicks() u64;
+
+    extern fn SDL_RegisterEvents(c_int) u32;
+    extern fn SDL_PushEvent(*Event) bool;
+    extern fn SDL_PumpEvents() void;
+    extern fn SDL_PollEvent(*Event) bool;
+    extern fn SDL_WaitEventTimeout(*Event, i32) bool;
+    extern fn SDL_PeepEvents([*]Event, c_int, c_uint, u32, u32) c_int;
+};

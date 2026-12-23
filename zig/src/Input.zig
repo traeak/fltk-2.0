@@ -1,0 +1,694 @@
+// Part of the Zig port of FLTK 2. Derived from FLTK 2.0,
+// Copyright 1998-2011 by Bill Spitzak and others.
+// Licensed under the FLTK Library License (GNU LGPL v2 with exceptions);
+// see COPYING at the top of the repository.
+
+//! A field for typing text into, with one line or several.
+
+const std = @import("std");
+const app = @import("app.zig");
+const event = @import("event.zig");
+const Event = event.Event;
+const Canvas = @import("Canvas.zig");
+const Codepoints = @import("fonts.zig").Codepoints;
+const Font = @import("fonts.zig").Font;
+const Group = @import("Group.zig");
+const Style = @import("Style.zig");
+const Widget = @import("Widget.zig");
+const Rectangle = @import("geometry.zig").Rectangle;
+const Input = @This();
+
+const Error = Widget.Error;
+
+pub var default_style: Style = .{ .parent = &Style.default };
+
+pub const Kind = enum {
+    normal,
+    /// Shows stars, and does not copy.
+    secret,
+    multiline,
+    /// Several lines, broken between words to fit the width.
+    word_wrap,
+};
+
+widget: Widget,
+kind: Kind = .normal,
+/// How much text it should have room for, see Widget.measure.
+columns: u16 = 20,
+rows: u16 = 1,
+buffer: std.ArrayList(u8) = .empty,
+/// Byte offsets into the text. What is between them is selected.
+cursor: usize = 0,
+mark: usize = 0,
+scroll_x: i32 = 0,
+scroll_y: i32 = 0,
+/// Where the up and down keys try to stay.
+wanted_x: ?f32 = null,
+undo_state: Undo = .{},
+
+const Undo = struct {
+    /// What was removed, and how much was put before `at` instead.
+    removed: std.ArrayList(u8) = .empty,
+    inserted: usize = 0,
+    at: ?usize = null,
+    is_redo: bool = false,
+};
+
+const vtable: Widget.VTable = .{ .draw = draw, .handle = handle, .measure = measure, .destroy = destroy, .prefers_focus = true };
+
+/// The label goes to the left of it, unless the alignment is changed.
+pub fn create(group: *Group, rect: Rectangle, label: []const u8) Error!*Input {
+    const i = try app.gpa.create(Input);
+    i.* = .{ .widget = .{
+        .vtable = &vtable,
+        .rect = rect,
+        .label = label,
+        .style = &default_style,
+        .flags = .{ .align_left = true, .tab_to_focus = true, .click_to_focus = true },
+    } };
+    errdefer i.widget.destroy();
+    try group.add(&i.widget);
+    return i;
+}
+
+fn from(w: *Widget) *Input {
+    return @alignCast(@fieldParentPtr("widget", w));
+}
+
+fn destroy(w: *Widget) void {
+    const i = from(w);
+    i.buffer.deinit(app.gpa);
+    i.undo_state.removed.deinit(app.gpa);
+    w.deinit();
+    app.gpa.destroy(i);
+}
+
+// The text
+
+/// Valid until the next change.
+pub fn text(i: *const Input) []const u8 {
+    return i.buffer.items;
+}
+
+/// Does not call back, and cannot be undone.
+pub fn setText(i: *Input, new: []const u8) Error!void {
+    const owned = try app.gpa.dupe(u8, new);
+    i.buffer.deinit(app.gpa);
+    i.buffer = .fromOwnedSlice(owned);
+    i.undo_state.at = null;
+    i.cursor = if (i.isMultiline()) 0 else new.len;
+    i.mark = i.cursor;
+    i.wanted_x = null;
+    i.widget.flags.changed = false;
+    _ = app.cancelPendingCallback(&i.widget);
+    i.update();
+}
+
+pub fn selected(i: *const Input) []const u8 {
+    return i.buffer.items[@min(i.cursor, i.mark)..@max(i.cursor, i.mark)];
+}
+
+pub fn select(i: *Input, cursor: usize, mark: usize) void {
+    i.wanted_x = null;
+    i.cursor = @min(cursor, i.buffer.items.len);
+    i.mark = @min(mark, i.buffer.items.len);
+    i.update();
+}
+
+/// Replaces the part between two offsets and puts the cursor after it. All
+/// editing goes through this. The new text must not be part of this field.
+pub fn replace(i: *Input, a: usize, b: usize, new: []const u8) Error!void {
+    const start = @min(a, b, i.buffer.items.len);
+    const end = @min(@max(a, b), i.buffer.items.len);
+    const n = end - start;
+    const u = &i.undo_state;
+    try i.buffer.ensureUnusedCapacity(app.gpa, new.len);
+    try u.removed.ensureUnusedCapacity(app.gpa, n);
+
+    // Joins this with the previous change if they touch.
+    if (u.is_redo) u.at = null;
+    u.is_redo = false;
+    const old = i.buffer.items[start..end];
+    if (n > 0) {
+        if (u.at == start) {
+            u.removed.appendSliceAssumeCapacity(old);
+        } else if (u.at == end and u.inserted == 0) {
+            u.removed.insertSliceAssumeCapacity(0, old);
+        } else if (u.at == end and n < u.inserted) {
+            u.inserted -= n;
+        } else {
+            u.removed.clearRetainingCapacity();
+            u.removed.appendSliceAssumeCapacity(old);
+            u.inserted = 0;
+        }
+        u.at = start;
+    }
+    if (new.len > 0 and u.at != start) {
+        u.removed.clearRetainingCapacity();
+        u.inserted = 0;
+    }
+    u.inserted += new.len;
+    u.at = start + new.len;
+
+    i.buffer.replaceRangeAssumeCapacity(start, n, new);
+    i.changed(start + new.len);
+}
+
+/// Replaces what is selected.
+pub fn insert(i: *Input, new: []const u8) Error!void {
+    try i.replace(i.cursor, i.mark, new);
+}
+
+pub fn copy(i: *const Input, to: event.Clipboard) app.Error!void {
+    if (i.kind == .secret or i.cursor == i.mark) return;
+    try app.copy(i.selected(), to);
+}
+
+pub fn cut(i: *Input) app.Error!void {
+    if (i.cursor == i.mark) return;
+    try i.copy(.clipboard);
+    try i.insert("");
+}
+
+pub fn paste(i: *Input, source: event.Clipboard) void {
+    app.paste(&i.widget, source);
+}
+
+/// Doing it again redoes the change.
+pub fn undo(i: *Input) Error!void {
+    const u = &i.undo_state;
+    const at = u.at orelse return;
+    if (u.removed.items.len == 0 and u.inserted == 0) return;
+    const start = at - u.inserted;
+    var taken: std.ArrayList(u8) = .empty;
+    errdefer taken.deinit(app.gpa);
+    try taken.appendSlice(app.gpa, i.buffer.items[start..at]);
+    try i.buffer.replaceRange(app.gpa, start, u.inserted, u.removed.items);
+    u.inserted = u.removed.items.len;
+    u.at = start + u.inserted;
+    u.removed.deinit(app.gpa);
+    u.removed = taken;
+    u.is_redo = !u.is_redo;
+    i.changed(start + u.inserted);
+}
+
+/// This may call back, so do nothing after it.
+fn changed(i: *Input, cursor: usize) void {
+    i.select(cursor, cursor);
+    const w = &i.widget;
+    w.flags.changed = true;
+    if (w.when.changed) return w.doCallback();
+    if (w.when.release or w.when.enter_key) app.setPendingCallback(w);
+}
+
+fn update(i: *Input) void {
+    i.widget.redrawFor(.{ .value = true });
+}
+
+// Places in the text
+
+fn isMultiline(i: *const Input) bool {
+    return i.kind == .multiline or i.kind == .word_wrap;
+}
+
+fn next(i: *const Input, at: usize) usize {
+    var it: Codepoints = .{ .bytes = i.buffer.items, .pos = at };
+    _ = it.next();
+    return it.pos;
+}
+
+fn previous(i: *const Input, at: usize) usize {
+    if (at == 0) return 0;
+    var p = at - 1;
+    while (p > 0 and at - p < 4 and i.buffer.items[p] & 0xc0 == 0x80) p -= 1;
+    return if (i.next(p) == at) p else at - 1;
+}
+
+fn isWord(c: u8) bool {
+    return c >= 128 or std.ascii.isAlphanumeric(c) or std.mem.indexOfScalar(u8, "#%&-/@\\_~", c) != null;
+}
+
+pub fn wordEnd(i: *const Input, from_index: usize) usize {
+    const t = i.buffer.items;
+    if (i.kind == .secret) return t.len;
+    var p = from_index;
+    while (p < t.len and (p == 0 or !isWord(t[p - 1]))) p += 1;
+    while (p < t.len and isWord(t[p])) p += 1;
+    return p;
+}
+
+pub fn wordStart(i: *const Input, from_index: usize) usize {
+    const t = i.buffer.items;
+    if (i.kind == .secret or t.len == 0) return 0;
+    var p = @min(from_index, t.len);
+    while (p > 0 and (p == t.len or !isWord(t[p]))) p -= 1;
+    while (p > 0 and isWord(t[p - 1])) p -= 1;
+    return p;
+}
+
+/// Goes through a line as it is shown: control characters look like ^A, tabs
+/// fill up to eight columns.
+const Walker = struct {
+    i: *const Input,
+    font: Font,
+    size: f32,
+    pos: usize,
+    end: usize,
+    column: usize = 0,
+    x: f32 = 0,
+    control: [2]u8 = undefined,
+
+    /// Returns what is shown for the next character.
+    fn next(w: *Walker) Error!?[]const u8 {
+        if (w.pos >= w.end) return null;
+        const first = w.i.buffer.items[w.pos];
+        const start = w.pos;
+        w.pos = w.i.next(start);
+        const shown: []const u8 = if (w.i.kind == .secret)
+            "*"
+        else if (first == '\t' and w.i.isMultiline())
+            "        "[w.column % 8 ..]
+        else if (first < ' ' or first == 127) control: {
+            w.control = .{ '^', first ^ 0x40 };
+            break :control &w.control;
+        } else w.i.buffer.items[start..w.pos];
+        w.column += if (first >= 128) 1 else shown.len;
+        w.x += try app.fonts.width(w.font, w.size, shown);
+        return shown;
+    }
+};
+
+fn walk(i: *const Input, start: usize, end: usize) Walker {
+    const s = i.widget.style;
+    return .{ .i = i, .font = s.get(.text_font), .size = s.get(.text_size), .pos = start, .end = end };
+}
+
+/// How far to the right of the start of its line this is.
+fn xOf(i: *const Input, start: usize, at: usize) Error!f32 {
+    var w = i.walk(start, at);
+    while (try w.next()) |_| {}
+    return w.x;
+}
+
+/// The end does not include the newline or space that the line is broken at.
+const Line = struct { start: usize, end: usize, number: usize = 0 };
+
+fn lineFrom(i: *const Input, start: usize, number: usize) Error!Line {
+    const t = i.buffer.items;
+    var line: Line = .{ .start = start, .end = t.len, .number = number };
+    if (!i.isMultiline()) return line;
+    if (i.kind == .multiline) {
+        line.end = std.mem.indexOfScalarPos(u8, t, start, '\n') orelse t.len;
+        return line;
+    }
+    const width: f32 = @floatFromInt(i.textArea().w - 8);
+    var w = i.walk(start, t.len);
+    var space: ?usize = null;
+    while (w.pos < t.len) {
+        const at = w.pos;
+        if (t[at] == '\n') {
+            line.end = at;
+            break;
+        }
+        _ = try w.next();
+        if (t[at] == ' ') {
+            space = at;
+        } else if (w.x > width) if (space) |s| {
+            line.end = s;
+            break;
+        };
+    }
+    return line;
+}
+
+fn after(i: *const Input, line: Line) Error!?Line {
+    if (line.end >= i.buffer.items.len) return null;
+    return try i.lineFrom(line.end + 1, line.number + 1);
+}
+
+fn lineAt(i: *const Input, at: usize) Error!Line {
+    var line = try i.lineFrom(0, 0);
+    while (line.end < at) line = try i.after(line) orelse break;
+    return line;
+}
+
+/// The nearest place between two characters.
+fn nearest(i: *const Input, line: Line, x: f32) Error!usize {
+    var w = i.walk(line.start, line.end);
+    while (true) {
+        const at = w.pos;
+        const left = w.x;
+        if (try w.next() == null) return at;
+        if (x < (left + w.x) / 2) return at;
+    }
+}
+
+// Appearance
+
+/// If the label is inside, the text begins after it.
+fn labelWidth(i: *const Input) i32 {
+    const w = &i.widget;
+    if (w.label.len == 0 or w.flags.labelOutside()) return 0;
+    const font = w.style.get(.label_font);
+    const size = w.style.get(.label_size);
+    const width = (app.fonts.width(font, size, w.label) catch 0) + (app.fonts.width(font, size, ":") catch 0);
+    return @intFromFloat(width + 2.5);
+}
+
+fn textArea(i: *const Input) Rectangle {
+    const w = &i.widget;
+    var r = w.style.get(.box).inset(w.flags, .sized(w.rect.w, w.rect.h));
+    r.setLeft(@min(r.right(), r.x + i.labelWidth()));
+    return r;
+}
+
+fn lineHeight(i: *const Input) i32 {
+    const s = i.widget.style;
+    return @max(1, @as(i32, @intFromFloat(s.get(.text_size) + s.get(.leading) + 0.5)));
+}
+
+fn measure(w: *const Widget) Error!Widget.Size {
+    const i: *const Input = @alignCast(@fieldParentPtr("widget", w));
+    const digit = try app.fonts.width(w.style.get(.text_font), w.style.get(.text_size), "0");
+    return w.withPadding(.{
+        .w = i.labelWidth() + @as(i32, @intFromFloat(@ceil(digit * @as(f32, @floatFromInt(i.columns))))),
+        .h = i.lineHeight() * i.rows,
+    }, w.style.get(.box));
+}
+
+fn margin(r: Rectangle) i32 {
+    return std.math.clamp(r.w - 9, 1, 3);
+}
+
+fn baseline(c: *Canvas, height: i32) Error!f32 {
+    const m = try c.fonts.metrics(c.font, c.size);
+    return @floor((@as(f32, @floatFromInt(height)) + m.ascent - m.descent + 1) / 2);
+}
+
+fn draw(w: *Widget, c: *Canvas) Error!void {
+    const i = from(w);
+    const flags = w.flags.without(.{ .highlight = true });
+    const r = i.textArea();
+    if (w.damage.all or w.damage.expose) {
+        const saved = w.flags;
+        w.flags = flags;
+        defer w.flags = saved;
+        try w.drawBox(c);
+        if (i.labelWidth() > 0) {
+            const all = w.style.get(.box).inset(flags, .sized(w.rect.w, w.rect.h));
+            c.setStyle(w.style, flags.with(.{ .output = true }));
+            const y: f32 = @floatFromInt(all.y);
+            const x: f32 = @floatFromInt(all.x + 2);
+            const line = y + try baseline(c, all.h);
+            try c.drawText(w.label, x, line);
+            try c.drawText(":", x + try c.textWidth(w.label), line);
+        }
+    }
+
+    c.setStyle(w.style, flags);
+    try c.pushClip(r);
+    defer c.popClip();
+    const text_color = c.color;
+    c.color = c.background;
+    c.fillRect(r);
+
+    const height = i.lineHeight();
+    const focused = w.isFocused();
+    const cursor_line = try i.lineAt(i.cursor);
+    const cursor_x = try i.xOf(cursor_line.start, i.cursor);
+    try i.scrollTo(r, cursor_line, @intFromFloat(cursor_x + 0.5));
+
+    const ascent = try baseline(c, height);
+    const left = r.x + margin(r) - i.scroll_x;
+    const x0: f32 = @floatFromInt(left);
+    const shows_selection = focused or w.isPushed();
+    const from_index = if (shows_selection) @min(i.cursor, i.mark) else 0;
+    const to_index = if (shows_selection) @max(i.cursor, i.mark) else 0;
+    const selection = w.style.get(.selection_color);
+    const selected_text = w.style.get(.selection_text_color).contrast(selection);
+
+    var line: ?Line = try i.lineFrom(0, 0);
+    while (line) |l| : (line = try i.after(l)) {
+        const y = r.y - i.scroll_y + @as(i32, @intCast(l.number)) * height;
+        if (y >= r.bottom()) break;
+        if (y + height <= r.y) continue;
+        if (from_index < to_index and from_index <= l.end and to_index > l.start) {
+            const a = try i.xOf(l.start, @max(from_index, l.start));
+            const start: i32 = @intFromFloat(x0 + a);
+            // Goes on to the edge if the line break is selected, too.
+            const end: i32 = if (to_index > l.end) r.right() else @intFromFloat(x0 + try i.xOf(l.start, to_index) + 0.5);
+            c.color = selection;
+            c.fillRect(.init(start, y, end - start, height));
+        }
+        var it = i.walk(l.start, l.end);
+        while (true) {
+            const at = it.pos;
+            const x = x0 + it.x;
+            const shown = try it.next() orelse break;
+            if (x > @as(f32, @floatFromInt(r.right()))) break;
+            c.color = if (at >= from_index and at < to_index) selected_text else text_color;
+            try c.drawText(shown, x, @as(f32, @floatFromInt(y)) + ascent);
+        }
+        if (focused and i.cursor == i.mark and l.number == cursor_line.number) {
+            c.color = text_color;
+            c.fillRect(.init(left + @as(i32, @intFromFloat(cursor_x + 0.5)) - 1, y, 2, height));
+        }
+    }
+}
+
+/// Makes sure that the cursor can be seen.
+fn scrollTo(i: *Input, r: Rectangle, line: Line, x: i32) Error!void {
+    if (x > i.scroll_x + r.w - 20) {
+        const end: i32 = @intFromFloat(try i.xOf(line.start, line.end));
+        i.scroll_x = @min(x + 20 - r.w, end + 8 - r.w);
+    } else if (x < i.scroll_x + 20) i.scroll_x = x - 20;
+    i.scroll_x = @max(0, i.scroll_x);
+
+    const height = i.lineHeight();
+    if (i.isMultiline()) {
+        const y = @as(i32, @intCast(line.number)) * height;
+        i.scroll_y = @max(-1, @max(@min(i.scroll_y, y), y - r.h + height));
+    } else {
+        i.scroll_y = -((r.h - height) >> 1);
+    }
+}
+
+// Events
+
+fn mousePosition(i: *const Input) Error!usize {
+    const r = i.textArea();
+    var line = try i.lineFrom(0, 0);
+    if (i.isMultiline()) {
+        const y = app.current.y - r.y + i.scroll_y;
+        if (y < 0) return 0;
+        const wanted: usize = @intCast(@divFloor(y, i.lineHeight()));
+        while (line.number < wanted) line = try i.after(line) orelse break;
+    }
+    return i.nearest(line, @floatFromInt(app.current.x - r.x - margin(r) + i.scroll_x));
+}
+
+fn handle(w: *Widget, e: Event) bool {
+    return from(w).handleEvent(e) catch |err| {
+        app.fail(err);
+        return true;
+    };
+}
+
+fn handleEvent(i: *Input, e: Event) app.Error!bool {
+    switch (e) {
+        .enter, .move, .leave => return true,
+        .focus => {
+            // Got here with the tab key.
+            if (app.current.key != .none) i.select(i.buffer.items.len, 0) else i.update();
+            return true;
+        },
+        .unfocus => {
+            i.update();
+            return true;
+        },
+        .key => return i.handleKey(),
+        .push, .drag => {
+            try i.handleMouse(e);
+            return true;
+        },
+        .release => {
+            if (app.current.button == .middle) {
+                app.current.is_click = false;
+                i.paste(.primary);
+            } else try i.copy(.primary);
+            return true;
+        },
+        .paste => {
+            const pasted = app.current.text;
+            try i.insert(if (i.isMultiline()) pasted else std.mem.trimEnd(u8, pasted, &(std.ascii.whitespace ++ "\x00".*)));
+            return true;
+        },
+        else => return false,
+    }
+}
+
+fn handleMouse(i: *Input, e: Event) Error!void {
+    const at = try i.mousePosition();
+    var cursor = at;
+    var mark = if (e == .drag or app.current.modifiers.shift) i.mark else at;
+    if (app.current.clicks > 0) {
+        // Whole words, or lines at the third click.
+        const lines = app.current.clicks > 1;
+        const low = if (lines) (try i.lineAt(@min(cursor, mark))).start else i.wordStart(@min(cursor, mark));
+        const high = if (lines) (try i.lineAt(@max(cursor, mark))).end else i.wordEnd(@max(cursor, mark));
+        const backwards = cursor < mark;
+        cursor = if (backwards) low else high;
+        mark = if (backwards) high else low;
+        // Clicking on after that starts over.
+        if (e == .push and i.cursor != i.mark and low >= @min(i.cursor, i.mark) and high <= @max(i.cursor, i.mark)) {
+            app.current.clicks = 0;
+            cursor = at;
+            mark = at;
+        }
+    }
+    i.select(cursor, mark);
+}
+
+fn move(i: *Input, to: usize) void {
+    i.select(to, if (app.current.modifiers.shift) i.mark else to);
+}
+
+/// Up and down.
+fn moveToLine(i: *Input, line: Line) Error!void {
+    const x = i.wanted_x orelse try i.xOf((try i.lineAt(i.cursor)).start, i.cursor);
+    i.move(try i.nearest(line, x));
+    i.wanted_x = x;
+}
+
+fn moveLines(i: *Input, count: i32) Error!void {
+    const extend = app.current.modifiers.shift;
+    const down = count > 0;
+    const edge = if (extend) i.cursor else if (down) @max(i.cursor, i.mark) else @min(i.cursor, i.mark);
+    const line = try i.lineAt(edge);
+    const wanted = @as(i64, @intCast(line.number)) + count;
+    if (wanted < 0) return i.move(0);
+    var target = if (down) line else try i.lineFrom(0, 0);
+    while (target.number < wanted) target = try i.after(target) orelse return i.move(i.buffer.items.len);
+    try i.moveToLine(target);
+}
+
+fn remove(i: *Input, to: usize) Error!void {
+    if (i.cursor != i.mark) return i.insert("");
+    if (to != i.cursor) try i.replace(i.cursor, to, "");
+}
+
+fn handleKey(i: *Input) app.Error!bool {
+    const m = app.current.modifiers;
+    const typed = app.current.text;
+    const plain = !m.meta and m.ctrl == m.alt;
+    // Control and alt together are how some keyboards type characters.
+    if (plain and typed.len > 0 and typed[0] >= ' ' and typed[0] != 127) {
+        try i.insert(typed);
+        return true;
+    }
+    const command = if (@import("builtin").os.tag.isDarwin()) m.meta else m.ctrl;
+    const len = i.buffer.items.len;
+    const low = @min(i.cursor, i.mark);
+    const high = @max(i.cursor, i.mark);
+
+    if (app.current.key.character()) |c| {
+        if (plain or c >= 128) return false;
+        // Menus get most of them first. With alt they act like the arrow and
+        // other keys do with control.
+        const usual = command and std.mem.indexOfScalar(u8, "acvxz", @intCast(c)) != null;
+        if (!usual and app.tryShortcut()) return true;
+        switch (c) {
+            'b' => i.moveLeft(m.alt),
+            'f' => i.moveRight(m.alt),
+            'p' => if (i.isMultiline()) try i.moveLines(-1) else return false,
+            'n' => if (i.isMultiline()) try i.moveLines(1) else return false,
+            'a' => {
+                if (m.alt) {
+                    i.move(0);
+                    return true;
+                }
+                const start = (try i.lineAt(i.cursor)).start;
+                if (start == i.cursor and start == i.mark) i.select(0, len) else i.move(start);
+            },
+            'e' => i.move(if (m.alt) len else (try i.lineAt(i.cursor)).end),
+            'd' => try i.remove(if (m.alt) i.wordEnd(i.next(i.cursor)) else i.next(i.cursor)),
+            'h' => try i.remove(if (m.alt) i.wordStart(i.previous(i.cursor)) else i.previous(i.cursor)),
+            'k' => {
+                const end = (try i.lineAt(i.cursor)).end;
+                i.select(if (end == i.cursor) i.next(end) else end, i.cursor);
+                try i.cut();
+            },
+            'o' => {
+                if (!i.isMultiline()) return true;
+                try i.insert("\n");
+                i.select(i.cursor - 1, i.cursor - 1);
+            },
+            't' => {
+                // Swaps the characters around the cursor.
+                const line = try i.lineAt(i.cursor);
+                var middle = i.cursor;
+                if (middle == line.end) middle = i.previous(middle);
+                if (middle <= line.start) return true;
+                const first = i.previous(middle);
+                const last = i.next(middle);
+                var swapped: [8]u8 = undefined;
+                const n = last - middle;
+                @memcpy(swapped[0..n], i.buffer.items[middle..last]);
+                @memcpy(swapped[n..][0 .. middle - first], i.buffer.items[first..middle]);
+                try i.replace(first, last, swapped[0 .. last - first]);
+            },
+            'u' => try i.replace(0, len, ""),
+            'c' => try i.copy(.clipboard),
+            'v' => i.paste(.clipboard),
+            'w', 'x' => try i.cut(),
+            'y' => if (i.undo_state.is_redo) try i.undo(),
+            'z', '/' => if (m.shift == i.undo_state.is_redo) try i.undo(),
+            else => return false,
+        }
+        return true;
+    }
+
+    switch (app.current.key) {
+        .left => if (low != high and !m.shift and !m.ctrl) i.move(low) else i.moveLeft(m.ctrl),
+        .right => if (low != high and !m.shift and !m.ctrl) i.move(high) else i.moveRight(m.ctrl),
+        .up => if (i.isMultiline()) try i.moveLines(-1) else return false,
+        .down => if (i.isMultiline()) try i.moveLines(1) else return false,
+        .page_up, .page_down => |key| {
+            if (!i.isMultiline()) return false;
+            const page: i32 = @max(1, @divFloor(i.textArea().h, i.lineHeight()) - 1);
+            try i.moveLines(if (key == .page_up) -page else page);
+        },
+        .home => i.move(if (m.ctrl) 0 else (try i.lineAt(i.cursor)).start),
+        .end => i.move(if (m.ctrl) len else (try i.lineAt(i.cursor)).end),
+        .insert => if (m.ctrl) try i.copy(.clipboard) else if (m.shift) i.paste(.clipboard) else return false,
+        .delete => if (m.shift) try i.cut() else try i.remove(if (m.ctrl) i.wordEnd(i.next(i.cursor)) else i.next(i.cursor)),
+        .backspace => try i.remove(if (m.ctrl) i.wordStart(i.previous(i.cursor)) else i.previous(i.cursor)),
+        .enter, .keypad_enter => {
+            if (command or m.shift) return false;
+            const w = &i.widget;
+            if (w.when.enter_key) {
+                i.select(len, 0);
+                if (app.cancelPendingCallback(w) or w.when.not_changed) w.doCallback();
+            } else if (i.isMultiline()) {
+                try i.insert("\n");
+            } else return false;
+        },
+        .escape => {
+            const u = i.undo_state;
+            if (u.is_redo or u.at == null or (u.inserted == 0 and u.removed.items.len == 0)) return false;
+            try i.undo();
+        },
+        .left_shift, .right_shift, .left_ctrl, .right_ctrl => {},
+        else => return false,
+    }
+    return true;
+}
+
+fn moveLeft(i: *Input, word: bool) void {
+    const p = i.previous(i.cursor);
+    i.move(if (word) i.wordStart(p) else p);
+}
+fn moveRight(i: *Input, word: bool) void {
+    const p = i.next(i.cursor);
+    i.move(if (word) i.wordEnd(p) else p);
+}

@@ -1,0 +1,117 @@
+// Part of the Zig port of FLTK 2. Derived from FLTK 2.0,
+// Copyright 1998-2011 by Bill Spitzak and others.
+// Licensed under the FLTK Library License (GNU LGPL v2 with exceptions);
+// see COPYING at the top of the repository.
+
+//! All that a backend has to provide. Drawing is not part of it: windows are
+//! drawn into memory, and the backend only shows the pixels.
+//!
+//! There are X11.zig and Sdl3.zig. To add another, implement VTable, call app.dispatch()
+//! with an Incoming for each event during wait(), and pass the Backend to
+//! app.init().
+
+const Rectangle = @import("geometry.zig").Rectangle;
+const Surface = @import("Surface.zig");
+const Window = @import("Window.zig");
+const event = @import("event.zig");
+
+pub const Error = error{ OutOfMemory, BackendFailed };
+
+/// Whatever the backend uses to identify a window.
+pub const Handle = enum(usize) { _ };
+
+pub const SizeLimits = struct {
+    min_w: i32 = 0,
+    min_h: i32 = 0,
+    /// Zero for no limit.
+    max_w: i32 = 0,
+    max_h: i32 = 0,
+};
+
+pub const Kind = enum {
+    normal,
+    /// No decorations, not handled by the window manager. For menus.
+    popup,
+    /// Like a popup, but never gets events.
+    tooltip,
+};
+
+pub const Options = struct {
+    window: *Window,
+    title: []const u8,
+    /// Relative to the screen. The position is only a wish.
+    rect: Rectangle,
+    /// If null the system picks one.
+    position: ?struct { x: i32, y: i32 },
+    kind: Kind,
+    /// Stay above this one. Always given for popups and tooltips.
+    parent: ?Handle,
+    limits: SizeLimits,
+};
+
+pub const VTable = struct {
+    deinit: *const fn (*anyopaque) void,
+    /// The window starts out hidden.
+    create: *const fn (*anyopaque, Options) Error!Handle,
+    destroy: *const fn (*anyopaque, Handle) void,
+    /// Also raises a window that is visible.
+    show: *const fn (*anyopaque, Handle) void,
+    setTitle: *const fn (*anyopaque, Handle, []const u8) Error!void,
+    setLimits: *const fn (*anyopaque, Handle, SizeLimits) void,
+    setRect: *const fn (*anyopaque, Handle, Rectangle) void,
+    /// Shows part of the surface. The rectangle is within it, not empty.
+    present: *const fn (*anyopaque, Handle, *const Surface, Rectangle) Error!void,
+    /// Makes the text available to other programs. Copies it.
+    setClipboard: *const fn (*anyopaque, event.Clipboard, []const u8) Error!void,
+    /// Calls app.pasted() with the text, right away or from wait(). If there
+    /// is none it does nothing.
+    requestClipboard: *const fn (*anyopaque, event.Clipboard) void,
+    /// While a menu is open: also report what the pointer does outside of all
+    /// windows, relative to this one. Null ends that. If the system cannot do
+    /// that or ends it, send grab_lost once the user turns to something else.
+    grab: *const fn (*anyopaque, ?Handle) void,
+    /// The part of the screen around this point that menus may cover.
+    screen: *const fn (*anyopaque, x: i32, y: i32) Rectangle,
+    /// Dispatches what has arrived. If nothing has, waits until something
+    /// does, wake() is called or the time is over; null means forever.
+    wait: *const fn (*anyopaque, timeout_ns: ?u64) Error!void,
+    /// Ends a wait(), even one that starts later. Callable from any thread.
+    wake: *const fn (*anyopaque) void,
+};
+
+pub const Backend = struct {
+    context: *anyopaque,
+    vtable: *const VTable,
+};
+
+/// Coordinates are relative to the window.
+pub const Incoming = union(enum) {
+    /// The user asked to close the window.
+    close,
+    /// The window now is here, relative to the screen.
+    rect: Rectangle,
+    /// This part has to be shown again.
+    expose: Rectangle,
+    focus_in,
+    focus_out,
+    pointer_enter: Pointer,
+    pointer_leave,
+    pointer_move: Pointer,
+    button: struct { at: Pointer, button: event.Button, down: bool, time_ms: u64 },
+    wheel: struct { at: Pointer, dx: f32, dy: f32 },
+    key: struct {
+        key: event.Key,
+        down: bool,
+        repeated: bool = false,
+        modifiers: event.Modifiers = .{},
+        /// UTF-8, only for the duration of the call.
+        text: []const u8 = "",
+    },
+    /// For systems that report typed text separately from the keys. Either
+    /// use this or `text` above, but not both for the same key.
+    text: []const u8,
+    /// Closes the menu that is open.
+    grab_lost,
+
+    pub const Pointer = struct { x: i32, y: i32, modifiers: event.Modifiers = .{} };
+};
