@@ -1,6 +1,7 @@
 // Part of the Zig port of FLTK 2. Based on fltkl,
-// Copyright (c) 2018 traeak.
-// Licensed under the MIT license, see Layout.LICENSE.
+// Copyright (c) 2018 traeak, and used with permission.
+// Licensed under the FLTK Library License (GNU LGPL v2 with exceptions);
+// see COPYING at the top of the repository.
 
 //! Places the children of a group by how big they want to be, instead of by
 //! coordinates. A layout is a tree of rows and columns that is separate from

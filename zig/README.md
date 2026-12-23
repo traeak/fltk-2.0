@@ -65,8 +65,7 @@ A window that is created with size 0, 0 gets the size of its contents, and canno
 be made smaller. The layout follows when labels change or widgets are hidden.
 Labels to the left of the widgets in a column line up. Compared to fltkl:
 `presize` is `measure` and `fit`, `GroupStack` is `stack`, `presizeToMaxWide` is
-`sameWidth`, and brackets in a `LayoutAdder` are `grow`. See src/Layout.zig,
-which is under the MIT license like fltkl.
+`sameWidth`, and brackets in a `LayoutAdder` are `grow`. See src/Layout.zig.
 
 ## Nine patch images
 
