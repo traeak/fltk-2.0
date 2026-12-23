@@ -8,6 +8,10 @@
 //! The rows are widgets such as Item and Submenu: put them into "items", or
 //! use add(). For data that is somewhere else, set a "source". That can use one
 //! widget again and again, as each is only needed until the next is asked for.
+//!
+//! Any other widget in "items", such as a Button or a Group with a layout, works as
+//! it does elsewhere. It gets the height that it measures and the width of the rows.
+//! In rows from a source widgets are only drawn.
 
 const std = @import("std");
 const app = @import("app.zig");
@@ -163,6 +167,7 @@ pub fn create(parent: *Group, rect: Rectangle, label: []const u8) Error!*Browser
     w.flags = .{ .align_top = true, .tab_to_focus = true, .click_to_focus = true };
     errdefer w.destroy();
     b.items = try .create(&b.group, .{}, "");
+    b.items.widget.vtable = &items_vtable;
     b.items.resizable = .none;
     try b.area.init(&b.group);
     try parent.add(w);
@@ -380,7 +385,7 @@ const Rows = struct {
     pub fn children(r: Rows, path: []const u32) ?usize {
         if (r.b.source) |s| return s.vtable.children(s.context, path);
         var g = r.b.items;
-        for (path) |i| g = g.children.items[i].asGroup() orelse return null;
+        for (path) |i| g = item_widgets.rowsIn(g.children.items[i]) orelse return null;
         return g.children.items.len;
     }
     pub fn uniform(r: Rows) ?i32 {
@@ -421,7 +426,112 @@ fn rowHeight(b: *const Browser, w: *Widget) Error!i32 {
     if (b.row_height) |h| return h;
     // From measureRows().
     if (b.source == null and w.rect.h > 0) return w.rect.h;
-    return @max(1, (try item_widgets.measure(w, b.group.widget.style)).h);
+    return @max(1, (try b.measureRow(w)).h);
+}
+
+fn measureRow(b: *const Browser, w: *Widget) Error!Widget.Size {
+    return if (b.isLive(w)) w.measure() else item_widgets.measure(w, b.group.widget.style);
+}
+
+// Widgets that take events
+
+fn isLive(b: *const Browser, w: *const Widget) bool {
+    return b.source == null and !item_widgets.isPlain(w);
+}
+
+/// Those that can be seen. All groups around them are at 0, 0 of the browser.
+fn placeLive(b: *Browser) Error!void {
+    if (b.source != null) return;
+    var it = b.first_visible;
+    while (it) |m| : (it = try b.next(m)) {
+        const y = b.area.view.y + m.y - b.area.y;
+        if (y >= b.area.view.bottom()) break;
+        const v = try b.item(m);
+        if (!b.isLive(v)) continue;
+        const left = b.indent(&m);
+        const r: Rectangle = .init(b.area.view.x - b.area.x + left, y, @max(1, b.area.content.w - left), try b.rowHeight(v));
+        v.layout_damage = v.layout_damage.with(.{ .x = r.x != v.rect.x, .y = r.y != v.rect.y, .w = r.w != v.rect.w, .h = r.h != v.rect.h });
+        v.rect = r;
+        if (!v.layout_damage.any()) continue;
+        try v.layout();
+        v.layout_damage = .{};
+    }
+    // The browser is done with it.
+    b.items.widget.layout_damage = .{};
+}
+
+/// The row at the mouse if its widget takes events.
+fn liveAtMouse(b: *const Browser) Error!?Mark {
+    if (b.source != null or !Widget.eventInside(b.area.view)) return null;
+    const m = try b.rowAtMouse() orelse return null;
+    const v = try b.item(m);
+    return if (b.isLive(v) and Widget.eventInside(v.rect)) m else null;
+}
+
+fn sendToRow(b: *Browser, e: Event) Error!bool {
+    const m = try b.liveAtMouse() orelse return false;
+    return (try b.item(m)).send(e);
+}
+
+/// If a widget in a row has the focus.
+fn focusIsInside(b: *const Browser) bool {
+    return b.items.widget.containsOptional(app.focus());
+}
+
+/// The arrow keys take the focus along, so that other keys work in the row at once. In
+/// rows with several widgets it stays with the one at the same place, or else begins at
+/// the first.
+fn focusCurrent(b: *Browser) Error!void {
+    const was_inside = b.focusIsInside();
+    if (try b.currentItem()) |v| if (b.isLive(v)) {
+        if (v.asGroup()) |g| if (!v.containsOptional(app.focus())) {
+            const wanted = if (was_inside) focusedPart(app.focus().?) else null;
+            g.focus_index = if (wanted) |i| (if (i < g.children.items.len) i else null) else null;
+        };
+        // Or else "up" would begin at the last one.
+        const key = app.current.key;
+        app.current.key = .none;
+        defer app.current.key = key;
+        // It was only placed if it could be seen.
+        if (b.group.widget.layout_damage.any()) try b.group.widget.layout();
+        if (v.containsOptional(app.focus()) or v.takeFocus()) return;
+    };
+    if (was_inside) app.setFocus(&b.group.widget);
+}
+
+/// Which widget of its row this is or is in.
+fn focusedPart(focused: *Widget) ?usize {
+    var part: ?*Widget = null;
+    var w = focused;
+    // The row is in "items" or in a Submenu.
+    while (w.parent) |g| : (w = &g.widget) {
+        if (g.widget.vtable == &items_vtable or item_widgets.isPlain(&g.widget)) break;
+        part = w;
+    }
+    return if (part) |p| p.parent.?.find(p) else null;
+}
+
+/// Keys bubble up from the widgets to the browser, not to the next one in "items".
+fn handleItems(w: *Widget, e: Event) bool {
+    return switch (e) {
+        .show, .hide, .activate, .deactivate => Group.handleWidget(w, e),
+        .focus_change => true,
+        else => false,
+    };
+}
+
+const items_vtable: Widget.VTable = .{
+    .draw = Group.drawWidget,
+    .handle = handleItems,
+    .layout = Group.layoutWidget,
+    .measure = Group.measureWidget,
+    .destroy = destroyItems,
+};
+
+fn destroyItems(w: *Widget) void {
+    const g = w.asGroup().?;
+    g.deinit();
+    app.gpa.destroy(g);
 }
 
 fn exists(b: *const Browser, m: *const Mark) bool {
@@ -541,6 +651,7 @@ pub fn setOpen(b: *Browser, m: Mark, open: bool) Error!bool {
     if (b.source) |s| s.vtable.flagsChanged(s.context, m.path(), w);
     // The focus must not get lost in there.
     if (!open) if (b.current) |c| if (m.contains(&c) and !m.eql(&c)) b.setCurrent(m);
+    if (!open and b.source == null and w.containsOptional(app.focus())) app.setFocus(&b.group.widget);
     b.rowsChanged();
     return true;
 }
@@ -608,6 +719,7 @@ fn layout(w: *Widget) Error!void {
     };
     b.placeColumns(b.area.content.w);
     b.first_visible = try walk.seek(b.rowsOf(), b.first_visible, b.area.y);
+    try b.placeLive();
     for (b.group.children.items) |child| {
         if (child == &b.items.widget or !child.layout_damage.any()) continue;
         try child.layout();
@@ -629,7 +741,7 @@ fn measureRows(b: *Browser) Error!void {
     if (b.current) |*m| if (!b.exists(m)) {
         b.current = null;
     };
-    if (b.source == null) forgetHeights(b.items);
+    if (b.source == null) b.forgetHeights(b.items);
     b.area.setLine(b.row_height orelse @intFromFloat(style.get(.text_size) + style.get(.leading) + 0.5));
     if (rows.uniform()) |height| {
         b.extent.h = height * @as(i32, @intCast(rows.children(&.{}) orelse 0));
@@ -639,8 +751,11 @@ fn measureRows(b: *Browser) Error!void {
     while (it) |m| {
         const w = try b.item(m);
         if (measures) {
-            const size = try item_widgets.measure(w, style);
-            if (b.source == null) w.rect.h = @max(1, size.h);
+            const size = try b.measureRow(w);
+            if (b.source == null) {
+                if (w.rect.h != size.h) w.layout_damage.h = true;
+                w.rect.h = @max(1, size.h);
+            }
             b.extent.w = @max(b.extent.w, size.w + b.indent(&m));
         }
         if (b.current) |*c| if (c.eql(&m)) {
@@ -652,11 +767,13 @@ fn measureRows(b: *Browser) Error!void {
     }
 }
 
-fn forgetHeights(g: *Group) void {
+fn forgetHeights(b: *const Browser, g: *Group) void {
     for (g.children.items) |w| {
+        // What is in a live one still has to be laid out.
+        const change = w.layout_damage;
+        w.layout_damage = if (b.isLive(w)) change.with(.{ .h = true }) else .{};
         w.rect.h = 0;
-        w.layout_damage = .{};
-        if (w.asGroup()) |sub| forgetHeights(sub);
+        if (item_widgets.rowsIn(w)) |sub| b.forgetHeights(sub);
     }
 }
 
@@ -720,7 +837,7 @@ fn handleEvent(b: *Browser, e: Event) Error!bool {
         .focus_change => return true,
         .enter, .move => {
             b.setEdgeCursor();
-            if (b.area.send(e) or (b.onHeader() and b.sendToHeader(e))) return true;
+            if (b.area.send(e) or (b.onHeader() and b.sendToHeader(e)) or try b.sendToRow(e)) return true;
             _ = Widget.handleDefault(w, e);
             try b.showRowTooltip();
             return true;
@@ -729,8 +846,16 @@ fn handleEvent(b: *Browser, e: Event) Error!bool {
             for (b.placed) |p| if (p.button) |button| {
                 if (w.reallyVisible() and button.widget.send(e)) return true;
             };
+            if (b.source != null or !w.reallyVisible()) return false;
+            var it = b.first_visible;
+            while (it) |m| : (it = try b.next(m)) {
+                if (m.y >= b.area.y + b.area.view.h) break;
+                const v = try b.item(m);
+                if (b.isLive(v) and v.send(e)) return true;
+            }
             return false;
         },
+        .dnd_drag => return b.sendToRow(e),
         .mouse_wheel => return b.area.send(e) or b.area.turn(app.current.dx, app.current.dy),
         .push => {
             if (w.isPushed()) return true;
@@ -739,6 +864,12 @@ fn handleEvent(b: *Browser, e: Event) Error!bool {
                 return true;
             }
             if (!Widget.eventInside(b.area.view)) return b.area.send(e);
+            if (try b.liveAtMouse()) |m| if ((try b.item(m)).send(e)) {
+                if (!b.exists(&m)) return true;
+                // With many the selection is only for clicks beside the widgets.
+                if (b.multiple) b.setCurrent(m) else if (try b.selectOnly(m)) b.tell(.selected);
+                return true;
+            };
             try b.pushed();
             return true;
         },
@@ -842,6 +973,11 @@ fn handleKey(b: *Browser) Error!bool {
     const m = app.current.modifiers;
     const key = app.current.key;
     if (key.character()) |c| {
+        // It got the key already, or gets the focus now.
+        if (b.focusIsInside()) return false;
+        if (c == ' ') if (try b.currentItem()) |v| if (b.isLive(v) and v.takeFocus()) {
+            return if (app.focus()) |f| f.send(.key) else true;
+        };
         if (!b.multiple) return false;
         if (c == ' ') {
             const here = b.current orelse return false;
@@ -909,6 +1045,7 @@ fn handleKey(b: *Browser) Error!bool {
         b.setCurrent(target);
     } else changed = try b.selectOnly(target);
     try b.show(target);
+    try b.focusCurrent();
     if (changed) b.tellAndFinish(.selected);
     return true;
 }
@@ -974,8 +1111,20 @@ fn drawRows(b: *Browser, c: *Canvas) Error!void {
             const outer = label_text.column_widths;
             defer label_text.column_widths = outer;
             label_text.column_widths = b.widths;
-            try item_widgets.draw(v, c, r, w.style, .{
-                .selected = if (b.multiple) v.flags.selected else is_current,
+            const selected = if (b.multiple) v.flags.selected else is_current;
+            if (b.isLive(v)) {
+                if (selected) {
+                    // Light, as the widgets have their own colors for text.
+                    c.color = w.style.get(.color).lerp(w.style.get(.selection_color), 0.25);
+                    c.fillRect(r);
+                }
+                v.flags.inactive_r = v.flags.inactive or !w.reallyActive();
+                // What is behind it was drawn just now.
+                v.damage = .{ .all = true, .expose = true };
+                label_text.column_widths = outer;
+                try Group.drawChild(v, c);
+            } else try item_widgets.draw(v, c, r, w.style, .{
+                .selected = selected,
                 .inactive = !w.reallyActive(),
             });
         }

@@ -33,6 +33,9 @@ pub const Options = struct {
     /// Pixels per unit, instead of what the system says. The user can also set
     /// FLTK_SCALING_FACTOR in the environment, which goes before this.
     scale: ?f32 = null,
+    /// Desktops use it to find out which program a window belongs to: it should be the
+    /// name of its .desktop file.
+    class: [:0]const u8 = "fltk",
 };
 
 pub var gpa: std.mem.Allocator = undefined;
@@ -41,6 +44,7 @@ pub var fonts: Fonts = undefined;
 pub var backend: platform.Backend = undefined;
 /// From the options or the environment, for backends.
 pub var forced_scale: ?f32 = null;
+pub var class: [:0]const u8 = "fltk";
 
 /// The current event.
 pub var current: event.State = .{};
@@ -97,6 +101,7 @@ pub fn init(allocator: std.mem.Allocator, io_: std.Io, options: Options) InitErr
     gpa = allocator;
     io = io_;
     forced_scale = if (wantedScale() orelse options.scale) |v| std.math.clamp(v, 1, largest_scale) else null;
+    class = options.class;
     fonts = try .init(gpa, io, options.font_dirs);
     errdefer fonts.deinit();
     backend = options.backend orelse switch (default_backend) {
@@ -527,6 +532,7 @@ pub fn dispatch(window: *Window, incoming: platform.Incoming) void {
     switch (incoming) {
         .close => if (!outsideModal(window.widget())) window.widget().doCallback(),
         .rect => |r| window.systemMoved(r),
+        .state => |new| window.state = new,
         .expose => |r| window.exposed(r),
         .focus_in => {
             focus_window = window;

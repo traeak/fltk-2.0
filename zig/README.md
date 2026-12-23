@@ -229,6 +229,32 @@ Pictures with more than 40 million pixels are refused. Nine-patches are PNG only
 inactive and so on, and `TiledImage` repeats one, as a background for example. Both take
 any symbol, and can be used for `Widget.image` and as a box. See examples/pictures.zig.
 
+## Lists and trees
+
+A `Browser` shows rows of text, also with columns and a header (`setColumns`), or
+asks a `source` for them. Other widgets in its `items` work as they do elsewhere, and a
+Group with a layout puts several of them into one row:
+
+```zig
+const line: *fltk.Group = try .create(browser.items, .{}, "");
+const done: *fltk.Button = try .createCheck(line, .{}, "Water the plants");
+const remove: *fltk.Button = try .create(line, .{}, "Remove");
+try line.setLayout(row(&.{ grow(done), fixed(remove) }), .{});
+```
+
+The up and down keys go from row to row and stay with the same widget in it.
+`browser.find(widget)` tells which row a widget is in. A callback must not destroy its own
+row at once; see examples/browser.zig.
+
+## Windows
+
+`window.setState` makes a window minimized, maximized, fullscreen or normal again, and
+`window.state` is what it is now, also if the user did that. `has_frame = false` leaves out the
+title bar and the edges. `Window.default_icon` is the icon of all windows and `window.setIcon` that
+of one. The `class` in the options of `fltk.init` should be the name of the program's
+.desktop file, or else some desktops show another icon and do not group its windows. See
+examples/window.zig.
+
 ## Windows with a shape
 
 `window.setShape(.{ .draw = circle })` before `show` makes a window without a frame that
@@ -283,8 +309,8 @@ goes before both. It is never less than 1.
 
 ## Backends
 
-src/platform.zig is all that a backend has to implement: fifteen functions, three optional
-ones for the scale, for shapes and for dragging to other programs, plus a call to `app.dispatch` for each
+src/platform.zig is all that a backend has to implement: fifteen functions, five optional
+ones for the scale, shapes, states such as fullscreen, icons and dragging to other programs, plus a call to `app.dispatch` for each
 event and to `app.dragOver`, `app.dragLeave` and `app.dropped` for what comes from them. There are X11 (src/X11.zig), SDL 3
 (src/Sdl3.zig) and one without a screen (src/Headless.zig) for tests and
 pictures. Others can be passed to `fltk.init` without changing the library.
@@ -318,16 +344,14 @@ other programs go away. Set your own handler after `fltk.init` to see them.
   first frame; and SharedImage.
 - The choosers of the system, such as the one of Windows; and favorites that are
   remembered. A program can keep its own and put them in `FileChooser.places`.
-- Widgets in the rows of a Browser that take clicks. `setColumns` gives it columns
-  and a header.
+- Widgets that take clicks in rows of a Browser that come from a `source`.
 - Separate monitors with the X11 backend: menus treat them as one screen.
 - With the X11 backend, copying or dragging more than the X server takes in one request (it depends on the server,
   often 16 MB) to other programs. Pasting and dropping has no such limit.
 - From fltkl: the preferences.
 - Watching file descriptors and idle callbacks in the event loop.
-- WM_CLASS, input methods and dead keys with the X11 backend.
+- Input methods and dead keys with the X11 backend.
 - Showing input methods next to the text cursor with SDL 3.
-- Icons.
 - Dragging files or pictures out, and dragging to windows that only have an XdndProxy, such as
   some desktops.
 - Pictures as mouse cursors: there are only those in `platform.Cursor`.

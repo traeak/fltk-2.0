@@ -6102,3 +6102,185 @@ test "old lines of a terminal stay where they belong at every scale" {
         }
     }
 }
+
+test "browser rows with widgets" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(420, 124, "test");
+    defer window.destroy();
+    const b: *fltk.Browser = try .create(&window.group, .init(10, 10, 400, 104), "");
+    const plain = try b.add("text");
+    const check: *fltk.Button = try .createCheck(b.items, .{}, "check");
+    check.widget.setCallback(countCall, null);
+    const line: *fltk.Group = try .create(b.items, .{}, "");
+    const input: *fltk.Input = try .create(line, .{}, "Name:");
+    const push: *fltk.Button = try .create(line, .{}, "Push");
+    push.widget.setCallback(countCall, null);
+    try line.setLayout(fltk.layout.row(&.{ fltk.layout.grow(input), fltk.layout.fixed(push) }), .{});
+    const inner: *fltk.Submenu = try .create(b.items, "more");
+    const deep: *fltk.Button = try .createCheck(&inner.group, .{}, "deep");
+    for (0..20) |_| _ = try b.add("more text");
+    calls = 0;
+    try window.show();
+    try app.check();
+    // As high as they measure, and as wide as there is room.
+    try expectEqual((try check.widget.measure()).h, check.widget.rect.h);
+    try expectEqual((try line.widget.measure()).h, line.widget.rect.h);
+    try expectEqual(b.area.view.w, b.area.content.w);
+    try expectEqual(b.area.view.right(), check.widget.rect.right());
+    try expect(push.widget.rect.right() <= line.widget.rect.w);
+    // A group with a layout is no tree.
+    try expect(!try b.setOpen(.init(&.{2}), true));
+
+    const Place = struct {
+        fn x(w: *const fltk.Widget) i32 {
+            return w.rect.x + @divTrunc(w.rect.w, 2) + if (w.parent) |p| corner(&p.widget)[0] else 0;
+        }
+        fn y(w: *const fltk.Widget) i32 {
+            return w.rect.y + @divTrunc(w.rect.h, 2) + if (w.parent) |p| corner(&p.widget)[1] else 0;
+        }
+        fn corner(start: *const fltk.Widget) [2]i32 {
+            var at: [2]i32 = .{ 0, 0 };
+            var w = start;
+            while (w.parent) |p| : (w = &p.widget) {
+                at[0] += w.rect.x;
+                at[1] += w.rect.y;
+            }
+            return at;
+        }
+    };
+    try s.headless.click(window, Place.x(&check.widget), Place.y(&check.widget));
+    try app.check();
+    try expectEqual(1, calls);
+    try expect(check.widget.flags.state);
+    try expect((try b.currentItem()).? == &check.widget);
+    try s.headless.click(window, Place.x(&push.widget), Place.y(&push.widget));
+    try app.check();
+    try expectEqual(2, calls);
+    try expect((try b.currentItem()).? == &line.widget);
+    try expectEqual(2, b.find(&push.widget).?.indexes[0]);
+    // Text goes where it was clicked.
+    try s.headless.click(window, Place.x(&input.widget), Place.y(&input.widget));
+    try s.headless.post(window, .{ .key = .{ .key = @fromBackingInt('a'), .down = true, .text = "a" } });
+    try app.check();
+    try expectText("a", input.text());
+    // The arrow keys go to the next row and take the focus along.
+    try s.headless.post(window, .{ .key = .{ .key = .up, .down = true } });
+    try app.check();
+    try expect((try b.currentItem()).? == &check.widget);
+    try expect(app.focus() == &check.widget);
+    try s.headless.post(window, .{ .key = .{ .key = .up, .down = true } });
+    try app.check();
+    try expect((try b.currentItem()).? == plain);
+    try expect(app.focus() == &b.group.widget);
+    // Text can be dropped there.
+    try expect(app.dragOver(window, Place.x(&input.widget), Place.y(&input.widget), .text));
+    app.dragLeave();
+
+    // In a tree, and gone when that closes.
+    _ = try b.setOpen(.init(&.{3}), true);
+    try b.reveal(.init(&.{ 3, 0 }));
+    try app.check();
+    try s.headless.click(window, Place.x(&deep.widget), Place.y(&deep.widget));
+    try app.check();
+    try expect(deep.widget.flags.state);
+    try expect(deep.widget.takeFocus());
+    _ = try b.setOpen(.init(&.{3}), false);
+    try expect(app.focus() == &b.group.widget);
+    try app.check();
+
+    // What was scrolled away gets no clicks.
+    const old_x = Place.x(&check.widget);
+    const old_y = Place.y(&check.widget);
+    try wheel(&s, window, 50, 50, 5);
+    try app.check();
+    const before = calls;
+    try s.headless.click(window, old_x, old_y);
+    try app.check();
+    try expectEqual(before, calls);
+    try wheel(&s, window, 50, 50, -50);
+    try app.check();
+
+    // More room for all when one needs more.
+    const y = inner.group.widget.parent.?.find(&inner.group.widget).?;
+    try expectEqual(3, y);
+    const height = line.widget.rect.h;
+    try push.widget.setStyle(.label_size, 30);
+    push.widget.relayout();
+    try app.check();
+    try expect(line.widget.rect.h > height);
+    try expectEqual(line.widget.rect.h, (try line.widget.measure()).h);
+    // Drawing one changes nothing else.
+    push.widget.redraw();
+    try app.check();
+    const alone = try testing.allocator.dupe(u32, window.surface.pixels);
+    defer testing.allocator.free(alone);
+    window.widget().redraw();
+    try app.check();
+    try testing.expectEqualSlices(u32, alone, window.surface.pixels);
+    // Up and down stay in the column, and begin at the first widget.
+    const second: *fltk.Group = try .create(b.items, .{}, "");
+    const second_input: *fltk.Input = try .create(second, .{}, "");
+    const second_push: *fltk.Button = try .create(second, .{}, "Push");
+    try second.setLayout(fltk.layout.row(&.{ fltk.layout.grow(second_input), fltk.layout.fixed(second_push) }), .{});
+    b.items.remove(&second.widget);
+    try b.items.insert(&second.widget, 3);
+    try app.check();
+    const up: fltk.platform.Incoming = .{ .key = .{ .key = .up, .down = true } };
+    const down: fltk.platform.Incoming = .{ .key = .{ .key = .down, .down = true } };
+    b.setCurrent(.init(&.{2}));
+    try expect(push.widget.takeFocus());
+    try s.headless.post(window, down);
+    try app.check();
+    try expect(app.focus() == &second_push.widget);
+    try s.headless.post(window, up);
+    try app.check();
+    try expect(app.focus() == &push.widget);
+    b.setCurrent(.init(&.{4}));
+    try expect(b.group.widget.takeFocus());
+    app.setFocus(&b.group.widget);
+    try s.headless.post(window, up);
+    try app.check();
+    try expect(app.focus() == &second_input.widget);
+    second.widget.destroy();
+    try app.check();
+    // Rows may go away while they have the focus.
+    try expect(input.widget.takeFocus());
+    line.widget.destroy();
+    try app.check();
+    try expect((try b.item(.init(&.{2}))) == &inner.group.widget);
+}
+
+test "the state and the icon of a window" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    var rgba: [3 * 2 * 4]u8 = @splat(255);
+    const picture: fltk.png.Image = .{ .width = 3, .height = 2, .rgba = &rgba };
+    var big: [4 * 4 * 4]u8 = @splat(255);
+    const other: fltk.png.Image = .{ .width = 4, .height = 4, .rgba = &big };
+    fltk.Window.default_icon = &picture;
+    defer fltk.Window.default_icon = null;
+    const window: *fltk.Window = try .create(100, 50, "test");
+    defer window.destroy();
+    window.setState(.maximized);
+    try window.show();
+    try expectEqual(.maximized, s.headless.state);
+    try expect(s.headless.icon_size.eql(.sized(3, 2)));
+    try window.setIcon(&other);
+    try expect(s.headless.icon_size.eql(.sized(4, 4)));
+    // It is only true when the system says so.
+    window.setState(.fullscreen);
+    try expectEqual(.fullscreen, s.headless.state);
+    try expectEqual(.maximized, window.state);
+    try s.headless.post(window, .{ .state = .fullscreen });
+    try s.headless.post(window, .{ .rect = .init(0, 0, 640, 480) });
+    try app.check();
+    try expectEqual(.fullscreen, window.state);
+    try expectEqual(640, window.surface.width);
+    // One inside of another has none.
+    const inside: *fltk.Window = try .createInside(&window.group, .init(0, 0, 20, 20), "");
+    inside.setState(.minimized);
+    try expectEqual(.normal, inside.state);
+}

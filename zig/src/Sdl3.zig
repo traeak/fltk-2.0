@@ -63,6 +63,7 @@ pub fn create(gpa: std.mem.Allocator) app.InitError!platform.Backend {
     for ([_][2][*:0]const u8{
         // Ctrl+C in the terminal ends the program as usual.
         .{ "SDL_NO_SIGNAL_HANDLERS", "1" },
+        .{ "SDL_APP_ID", app.class },
         // app.run() decides about that.
         .{ "SDL_QUIT_ON_LAST_WINDOW_CLOSE", "0" },
         // The click that activates a window also counts.
@@ -98,6 +99,8 @@ pub fn create(gpa: std.mem.Allocator) app.InitError!platform.Backend {
         .grab = grab,
         .setCursor = setCursor,
         .setShape = setShape,
+        .setState = setState,
+        .setIcon = setIcon,
         .screen = screenAt,
         .wait = wait,
         .wake = wake,
@@ -214,8 +217,8 @@ fn createWindow(context: *anyopaque, options: platform.Options) Error!platform.H
     _ = sdl.SDL_SetBooleanProperty(p, "SDL.window.create.hidden", true);
     _ = sdl.SDL_SetBooleanProperty(p, "SDL.window.create.high_pixel_density", true);
     if (parent) |s| _ = sdl.SDL_SetPointerProperty(p, "SDL.window.create.parent", s.sdl_window);
+    if (options.is_shaped or !options.has_frame) _ = sdl.SDL_SetBooleanProperty(p, "SDL.window.create.borderless", true);
     if (options.is_shaped) {
-        _ = sdl.SDL_SetBooleanProperty(p, "SDL.window.create.borderless", true);
         _ = sdl.SDL_SetBooleanProperty(p, "SDL.window.create.transparent", true);
     }
     if (options.kind == .normal) {
@@ -276,11 +279,45 @@ fn destroyWindow(context: *anyopaque, handle: platform.Handle) void {
 fn show(context: *anyopaque, handle: platform.Handle) void {
     const s = from(context).get(handle) orelse return;
     if (s.visible) {
+        if (sdl.SDL_GetWindowFlags(s.sdl_window) & sdl.WINDOW_MINIMIZED != 0) _ = sdl.SDL_RestoreWindow(s.sdl_window);
         _ = sdl.SDL_RaiseWindow(s.sdl_window);
     } else {
         s.visible = true;
         _ = sdl.SDL_ShowWindow(s.sdl_window);
     }
+}
+
+fn setState(context: *anyopaque, handle: platform.Handle, state: platform.State) void {
+    const s = from(context).get(handle) orelse return;
+    const w = s.sdl_window;
+    const flags = sdl.SDL_GetWindowFlags(w);
+    if (state == .minimized) {
+        _ = sdl.SDL_MinimizeWindow(w);
+        return;
+    }
+    if (flags & sdl.WINDOW_MINIMIZED != 0) _ = sdl.SDL_RestoreWindow(w);
+    if (state != .fullscreen and flags & sdl.WINDOW_FULLSCREEN != 0) _ = sdl.SDL_SetWindowFullscreen(w, false);
+    switch (state) {
+        .fullscreen => _ = sdl.SDL_SetWindowFullscreen(w, true),
+        .maximized => _ = sdl.SDL_MaximizeWindow(w),
+        .normal => _ = sdl.SDL_RestoreWindow(w),
+        .minimized => unreachable,
+    }
+}
+
+fn stateOf(s: *const Shown) platform.State {
+    const flags = sdl.SDL_GetWindowFlags(s.sdl_window);
+    if (flags & sdl.WINDOW_MINIMIZED != 0) return .minimized;
+    if (flags & sdl.WINDOW_FULLSCREEN != 0) return .fullscreen;
+    return if (flags & sdl.WINDOW_MAXIMIZED != 0) .maximized else .normal;
+}
+
+fn setIcon(context: *anyopaque, handle: platform.Handle, icon: *const @import("image.zig").Image) Error!void {
+    const s = from(context).get(handle) orelse return;
+    const surface = sdl.SDL_CreateSurfaceFrom(@intCast(icon.width), @intCast(icon.height), sdl.PIXELFORMAT_RGBA32, icon.rgba.ptr, @intCast(icon.width * 4)) orelse return error.OutOfMemory;
+    defer sdl.SDL_DestroySurface(surface);
+    // Not every system has icons.
+    _ = sdl.SDL_SetWindowIcon(s.sdl_window, surface);
 }
 
 fn setShape(context: *anyopaque, handle: platform.Handle, mask: platform.Mask) Error!void {
@@ -551,6 +588,12 @@ fn dispatch(b: *Sdl3, e: *const sdl.Event) void {
             app.damaged = true;
             return b.checkRect(s);
         },
+        sdl.EVENT_WINDOW_MINIMIZED,
+        sdl.EVENT_WINDOW_MAXIMIZED,
+        sdl.EVENT_WINDOW_RESTORED,
+        sdl.EVENT_WINDOW_ENTER_FULLSCREEN,
+        sdl.EVENT_WINDOW_LEAVE_FULLSCREEN,
+        => if (s.kind == .normal) .{ .state = stateOf(s) } else return,
         sdl.EVENT_WINDOW_MOUSE_ENTER => enter: {
             // Only the current position is known.
             if (sdl.SDL_GetMouseFocus() != s.sdl_window) return;
@@ -826,6 +869,8 @@ const sdl = struct {
     const WINDOWPOS_UNDEFINED = 0x1FFF0000;
     const PIXELFORMAT_XRGB8888: c_uint = 0x16161804;
     const PIXELFORMAT_ARGB8888: c_uint = 0x16362004;
+    /// Red comes first in memory.
+    const PIXELFORMAT_RGBA32 = if (@import("builtin").cpu.arch.endian() == .little) 0x16762004 else 0x16462004;
     const PEEKEVENT: c_uint = 1;
     const GETEVENT: c_uint = 2;
 
@@ -847,13 +892,22 @@ const sdl = struct {
     const EVENT_WINDOW_MOVED = 0x205;
     const EVENT_WINDOW_RESIZED = 0x206;
     const EVENT_WINDOW_PIXEL_SIZE_CHANGED = 0x207;
+    const EVENT_WINDOW_MINIMIZED = 0x209;
+    const EVENT_WINDOW_MAXIMIZED = 0x20a;
+    const EVENT_WINDOW_RESTORED = 0x20b;
     const EVENT_WINDOW_MOUSE_ENTER = 0x20c;
     const EVENT_WINDOW_MOUSE_LEAVE = 0x20d;
     const EVENT_WINDOW_FOCUS_GAINED = 0x20e;
     const EVENT_WINDOW_FOCUS_LOST = 0x20f;
     const EVENT_WINDOW_CLOSE_REQUESTED = 0x210;
     const EVENT_WINDOW_DISPLAY_SCALE_CHANGED = 0x214;
-    const EVENT_WINDOW_LAST = EVENT_WINDOW_DISPLAY_SCALE_CHANGED;
+    const EVENT_WINDOW_ENTER_FULLSCREEN = 0x217;
+    const EVENT_WINDOW_LEAVE_FULLSCREEN = 0x218;
+    const EVENT_WINDOW_LAST = EVENT_WINDOW_LEAVE_FULLSCREEN;
+
+    const WINDOW_FULLSCREEN = 0x1;
+    const WINDOW_MINIMIZED = 0x40;
+    const WINDOW_MAXIMIZED = 0x80;
     const EVENT_KEY_DOWN = 0x300;
     const EVENT_KEY_UP = 0x301;
     const EVENT_TEXT_INPUT = 0x303;
@@ -977,6 +1031,12 @@ const sdl = struct {
     extern fn SDL_CreateWindowWithProperties(PropertiesId) ?*sdl.Window;
     extern fn SDL_DestroyWindow(*sdl.Window) void;
     extern fn SDL_GetWindowID(*sdl.Window) WindowId;
+    extern fn SDL_GetWindowFlags(*sdl.Window) u64;
+    extern fn SDL_MinimizeWindow(*sdl.Window) bool;
+    extern fn SDL_MaximizeWindow(*sdl.Window) bool;
+    extern fn SDL_RestoreWindow(*sdl.Window) bool;
+    extern fn SDL_SetWindowFullscreen(*sdl.Window, bool) bool;
+    extern fn SDL_SetWindowIcon(*sdl.Window, *WindowSurface) bool;
     extern fn SDL_ShowWindow(*sdl.Window) bool;
     extern fn SDL_RaiseWindow(*sdl.Window) bool;
     extern fn SDL_SetWindowTitle(*sdl.Window, [*:0]const u8) bool;

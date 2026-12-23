@@ -24,6 +24,8 @@ const Window = @This();
 const Error = app.Error;
 
 pub var default_style: Style = .{ .parent = &Style.default, .box = &boxes.flat.symbol, .color = .gray75 };
+/// For windows without their own. The same rules as for setIcon().
+pub var default_icon: ?*const png.Image = null;
 
 group: Group,
 handle: ?platform.Handle = null,
@@ -41,6 +43,14 @@ surface: Surface = .{},
 redraw_area: Rectangle = .{},
 /// What the backend was told last, or told us.
 system_rect: Rectangle = .{},
+
+/// Use setState() to change it. The user may do that, too.
+state: platform.State = .normal,
+/// Set this before showing the window. Without one the user cannot move or close it,
+/// except with keys.
+has_frame: bool = true,
+/// See setIcon().
+icon: ?*const png.Image = null,
 
 /// See setShape().
 shape: ?Shape = null,
@@ -195,6 +205,7 @@ pub fn show(w: *Window) Error!void {
         .parent = parent,
         .limits = limits,
         .is_shaped = w.shape != null and vt.setShape != null,
+        .has_frame = w.has_frame,
     });
     w.handle = h;
     w.system_rect = base.rect;
@@ -203,6 +214,10 @@ pub fn show(w: *Window) Error!void {
     base.redraw();
     for (w.group.children.items) |child| _ = child.send(.show);
     try w.sendShape(h);
+    if (w.kind == .normal) {
+        try w.sendIcon(h);
+        if (w.state != .normal) if (vt.setState) |set| set(app.backend.context, h, w.state);
+    }
     vt.show(app.backend.context, h);
 }
 
@@ -276,6 +291,33 @@ fn naturalLimits(w: *Window) error{OutOfMemory}!platform.SizeLimits {
 pub fn setLimits(w: *Window, limits: platform.SizeLimits) void {
     w.limits = limits;
     if (w.handle) |h| app.backend.vtable.setLimits(app.backend.context, h, limits);
+}
+
+/// Works before the window is shown, too. It is only a wish: a desktop may not have all
+/// of these, and a window that cannot change its size may stay as it is. "state" has what
+/// really happened, at the latest when the program waits for events again. show() brings
+/// back a minimized window.
+pub fn setState(w: *Window, state: platform.State) void {
+    if (w.kind != .normal or w.widget().parent != null) return;
+    const h = w.handle orelse {
+        w.state = state;
+        return;
+    };
+    if (app.backend.vtable.setState) |set| set(app.backend.context, h, state);
+}
+
+/// For the title bar and lists of windows, if the desktop shows any there. 64 by 64 pixels
+/// are a good size. The picture must stay in its place while the window exists. With null it
+/// is default_icon; what is shown already keeps the old one then, if there is none.
+pub fn setIcon(w: *Window, icon: ?*const png.Image) Error!void {
+    w.icon = icon;
+    if (w.handle) |h| if (w.kind == .normal) try w.sendIcon(h);
+}
+
+fn sendIcon(w: *Window, h: platform.Handle) Error!void {
+    const set = app.backend.vtable.setIcon orelse return;
+    const icon = w.icon orelse default_icon orelse return;
+    if (icon.width > 0 and icon.height > 0) try set(app.backend.context, h, icon);
 }
 
 pub fn titleChanged(w: *Window) void {

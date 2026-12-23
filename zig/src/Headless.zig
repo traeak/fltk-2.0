@@ -30,6 +30,10 @@ cursor: platform.Cursor = .default,
 screen_rect: Rectangle = .sized(1920, 1080),
 /// Pixels per unit.
 scale: f32 = 1,
+/// What a window was last asked to be. Post a `state` to make it happen.
+state: platform.State = .normal,
+/// The size of the last icon.
+icon_size: Rectangle = .{},
 /// What setShape() was last called with. The pixels are ours.
 mask: platform.Mask = .{ .width = 0, .height = 0, .pixels = &.{} },
 
@@ -56,6 +60,8 @@ pub fn backend(h: *Headless) platform.Backend {
         .grab = grab,
         .setCursor = setCursor,
         .setShape = setShape,
+        .setState = setState,
+        .setIcon = setIcon,
         .screen = screen,
         .wait = wait,
         .wake = wake,
@@ -104,6 +110,12 @@ fn setShape(context: *anyopaque, _: platform.Handle, mask: platform.Mask) Error!
     const copy = try h.gpa.dupe(bool, mask.pixels);
     h.gpa.free(h.mask.pixels);
     h.mask = .{ .width = mask.width, .height = mask.height, .pixels = copy };
+}
+fn setState(context: *anyopaque, _: platform.Handle, state: platform.State) void {
+    from(context).state = state;
+}
+fn setIcon(context: *anyopaque, _: platform.Handle, icon: *const @import("image.zig").Image) Error!void {
+    from(context).icon_size = .sized(@intCast(icon.width), @intCast(icon.height));
 }
 fn screen(context: *anyopaque, _: i32, _: i32) Rectangle {
     return from(context).screen_rect;

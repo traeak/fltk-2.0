@@ -78,7 +78,10 @@ pub const Options = struct {
     /// setShape() comes before show(). Without a frame, and with a way to leave
     /// pixels out if the system needs to know that before.
     is_shaped: bool = false,
+    has_frame: bool = true,
 };
+
+pub const State = enum { normal, minimized, maximized, fullscreen };
 
 /// Translates between units and what the system has. Going there and back gives the
 /// same, if the scale is not below 1: or else windows would move or grow by themselves.
@@ -163,6 +166,11 @@ pub const VTable = struct {
     /// large as the surface is going to be. Copy it. Null if the system cannot do
     /// that; then the windows are ordinary ones.
     setShape: ?*const fn (*anyopaque, Handle, Mask) Error!void = null,
+    /// May come before show(). It is only a wish; send `state` when it has happened, and when
+    /// the user did it. Null if there is nothing like that.
+    setState: ?*const fn (*anyopaque, Handle, State) void = null,
+    /// For the title bar and lists of windows. Copy it.
+    setIcon: ?*const fn (*anyopaque, Handle, *const @import("image.zig").Image) Error!void = null,
     /// What happens to text that the user drags out of a widget. Null if it cannot
     /// leave the program; app then finds the window below the pointer itself. The
     /// result only counts for `move`.
@@ -206,6 +214,7 @@ pub const Incoming = union(enum) {
     close,
     /// The window now is here, relative to the screen.
     rect: Rectangle,
+    state: State,
     /// This part has to be shown again.
     expose: Rectangle,
     focus_in,

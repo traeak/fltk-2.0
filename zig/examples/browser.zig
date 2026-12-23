@@ -62,6 +62,19 @@ const Numbers = struct {
     const vtable: fltk.Browser.Source.VTable = .{ .children = children, .item = get, .flagsChanged = flagsChanged, .deselectAll = deselectAll };
 };
 
+fn removeTask(w: *fltk.Widget, data: ?*anyopaque) void {
+    const tasks: *fltk.Browser = @ptrCast(@alignCast(data.?));
+    // The button is still in use, so its row goes away later.
+    const line = w.parent.?;
+    fltk.app.addTimeout(0, .{ .function = destroyRow, .data = line }) catch {};
+    status.setText(tasks.items.children.items[tasks.find(w).?.indexes[0]].label) catch {};
+}
+
+fn destroyRow(data: ?*anyopaque) void {
+    const line: *fltk.Group = @ptrCast(@alignCast(data.?));
+    line.widget.destroy();
+}
+
 fn quit(w: *fltk.Widget, _: ?*anyopaque) void {
     w.topWindow().?.hide();
 }
@@ -112,6 +125,24 @@ pub fn main(process: std.process.Init) !void {
     list_card.widget.tooltip = "A @b;million@n; rows that are made up when they are drawn, so that none of them needs any memory of its own";
     list.group.widget.setCallback(report, list);
     try list_card.setLayout(column(&.{grow(list)}), .{});
+
+    const task_card: *fltk.Group = try .create(&tabs.group, .{}, "Ta&sks");
+    const tasks: *fltk.Browser = try .create(task_card, .{}, "");
+    tasks.columns = 42;
+    for ([_][]const u8{ "Water the plants", "Feed the fish", "Polish the stones", "Count the owls" }, 0..) |name, i| {
+        const line: *fltk.Group = try .create(tasks.items, .{}, "");
+        const done: *fltk.Button = try .createCheck(line, .{}, name);
+        _ = done.widget.setState(i == 1);
+        const often: *fltk.Menu = try .create(.choice, line, .{}, "");
+        for ([_][]const u8{ "daily", "weekly", "never" }) |choice| _ = try often.add(choice, null, null);
+        const remove: *fltk.Button = try .create(line, .{}, "Remove");
+        remove.widget.setCallback(removeTask, tasks);
+        try line.setLayout(row(&.{ grow(done), fixed(often), fixed(remove) }), .{});
+    }
+    _ = try fltk.Button.createCheck(tasks.items, .{}, "A widget can also be a row by itself");
+    _ = try tasks.add("And this is only text");
+    tasks.group.widget.setCallback(report, tasks);
+    try task_card.setLayout(column(&.{grow(tasks)}), .{});
 
     const text_card: *fltk.Group = try .create(&tabs.group, .{}, "T&ext");
     const text: *fltk.Input = try .createOutput(text_card, .{}, "");

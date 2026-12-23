@@ -52,7 +52,7 @@ shape_function: ?*const x.ShapeCombineMask = null,
 cursors: std.EnumArray(platform.Cursor, x.Id) = .initFill(0),
 
 /// The rectangle is as the toolkit knows it.
-const Shown = struct { id: x.Id, window: *Window, kind: platform.Kind, rect: Rectangle };
+const Shown = struct { id: x.Id, window: *Window, kind: platform.Kind, rect: Rectangle, mapped: bool = false };
 
 /// Text that arrives, maybe in pieces.
 const Transfer = struct {
@@ -117,6 +117,14 @@ const Atoms = struct {
     _NET_WM_WINDOW_TYPE_POPUP_MENU: x.Atom,
     _NET_WM_WINDOW_TYPE_TOOLTIP: x.Atom,
     _MOTIF_WM_HINTS: x.Atom,
+    WM_CLASS: x.Atom,
+    WM_HINTS: x.Atom,
+    _NET_WM_ICON: x.Atom,
+    _NET_WM_STATE: x.Atom,
+    _NET_WM_STATE_HIDDEN: x.Atom,
+    _NET_WM_STATE_FULLSCREEN: x.Atom,
+    _NET_WM_STATE_MAXIMIZED_VERT: x.Atom,
+    _NET_WM_STATE_MAXIMIZED_HORZ: x.Atom,
 };
 
 pub fn create(gpa: std.mem.Allocator) app.InitError!platform.Backend {
@@ -182,6 +190,8 @@ pub fn create(gpa: std.mem.Allocator) app.InitError!platform.Backend {
         .grab = grab,
         .setCursor = setCursor,
         .setShape = setShape,
+        .setState = setState,
+        .setIcon = setIcon,
         .drag = drag,
         .screen = screenAt,
         .wait = wait,
@@ -236,7 +246,7 @@ fn createWindow(context: *anyopaque, options: platform.Options) Error!platform.H
         .override_redirect = @intFromBool(!managed),
         .event_mask = x.ExposureMask | x.StructureNotifyMask | x.FocusChangeMask | x.KeyPressMask |
             x.KeyReleaseMask | x.ButtonPressMask | x.ButtonReleaseMask | x.EnterWindowMask |
-            x.LeaveWindowMask | x.PointerMotionMask,
+            x.LeaveWindowMask | x.PointerMotionMask | x.PropertyChangeMask,
     };
     const id = x.XCreateWindow(
         b.display,
@@ -267,7 +277,11 @@ fn createWindow(context: *anyopaque, options: platform.Options) Error!platform.H
         .tooltip => b.atoms._NET_WM_WINDOW_TYPE_TOOLTIP,
     };
     if (type_atom) |atom| _ = x.XChangeProperty(b.display, id, b.atoms._NET_WM_WINDOW_TYPE, x.XA_ATOM, 32, 0, &atom, 1);
-    if (options.is_shaped) {
+    b.writeClass(id) catch |err| {
+        destroyWindow(b, @fromBackingInt(@intCast(id)));
+        return err;
+    };
+    if (options.is_shaped or (managed and !options.has_frame)) {
         // Only the second one counts: no decorations.
         const hints = [5]c_long{ 2, 0, 0, 0, 0 };
         _ = x.XChangeProperty(b.display, id, b.atoms._MOTIF_WM_HINTS, b.atoms._MOTIF_WM_HINTS, 32, 0, &hints, hints.len);
@@ -292,7 +306,98 @@ fn destroyWindow(context: *anyopaque, handle: platform.Handle) void {
 }
 
 fn show(context: *anyopaque, handle: platform.Handle) void {
-    _ = x.XMapRaised(from(context).display, @backingInt(handle));
+    const b = from(context);
+    for (b.shown.items) |*s| if (s.id == @backingInt(handle)) {
+        s.mapped = true;
+    };
+    _ = x.XMapRaised(b.display, @backingInt(handle));
+}
+
+/// The name of the program and then its class, each with a zero at the end.
+fn writeClass(b: *X11, id: x.Id) Error!void {
+    const n = app.class.len + 1;
+    const both = try b.gpa.alloc(u8, 2 * n);
+    defer b.gpa.free(both);
+    @memcpy(both[0..n], app.class[0..n]);
+    @memcpy(both[n..], app.class[0..n]);
+    _ = x.XChangeProperty(b.display, id, b.atoms.WM_CLASS, x.XA_STRING, 8, 0, both.ptr, @intCast(both.len));
+}
+
+/// Its longs have 32 bits of a pixel each.
+fn setIcon(context: *anyopaque, handle: platform.Handle, icon: *const @import("image.zig").Image) Error!void {
+    const b = from(context);
+    const count = @as(usize, icon.width) * icon.height;
+    // More than the server takes in one request would end in an error.
+    if (count > 512 * 512 or 4 * (count + 32) > 4 * @max(x.XMaxRequestSize(b.display), x.XExtendedMaxRequestSize(b.display))) return;
+    const data = try b.gpa.alloc(c_ulong, count + 2);
+    defer b.gpa.free(data);
+    data[0] = icon.width;
+    data[1] = icon.height;
+    for (data[2..], 0..) |*v, i| {
+        const p = icon.rgba[4 * i ..][0..4];
+        v.* = @as(c_ulong, p[3]) << 24 | @as(c_ulong, p[0]) << 16 | @as(c_ulong, p[1]) << 8 | p[2];
+    }
+    _ = x.XChangeProperty(b.display, @backingInt(handle), b.atoms._NET_WM_ICON, x.XA_CARDINAL, 32, 0, data.ptr, @intCast(data.len));
+}
+
+fn setState(context: *anyopaque, handle: platform.Handle, state: platform.State) void {
+    const b = from(context);
+    const id = @backingInt(handle);
+    const mapped = for (b.shown.items) |s| {
+        if (s.id == id) break s.mapped;
+    } else return;
+    const a = &b.atoms;
+    if (!mapped) {
+        // The window manager reads this when it is shown.
+        const all = [_]x.Atom{ a._NET_WM_STATE_FULLSCREEN, a._NET_WM_STATE_MAXIMIZED_VERT, a._NET_WM_STATE_MAXIMIZED_HORZ };
+        const wanted = switch (state) {
+            .fullscreen => all[0..1],
+            .maximized => all[1..3],
+            .normal, .minimized => all[0..0],
+        };
+        _ = x.XChangeProperty(b.display, id, a._NET_WM_STATE, x.XA_ATOM, 32, 0, wanted.ptr, @intCast(wanted.len));
+        // It has an initial state, which is an icon or normal.
+        const hints = [9]c_long{ 2, 0, if (state == .minimized) 3 else 1, 0, 0, 0, 0, 0, 0 };
+        _ = x.XChangeProperty(b.display, id, a.WM_HINTS, a.WM_HINTS, 32, 0, &hints, hints.len);
+        return;
+    }
+    if (state == .minimized) {
+        _ = x.XIconifyWindow(b.display, id, x.XDefaultScreen(b.display));
+    } else {
+        // Out of the icon, if it is one.
+        _ = x.XMapRaised(b.display, id);
+        b.askState(id, state == .fullscreen, a._NET_WM_STATE_FULLSCREEN, 0);
+        if (state != .fullscreen) b.askState(id, state == .maximized, a._NET_WM_STATE_MAXIMIZED_VERT, a._NET_WM_STATE_MAXIMIZED_HORZ);
+    }
+    _ = x.XFlush(b.display);
+}
+
+fn askState(b: *X11, id: x.Id, on: bool, first: x.Atom, second: x.Atom) void {
+    var e: x.Event = .{
+        .client = .{
+            .type = x.ClientMessage,
+            .serial = 0,
+            .send_event = 1,
+            .display = b.display,
+            .window = id,
+            .message_type = b.atoms._NET_WM_STATE,
+            .format = 32,
+            // The last one says that it is a program and not a pager.
+            .data = .{ @intFromBool(on), long(first), long(second), 1, 0 },
+        },
+    };
+    _ = x.XSendEvent(b.display, b.root, 0, x.SubstructureNotifyMask | x.SubstructureRedirectMask, &e);
+}
+
+fn stateOf(b: *X11, id: x.Id) platform.State {
+    var buffer: [32]x.Atom = undefined;
+    const all = b.readAtoms(id, b.atoms._NET_WM_STATE, &buffer);
+    const a = &b.atoms;
+    if (std.mem.indexOfScalar(x.Atom, all, a._NET_WM_STATE_HIDDEN) != null) return .minimized;
+    if (std.mem.indexOfScalar(x.Atom, all, a._NET_WM_STATE_FULLSCREEN) != null) return .fullscreen;
+    const high = std.mem.indexOfScalar(x.Atom, all, a._NET_WM_STATE_MAXIMIZED_VERT) != null;
+    const wide = std.mem.indexOfScalar(x.Atom, all, a._NET_WM_STATE_MAXIMIZED_HORZ) != null;
+    return if (high and wide) .maximized else .normal;
 }
 
 fn setShape(context: *anyopaque, handle: platform.Handle, mask: platform.Mask) Error!void {
@@ -458,6 +563,10 @@ fn dispatch(b: *X11, e: *x.Event) void {
                 e.client.data[0] == @as(c_long, @bitCast(b.atoms.WM_DELETE_WINDOW));
             if (!is_close) return b.dispatchDrag(shown, &e.client);
             break :message .close;
+        },
+        x.PropertyNotify => state: {
+            if (e.property.atom != b.atoms._NET_WM_STATE or shown.kind != .normal) return;
+            break :state .{ .state = b.stateOf(shown.id) };
         },
         x.FocusIn, x.FocusOut => focus: {
             // Grabs, for instance by the window manager, are none of our business.
@@ -1326,6 +1435,8 @@ const x = struct {
     const StructureNotifyMask = 1 << 17;
     const FocusChangeMask = 1 << 21;
     const PropertyChangeMask = 1 << 22;
+    const SubstructureNotifyMask = 1 << 19;
+    const SubstructureRedirectMask = 1 << 20;
     const PropertyNewValue = 0;
     const QueuedAlready = 0;
     const CurrentTime = 0;
@@ -1344,6 +1455,7 @@ const x = struct {
     const ZPixmap = 2;
     const XA_PRIMARY = 1;
     const XA_ATOM = 4;
+    const XA_CARDINAL = 6;
     const XA_STRING = 31;
     const USPosition = 1 << 0;
     const PMinSize = 1 << 4;
@@ -1362,6 +1474,7 @@ const x = struct {
     extern fn XCreateWindow(*Display, Id, c_int, c_int, c_uint, c_uint, c_uint, c_int, c_uint, *Visual, c_ulong, *SetWindowAttributes) Id;
     extern fn XDestroyWindow(*Display, Id) c_int;
     extern fn XMapRaised(*Display, Id) c_int;
+    extern fn XIconifyWindow(*Display, Id, c_int) c_int;
     extern fn XGetDefault(*Display, [*:0]const u8, [*:0]const u8) ?[*:0]const u8;
     extern fn XResizeWindow(*Display, Id, c_uint, c_uint) c_int;
     extern fn XMoveResizeWindow(*Display, Id, c_int, c_int, c_uint, c_uint) c_int;

@@ -51,7 +51,7 @@ pub const Item = struct {
 pub const Submenu = struct {
     group: Group,
 
-    const vtable: Widget.VTable = .{ .draw = drawItem, .handle = ignore, .measure = measureItem, .destroy = destroy };
+    const vtable: Widget.VTable = .{ .draw = drawItem, .handle = passOn, .measure = measureItem, .destroy = destroy };
 
     pub fn create(parent: *Group, label: []const u8) Error!*Submenu {
         const s = try app.gpa.create(Submenu);
@@ -79,7 +79,7 @@ pub fn add(group: *Group, path: []const u8) Error!*Item {
     while (std.mem.indexOfScalar(u8, rest, '/')) |slash| : (rest = rest[slash + 1 ..]) {
         const title = rest[0..slash];
         g = for (g.children.items) |w| {
-            if (w.asGroup()) |sub| if (sameTitle(w.label, title)) break sub;
+            if (rowsIn(w)) |sub| if (sameTitle(w.label, title)) break sub;
         } else sub: {
             const new: *Submenu = try .create(g, "");
             errdefer new.group.widget.destroy();
@@ -141,6 +141,27 @@ pub const Divider = struct {
 
 fn ignore(_: *Widget, _: event.Event) bool {
     return false;
+}
+
+/// Only what widgets in the rows of a Browser have to know.
+fn passOn(w: *Widget, e: event.Event) bool {
+    switch (e) {
+        .show, .hide, .activate, .deactivate => for (w.asGroup().?.children.items) |child| {
+            _ = child.send(e);
+        },
+        else => {},
+    }
+    return false;
+}
+
+/// If it only shows something, and the menu or browser does the rest.
+pub fn isPlain(w: *const Widget) bool {
+    return w.vtable.handle == &ignore or w.vtable.handle == &passOn;
+}
+
+/// The group of a Submenu.
+pub fn rowsIn(w: *Widget) ?*Group {
+    return if (isPlain(w)) w.asGroup() else null;
 }
 
 /// How big a widget wants to be in a menu with this style.
