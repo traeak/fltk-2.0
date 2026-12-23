@@ -513,6 +513,10 @@ pub fn setPendingCallback(w: *Widget) void {
     if (pending_callback != w) callPending();
     pending_callback = w;
 }
+/// If the callback of a widget in here is still to come.
+pub fn isCallbackPending(inside: *const Widget) bool {
+    return inside.containsOptional(pending_callback);
+}
 /// True if it was waiting to call back.
 pub fn cancelPendingCallback(w: *Widget) bool {
     if (pending_callback != w) return false;

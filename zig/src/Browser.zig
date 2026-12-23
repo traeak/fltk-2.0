@@ -11,7 +11,8 @@
 //!
 //! Any other widget in "items", such as a Button or a Group with a layout, works as
 //! it does elsewhere. It gets the height that it measures and the width of the rows.
-//! In rows from a source widgets are only drawn.
+//! A source can have widgets that work, too, see Source.Widgets. The browser has only as many
+//! of them as there are rows to be seen.
 
 const std = @import("std");
 const app = @import("app.zig");
@@ -58,6 +59,24 @@ pub const Source = struct {
         /// Deselects all rows, and returns if any was selected. Without it the
         /// browser goes through all of them.
         deselectAll: ?*const fn (*anyopaque) bool = null,
+        /// For rows with widgets that take clicks and keys.
+        widgets: ?*const Widgets = null,
+    };
+
+    /// Makes widgets and fills them for a row. They go on to other rows when the user scrolls.
+    /// `item` still tells if the row is open, selected or hidden, but is not drawn.
+    ///
+    /// The browser owns the widgets. All of these rows are as high as row_height, or else as
+    /// high as the first one measures. In a callback Browser.find() tells the row, and
+    /// rowsChanged() may be called at once.
+    pub const Widgets = struct {
+        /// Adds one widget to the group, such as a Group with a layout.
+        create: *const fn (*anyopaque, *Group) Error!*Widget,
+        /// Sets everything that is different from row to row. Also called after rowsChanged(), so do
+        /// not set a text that is there already, as that moves the cursor.
+        fill: *const fn (*anyopaque, []const u32, *Widget) Error!void,
+        /// Which rows have them. The others show their `item`. Null is for all.
+        has: ?*const fn (*anyopaque, []const u32) bool = null,
     };
 
     fn ignoreFlags(_: *anyopaque, _: []const u32, _: *Widget) void {}
@@ -80,8 +99,9 @@ pub const Reason = enum {
 };
 
 group: Group,
-/// The rows, unless there is a source.
+/// The rows, unless there is a source. Then it has the widgets of the source.
 items: *Group,
+/// Call rowsChanged() after changing this.
 source: ?Source = null,
 /// Call rowsChanged() after setting this. Then rows need not be measured.
 row_height: ?i32 = null,
@@ -101,6 +121,11 @@ toggled: Mark = .{},
 /// The column whose header was clicked last.
 chosen_column: usize = 0,
 heads: Columns = .{},
+/// The widgets of the source.
+pool: std.ArrayList(Pooled) = .empty,
+pool_source: ?Source = null,
+/// What the first of them measures.
+pooled_size: Widget.Size = .{ .w = 0, .h = 0 },
 /// The one with the focus. If only one can be selected, it is this.
 current: ?Mark = null,
 first_visible: ?Mark = null,
@@ -112,6 +137,15 @@ has_boxes: bool = false,
 wanted_in_view: ?Mark = null,
 push: Push = .nothing,
 pushed_box: Mark = .{},
+
+const Pooled = struct {
+    widget: *Widget,
+    /// The row it is for now, if any.
+    mark: ?Mark = null,
+    is_filled: bool = false,
+    /// Only used while placing them.
+    is_seen: bool = false,
+};
 
 const Push = enum { nothing, open_box, select, deselect, column_edge };
 
@@ -142,6 +176,7 @@ fn from(w: *Widget) *Browser {
 fn destroy(w: *Widget) void {
     const b = from(w);
     b.heads.deinit();
+    b.pool.deinit(app.gpa);
     b.group.deinit();
     app.gpa.destroy(b);
 }
@@ -157,6 +192,11 @@ pub fn add(b: *Browser, path: []const u8) Error!*Widget {
 /// Call this when the source has other rows than before, or their looks are
 /// different. Widgets in "items" do it on their own.
 pub fn rowsChanged(b: *Browser) void {
+    for (b.pool.items) |*p| p.is_filled = false;
+    b.measureAgain();
+}
+
+fn measureAgain(b: *Browser) void {
     b.items.widget.relayout();
     b.group.widget.redraw();
 }
@@ -168,7 +208,7 @@ pub fn rowsChanged(b: *Browser) void {
 pub fn setColumns(b: *Browser, columns: []const Column) Error!void {
     try b.heads.set(&b.group, columns, headerClicked, b);
     if (b.push == .column_edge) b.push = .nothing;
-    b.rowsChanged();
+    b.measureAgain();
 }
 
 /// The button above a column, for another style or callback.
@@ -197,7 +237,7 @@ fn showRowTooltip(b: *Browser) Error!void {
     const w = &b.group.widget;
     if (Widget.eventInside(b.area.view)) if (try b.rowAtMouse()) |m| {
         const row = try b.item(m);
-        const place: Rectangle = .init(b.area.view.x, b.area.view.y + m.y - b.area.y, b.area.view.w, try b.rowHeight(row));
+        const place: Rectangle = .init(b.area.view.x, b.area.view.y + m.y - b.area.y, b.area.view.w, try b.rowHeight(&m, row));
         return Tooltip.enter(w, place, row.tooltip);
     };
     Tooltip.enter(w, .{}, "");
@@ -215,12 +255,15 @@ const Rows = struct {
     }
     pub fn uniform(r: Rows) ?i32 {
         const s = r.b.source orelse return null;
-        return if (s.flat) r.b.row_height else null;
+        if (!s.flat) return null;
+        if (r.b.row_height) |h| return h;
+        const kit = s.vtable.widgets orelse return null;
+        return if (kit.has == null) r.b.pooledHeight() else null;
     }
     pub fn row(r: Rows, path: []const u32) Error!walk.Row {
         const w = try r.b.itemAt(path);
         if (!w.visible()) return .{ .height = 0 };
-        return .{ .height = try r.b.rowHeight(w), .open = w.flags.state };
+        return .{ .height = try r.b.rowHeight(&.init(path), w), .open = w.flags.state };
     }
 };
 
@@ -247,8 +290,10 @@ fn itemAt(b: *const Browser, path: []const u32) Error!*Widget {
     return g.children.items[path[path.len - 1]];
 }
 
-fn rowHeight(b: *const Browser, w: *Widget) Error!i32 {
+/// The widget is that of item().
+fn rowHeight(b: *const Browser, m: *const Mark, w: *Widget) Error!i32 {
     if (b.row_height) |h| return h;
+    if (b.isPooled(m)) return b.pooledHeight();
     // From measureRows().
     if (b.source == null and w.rect.h > 0) return w.rect.h;
     return @max(1, (try b.measureRow(w)).h);
@@ -260,13 +305,24 @@ fn measureRow(b: *const Browser, w: *Widget) Error!Widget.Size {
 
 // Widgets that take events
 
+fn hasWidgets(b: *const Browser) bool {
+    return if (b.source) |s| s.vtable.widgets != null else false;
+}
+
 fn isLive(b: *const Browser, w: *const Widget) bool {
     return b.source == null and !item_widgets.isPlain(w);
 }
 
+/// The widget of this row if it takes events. For one from a source it has to be in sight.
+fn liveWidget(b: *const Browser, m: *const Mark) Error!?*Widget {
+    if (b.source != null) return if (b.pooledFor(m)) |p| p.widget else null;
+    const w = try b.item(m.*);
+    return if (b.isLive(w)) w else null;
+}
+
 /// Those that can be seen. All groups around them are at 0, 0 of the browser.
 fn placeLive(b: *Browser) Error!void {
-    if (b.source != null) return;
+    if (b.source != null) return b.placePooled();
     var it = b.first_visible;
     while (it) |m| : (it = try b.next(m)) {
         const y = b.area.view.y + m.y - b.area.y;
@@ -274,28 +330,164 @@ fn placeLive(b: *Browser) Error!void {
         const v = try b.item(m);
         if (!b.isLive(v)) continue;
         const left = b.indent(&m);
-        const r: Rectangle = .init(b.area.view.x - b.area.x + left, y, @max(1, b.area.content.w - left), try b.rowHeight(v));
-        v.layout_damage = v.layout_damage.with(.{ .x = r.x != v.rect.x, .y = r.y != v.rect.y, .w = r.w != v.rect.w, .h = r.h != v.rect.h });
-        v.rect = r;
-        if (!v.layout_damage.any()) continue;
-        try v.layout();
-        v.layout_damage = .{};
+        try placeRow(v, .init(b.area.view.x - b.area.x + left, y, @max(1, b.area.content.w - left), try b.rowHeight(&m, v)));
     }
     // The browser is done with it.
     b.items.widget.layout_damage = .{};
 }
 
+fn placeRow(v: *Widget, r: Rectangle) Error!void {
+    v.layout_damage = v.layout_damage.with(.{ .x = r.x != v.rect.x, .y = r.y != v.rect.y, .w = r.w != v.rect.w, .h = r.h != v.rect.h });
+    v.rect = r;
+    if (!v.layout_damage.any()) return;
+    try v.layout();
+    v.layout_damage = .{};
+}
+
+// Widgets of a source
+
+fn isPooled(b: *const Browser, m: *const Mark) bool {
+    const s = b.source orelse return false;
+    const kit = s.vtable.widgets orelse return false;
+    return if (kit.has) |has| has(s.context, m.path()) else true;
+}
+
+fn pooledHeight(b: *const Browser) i32 {
+    return @max(1, b.pooled_size.h);
+}
+
+fn pooledFor(b: *const Browser, m: *const Mark) ?*Pooled {
+    for (b.pool.items) |*p| if (p.mark) |*mark| if (mark.eql(m)) return p;
+    return null;
+}
+
+/// What the user is busy with stays in its row, also when that is scrolled away.
+fn isBusy(p: *const Pooled) bool {
+    return p.widget.containsOptional(app.focus()) or p.widget.containsOptional(app.pushed()) or app.isCallbackPending(p.widget);
+}
+
+fn takeFromRow(p: *Pooled) void {
+    p.mark = null;
+    p.is_filled = false;
+    // Or else the next row would look as if the mouse was there.
+    p.widget.throwFocus();
+    p.widget.hide();
+}
+
+fn sparePooled(b: *Browser) Error!*Pooled {
+    for (b.pool.items) |*p| if (p.mark == null) return p;
+    const s = b.source.?;
+    try b.pool.ensureUnusedCapacity(app.gpa, 1);
+    const w = try s.vtable.widgets.?.create(s.context, b.items);
+    b.pool.appendAssumeCapacity(.{ .widget = w });
+    w.hide();
+    return &b.pool.items[b.pool.items.len - 1];
+}
+
+fn fillPooled(b: *Browser, p: *Pooled) Error!void {
+    // What was typed there comes first.
+    if (p.is_filled or app.isCallbackPending(p.widget)) return;
+    const s = b.source.?;
+    try s.vtable.widgets.?.fill(s.context, p.mark.?.path(), p.widget);
+    p.is_filled = true;
+}
+
+/// Before rows are measured.
+fn checkPool(b: *Browser) void {
+    const same = if (b.pool_source) |old| if (b.source) |new| old.context == new.context and old.vtable == new.vtable else false else b.source == null;
+    if (!same) {
+        if (b.pool.items.len > 0) b.keepFocus(&b.items.widget);
+        for (b.pool.items) |p| p.widget.destroy();
+        b.pool.clearRetainingCapacity();
+        b.pool_source = b.source;
+    }
+    for (b.pool.items) |*p| if (p.mark) |*m| {
+        if (b.exists(m) and b.isPooled(m)) continue;
+        b.keepFocus(p.widget);
+        takeFromRow(p);
+    };
+}
+
+/// Takes the focus from something whose row is gone. Does not call back, as this may be
+/// while the widgets get their places.
+fn keepFocus(b: *Browser, w: *Widget) void {
+    const f = app.focus() orelse return;
+    if (!w.contains(f)) return;
+    _ = app.cancelPendingCallback(f);
+    app.setFocus(&b.group.widget);
+}
+
+/// All are as high as this one.
+fn measurePooled(b: *Browser, m: *const Mark) Error!void {
+    const p = b.pooledFor(m) orelse spare: {
+        const p = try b.sparePooled();
+        p.mark = m.*;
+        break :spare p;
+    };
+    try b.fillPooled(p);
+    b.pooled_size = try p.widget.measure();
+    if (b.row_height == null) b.area.setLine(b.pooledHeight());
+}
+
+fn placePooled(b: *Browser) Error!void {
+    defer b.items.widget.layout_damage = .{};
+    if (b.source.?.vtable.widgets == null) return;
+    const view = b.area.view;
+    for (b.pool.items) |*p| p.is_seen = false;
+    for ([_]bool{ false, true }) |takes| {
+        var it = b.first_visible;
+        while (it) |m| : (it = try b.next(m)) {
+            const y = view.y + m.y - b.area.y;
+            if (y >= view.bottom()) break;
+            if (!b.isPooled(&m)) continue;
+            const p = b.pooledFor(&m) orelse if (takes) try b.sparePooled() else continue;
+            p.is_seen = true;
+            if (!takes) continue;
+            if (p.mark == null) p.mark = m;
+            try b.fillPooled(p);
+            p.widget.show();
+            const left = b.indent(&m);
+            try placeRow(p.widget, .init(view.x - b.area.x + left, y, @max(1, b.area.content.w - left), try b.rowHeight(&m, try b.item(m))));
+        }
+        if (takes) break;
+        // First all that are free, so that no more are made than needed.
+        for (b.pool.items) |*p| if (p.mark != null and !p.is_seen) {
+            if (!isBusy(p)) {
+                takeFromRow(p);
+                continue;
+            }
+            try b.fillPooled(p);
+            // Where no click gets.
+            try placeRow(p.widget, .init(p.widget.rect.x, -p.widget.rect.h, p.widget.rect.w, p.widget.rect.h));
+        };
+    }
+}
+
+/// Scrolls to the row if its widgets are not there.
+fn wantLive(b: *Browser, m: *const Mark) Error!?*Widget {
+    if (b.isPooled(m)) {
+        if (try walk.locate(b.rowsOf(), m.*)) |here| try b.show(here);
+        try b.layoutNow();
+    }
+    return b.liveWidget(m);
+}
+
+fn layoutNow(b: *Browser) Error!void {
+    const w = &b.group.widget;
+    if (w.layout_damage.any()) try w.layout();
+}
+
 /// The row at the mouse if its widget takes events.
 fn liveAtMouse(b: *const Browser) Error!?Mark {
-    if (b.source != null or !Widget.eventInside(b.area.view)) return null;
+    if (!Widget.eventInside(b.area.view)) return null;
     const m = try b.rowAtMouse() orelse return null;
-    const v = try b.item(m);
-    return if (b.isLive(v) and Widget.eventInside(v.rect)) m else null;
+    const v = try b.liveWidget(&m) orelse return null;
+    return if (Widget.eventInside(v.rect)) m else null;
 }
 
 fn sendToRow(b: *Browser, e: Event) Error!bool {
     const m = try b.liveAtMouse() orelse return false;
-    return (try b.item(m)).send(e);
+    return (try b.liveWidget(&m)).?.send(e);
 }
 
 /// If a widget in a row has the focus.
@@ -308,19 +500,20 @@ fn focusIsInside(b: *const Browser) bool {
 /// the first.
 fn focusCurrent(b: *Browser) Error!void {
     const was_inside = b.focusIsInside();
-    if (try b.currentItem()) |v| if (b.isLive(v)) {
-        if (v.asGroup()) |g| if (!v.containsOptional(app.focus())) {
-            const wanted = if (was_inside) focusedPart(app.focus().?) else null;
-            g.focus_index = if (wanted) |i| (if (i < g.children.items.len) i else null) else null;
+    const part = if (was_inside) focusedPart(app.focus().?) else null;
+    if (try b.currentLive()) |v| {
+        // For others, such as menus, it is what was chosen.
+        if (v.asGroup()) |g| if (v.vtable.handle == &Group.handleWidget and !v.containsOptional(app.focus())) {
+            g.focus_index = if (part) |i| (if (i < g.children.items.len) i else null) else null;
         };
         // Or else "up" would begin at the last one.
         const key = app.current.key;
         app.current.key = .none;
         defer app.current.key = key;
         // It was only placed if it could be seen.
-        if (b.group.widget.layout_damage.any()) try b.group.widget.layout();
+        try b.layoutNow();
         if (v.containsOptional(app.focus()) or v.takeFocus()) return;
-    };
+    }
     if (was_inside) app.setFocus(&b.group.widget);
 }
 
@@ -376,6 +569,11 @@ pub fn currentItem(b: *const Browser) Error!?*Widget {
     return if (b.exists(&m)) try b.item(m) else null;
 }
 
+fn currentLive(b: *Browser) Error!?*Widget {
+    const m = b.current orelse return null;
+    return if (b.exists(&m)) b.wantLive(&m) else null;
+}
+
 /// The first of the rows that are shown.
 pub fn first(b: *const Browser) Error!?Mark {
     return walk.first(b.rowsOf());
@@ -387,8 +585,12 @@ pub fn previous(b: *const Browser, m: Mark) Error!?Mark {
     return walk.previous(b.rowsOf(), m);
 }
 
-/// Where a widget in "items" is.
+/// Which row a widget in "items" is in, or one that the source has made.
 pub fn find(b: *const Browser, w: *const Widget) ?Mark {
+    if (b.source != null) {
+        for (b.pool.items) |p| if (p.widget.contains(w)) return p.mark;
+        return null;
+    }
     var reversed: [walk.max_depth]u32 = undefined;
     var n: usize = 0;
     var at = w;
@@ -476,8 +678,10 @@ pub fn setOpen(b: *Browser, m: Mark, open: bool) Error!bool {
     if (b.source) |s| s.vtable.flagsChanged(s.context, m.path(), w);
     // The focus must not get lost in there.
     if (!open) if (b.current) |c| if (m.contains(&c) and !m.eql(&c)) b.setCurrent(m);
-    if (!open and b.source == null and w.containsOptional(app.focus())) app.setFocus(&b.group.widget);
-    b.rowsChanged();
+    if (!open) if (app.focus()) |f| if (b.items.widget.contains(f)) if (b.find(f)) |inner| {
+        if (m.contains(&inner) and !m.eql(&inner)) app.setFocus(&b.group.widget);
+    };
+    b.measureAgain();
     return true;
 }
 
@@ -523,6 +727,7 @@ fn layout(w: *Widget) Error!void {
     try Widget.layoutDefault(w);
     // Not when only the size or the position changed.
     if (b.items.widget.layout_damage.any()) {
+        b.checkPool();
         b.items.widget.layout_damage = .{};
         try b.measureRows();
         w.redraw();
@@ -566,6 +771,13 @@ fn measureRows(b: *Browser) Error!void {
     };
     if (b.source == null) b.forgetHeights(b.items);
     b.area.setLine(b.row_height orelse @intFromFloat(style.get(.text_size) + style.get(.leading) + 0.5));
+    b.pooled_size = .{ .w = 0, .h = 0 };
+    var has_pooled_size = !measures or !b.hasWidgets();
+    if (rows.uniform() != null and !has_pooled_size) {
+        const one: Mark = .{};
+        if (b.exists(&one) and b.isPooled(&one)) try b.measurePooled(&one);
+        b.extent.w = b.pooled_size.w;
+    }
     if (rows.uniform()) |height| {
         b.extent.h = height * @as(i32, @intCast(rows.children(&.{}) orelse 0));
         return;
@@ -573,7 +785,11 @@ fn measureRows(b: *Browser) Error!void {
     var it = try walk.first(rows);
     while (it) |m| {
         const w = try b.item(m);
-        if (measures) {
+        if (measures and b.isPooled(&m)) {
+            if (!has_pooled_size) try b.measurePooled(&m);
+            has_pooled_size = true;
+            b.extent.w = @max(b.extent.w, b.pooled_size.w + b.indent(&m));
+        } else if (measures) {
             const size = try b.measureRow(w);
             if (b.source == null) {
                 if (w.rect.h != size.h) w.layout_damage.h = true;
@@ -584,7 +800,7 @@ fn measureRows(b: *Browser) Error!void {
         if (b.current) |*c| if (c.eql(&m)) {
             c.y = m.y;
         };
-        b.extent.h = m.y + try b.rowHeight(w);
+        b.extent.h = m.y + try b.rowHeight(&m, w);
         if (m.y <= b.area.y) b.first_visible = m;
         it = try walk.next(rows, m);
     }
@@ -667,12 +883,11 @@ fn handleEvent(b: *Browser, e: Event) Error!bool {
         },
         .shortcut => {
             if (w.reallyVisible() and b.heads.sendShortcut()) return true;
-            if (b.source != null or !w.reallyVisible()) return false;
+            if (!w.reallyVisible()) return false;
             var it = b.first_visible;
             while (it) |m| : (it = try b.next(m)) {
                 if (m.y >= b.area.y + b.area.view.h) break;
-                const v = try b.item(m);
-                if (b.isLive(v) and v.send(e)) return true;
+                if (try b.liveWidget(&m)) |v| if (v.send(e)) return true;
             }
             return false;
         },
@@ -686,7 +901,7 @@ fn handleEvent(b: *Browser, e: Event) Error!bool {
                 return true;
             }
             if (!Widget.eventInside(b.area.view)) return b.area.send(e);
-            if (try b.liveAtMouse()) |m| if ((try b.item(m)).send(e)) {
+            if (try b.liveAtMouse()) |m| if ((try b.liveWidget(&m)).?.send(e)) {
                 if (!b.exists(&m)) return true;
                 // With many the selection is only for clicks beside the widgets.
                 if (b.multiple) b.setCurrent(m) else if (try b.selectOnly(m)) b.tell(.selected);
@@ -801,7 +1016,7 @@ fn handleKey(b: *Browser) Error!bool {
     if (key.character()) |c| {
         // It got the key already, or gets the focus now.
         if (b.focusIsInside()) return false;
-        if (c == ' ') if (try b.currentItem()) |v| if (b.isLive(v) and v.takeFocus()) {
+        if (c == ' ') if (try b.currentLive()) |v| if (v.takeFocus()) {
             return if (app.focus()) |f| f.send(.key) else true;
         };
         if (!b.multiple) return false;
@@ -904,8 +1119,9 @@ fn drawRows(b: *Browser, c: *Canvas) Error!void {
         const y = view.y + m.y - b.area.y;
         if (y >= view.bottom()) break;
         const v = try b.item(m);
-        const h = try b.rowHeight(v);
+        const h = try b.rowHeight(&m, v);
         const left = b.indent(&m);
+        const open = v.flags.state;
         const r: Rectangle = .init(view.x - b.area.x + left, y, width - left, h);
         const is_current = if (b.current) |current| current.eql(&m) else false;
         {
@@ -918,23 +1134,22 @@ fn drawRows(b: *Browser, c: *Canvas) Error!void {
             defer label_text.column_widths = outer;
             label_text.column_widths = b.heads.widths;
             const selected = if (b.multiple) v.flags.selected else is_current;
-            if (b.isLive(v)) {
+            if (try b.liveWidget(&m)) |live| {
                 if (selected) {
                     // Light, as the widgets have their own colors for text.
                     c.color = w.style.get(.color).lerp(w.style.get(.selection_color), 0.25);
                     c.fillRect(r);
                 }
-                v.flags.inactive_r = v.flags.inactive or !w.reallyActive();
+                live.flags.inactive_r = live.flags.inactive or !w.reallyActive();
                 // What is behind it was drawn just now.
-                v.damage = .{ .all = true, .expose = true };
+                live.damage = .{ .all = true, .expose = true };
                 label_text.column_widths = outer;
-                try Group.drawChild(v, c);
+                try Group.drawChild(live, c);
             } else try item_widgets.draw(v, c, r, w.style, .{
                 .selected = selected,
                 .inactive = !w.reallyActive(),
             });
         }
-        const open = v.flags.state;
         if (is_current and w.isFocused()) c.focusRect(.init(@max(r.x, view.x), y, @min(r.right(), view.right()) - @max(r.x, view.x), h));
         b.drawLines(c, &m, .init(view.x - b.area.x, y, left, h), open);
         it = try b.next(m);

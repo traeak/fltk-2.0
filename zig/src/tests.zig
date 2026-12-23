@@ -8027,3 +8027,358 @@ test "a theme in a directory" {
     // Two pixels for each unit.
     try expectEqual(3, fltk.Style.default.get(.box).insets.left);
 }
+
+/// Many rows with a check button, a field and a button that removes the row.
+const Tasks = struct {
+    browser: *fltk.Browser = undefined,
+    names: std.ArrayList(u32) = .empty,
+    done: std.ArrayList(bool) = .empty,
+    typed: std.AutoHashMapUnmanaged(u32, u8) = .empty,
+    stamp: *fltk.Widget,
+    made: u32 = 0,
+    filled: u32 = 0,
+    reports: u32 = 0,
+
+    fn from(context: ?*anyopaque) *Tasks {
+        return @ptrCast(@alignCast(context.?));
+    }
+    fn deinit(t: *Tasks) void {
+        t.names.deinit(testing.allocator);
+        t.done.deinit(testing.allocator);
+        t.typed.deinit(testing.allocator);
+    }
+    fn children(context: *anyopaque, path: []const u32) ?usize {
+        return if (path.len == 0) from(context).names.items.len else null;
+    }
+    fn get(context: *anyopaque, _: []const u32) error{OutOfMemory}!*fltk.Widget {
+        return from(context).stamp;
+    }
+    fn create(context: *anyopaque, g: *fltk.Group) error{OutOfMemory}!*fltk.Widget {
+        const t = from(context);
+        t.made += 1;
+        const line: *fltk.Group = try .create(g, .{}, "");
+        const check: *fltk.Button = try .createCheck(line, .{}, "");
+        check.widget.setCallback(checked, t);
+        const input: *fltk.Input = try .create(line, .{}, "");
+        input.widget.when = .{ .release = true };
+        input.widget.setCallback(edited, t);
+        const remove: *fltk.Button = try .create(line, .{}, "Remove");
+        remove.widget.setCallback(removed, t);
+        try line.setLayout(fltk.layout.row(&.{ fltk.layout.fixed(check), fltk.layout.grow(input), fltk.layout.fixed(remove) }), .{ .border = 0 });
+        return &line.widget;
+    }
+    fn fill(context: *anyopaque, path: []const u32, w: *fltk.Widget) error{OutOfMemory}!void {
+        const t = from(context);
+        t.filled += 1;
+        const parts = w.asGroup().?.children.items;
+        _ = parts[0].setState(t.done.items[path[0]]);
+        var buffer: [20]u8 = undefined;
+        const name = t.names.items[path[0]];
+        try parts[2].copyLabel(std.fmt.bufPrint(&buffer, "Remove {d}", .{name}) catch unreachable);
+        const input: *fltk.Input = @alignCast(@fieldParentPtr("widget", parts[1]));
+        const text: []const u8 = if (t.typed.getPtr(name)) |c| c[0..1] else "";
+        if (!std.mem.eql(u8, text, input.text())) try input.setText(text);
+    }
+    fn row(t: *Tasks, w: *const fltk.Widget) u32 {
+        return t.browser.find(w).?.path()[0];
+    }
+    fn checked(w: *fltk.Widget, data: ?*anyopaque) void {
+        const t = from(data);
+        t.done.items[t.row(w)] = w.flags.state;
+    }
+    fn edited(w: *fltk.Widget, data: ?*anyopaque) void {
+        const t = from(data);
+        t.reports += 1;
+        const input: *fltk.Input = @alignCast(@fieldParentPtr("widget", w));
+        t.typed.put(testing.allocator, t.names.items[t.row(w)], input.text()[0]) catch unreachable;
+    }
+    fn removed(w: *fltk.Widget, data: ?*anyopaque) void {
+        const t = from(data);
+        const i = t.row(w);
+        _ = t.names.orderedRemove(i);
+        _ = t.done.orderedRemove(i);
+        t.browser.rowsChanged();
+    }
+    const vtable: fltk.Browser.Source.VTable = .{ .children = children, .item = get, .widgets = &.{ .create = create, .fill = fill } };
+
+    /// The part of a row that is in sight.
+    fn part(t: *Tasks, name: u32, i: usize) ?*fltk.Widget {
+        for (t.browser.items.children.items) |line| {
+            if (!line.visible()) continue;
+            const mark = t.browser.find(line) orelse continue;
+            if (t.names.items[mark.path()[0]] == name) return line.asGroup().?.children.items[i];
+        }
+        return null;
+    }
+    fn click(t: *Tasks, s: *Setup, name: u32, i: usize) !void {
+        const w = t.part(name, i).?;
+        const line = &w.parent.?.widget;
+        try s.headless.click(t.browser.group.widget.topWindow().?, t.browser.group.widget.rect.x + line.rect.x + w.rect.x + @divTrunc(w.rect.w, 2), t.browser.group.widget.rect.y + line.rect.y + w.rect.y + @divTrunc(w.rect.h, 2));
+        try app.check();
+    }
+};
+
+test "rows of a source with widgets that work" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(320, 220, "test");
+    defer window.destroy();
+    const stamp: *fltk.Item = try .create(&window.group, "row", null);
+    defer stamp.widget.destroy();
+    window.group.remove(&stamp.widget);
+    var t: Tasks = .{ .stamp = &stamp.widget };
+    defer t.deinit();
+    const count = 100_000;
+    for (0..count) |i| {
+        try t.names.append(testing.allocator, @intCast(i));
+        try t.done.append(testing.allocator, false);
+    }
+    const b: *fltk.Browser = try .create(&window.group, .init(10, 10, 300, 200), "");
+    t.browser = b;
+    b.source = .{ .context = &t, .vtable = &Tasks.vtable, .flat = true };
+    try window.show();
+    try s.headless.post(window, .focus_in);
+    try app.check();
+    // As high as they measure, and no more than can be seen.
+    const line = &t.part(0, 0).?.parent.?.widget;
+    const high = (try line.measure()).h;
+    try expectEqual(high, line.rect.h);
+    try expectEqual(high * count, b.area.content.h);
+    try expectEqual(b.area.view.right(), line.rect.right());
+    const shown: u32 = @intCast(@divTrunc(b.area.view.h, high) + 2);
+    try expect(t.made <= shown);
+
+    // Each row has its own state.
+    try t.click(&s, 1, 0);
+    try expect(t.done.items[1] and !t.done.items[0] and !t.done.items[2]);
+    try expectEqual(1, b.current.?.path()[0]);
+    try expect(t.part(1, 0).?.takeFocus());
+    for ([_]fltk.event.Key{ .end, .page_up, .page_up, .home }) |key| try press(&s, window, key, "");
+    try expect(t.part(1, 0).?.flags.state and !t.part(0, 0).?.flags.state);
+    // One for a row that is busy, one that has just lost it.
+    try expect(t.made <= shown + 2);
+    const all_made = t.made;
+
+    // A row may go away in its own callback.
+    try t.click(&s, 1, 2);
+    try expectEqual(count - 1, t.names.items.len);
+    try expect(t.part(1, 0) == null);
+    try expect(!t.part(2, 0).?.flags.state);
+    try expectText("Remove 2", t.part(2, 2).?.label);
+
+    // What is being typed stays in its row when that is scrolled away.
+    try t.click(&s, 2, 1);
+    const field = t.part(2, 1).?;
+    try expect(app.focus() == field);
+    try press(&s, window, @fromBackingInt('x'), "x");
+    try expectEqual(0, t.reports);
+    // Not even now is it lost.
+    b.rowsChanged();
+    try app.check();
+    try wheel(&s, window, 50, 50, 100);
+    try app.check();
+    try expect(t.part(5, 1) == null);
+    try expect(app.focus() == field);
+    try expectEqual(2, t.names.items[b.find(field).?.path()[0]]);
+    for (0..8) |i| if (t.part(@intCast(100 + i), 1)) |w| try expect(w != field);
+    // Reported for the right row.
+    app.setFocus(&b.group.widget);
+    try expectEqual(1, t.reports);
+    try expectEqual('x', t.typed.get(2).?);
+    try app.check();
+    for (0..count) |i| if (t.part(@intCast(i), 1)) |w| {
+        if (i > 400) break;
+        // Still in its row, out of sight.
+        if (i == 2) continue;
+        const input: *fltk.Input = @alignCast(@fieldParentPtr("widget", w));
+        try expectText("", input.text());
+    };
+    try wheel(&s, window, 50, 50, -200);
+    try app.check();
+    const again: *fltk.Input = @alignCast(@fieldParentPtr("widget", t.part(2, 1).?));
+    try expectText("x", again.text());
+
+    // A button that is held stays with its row, and works on that one.
+    const held = t.part(3, 2).?;
+    const y = b.group.widget.rect.y + held.parent.?.widget.rect.y + held.rect.y + 5;
+    const x = b.group.widget.rect.x + held.rect.x + 15;
+    const before = t.names.items.len;
+    try s.headless.post(window, .{ .pointer_move = .{ .x = x, .y = y } });
+    try s.headless.post(window, .{ .button = .{ .at = .{ .x = x, .y = y }, .button = .left, .down = true, .time_ms = 0 } });
+    try app.check();
+    try expect(app.pushed() == held);
+    b.area.scrollBy(0, 50 * high);
+    try app.check();
+    try expectEqual(3, t.names.items[b.find(held).?.path()[0]]);
+    try s.headless.post(window, .{ .button = .{ .at = .{ .x = x, .y = y }, .button = .left, .down = false, .time_ms = 0 } });
+    try app.check();
+    try expectEqual(before - 1, t.names.items.len);
+    try expect(std.mem.indexOfScalar(u32, t.names.items, 3) == null);
+    try press(&s, window, .home, "");
+
+    // The focus alone keeps a row, too.
+    const only_focused = t.part(4, 0).?;
+    try expect(only_focused.takeFocus());
+    try wheel(&s, window, 50, 50, 100);
+    try expect(app.focus() == only_focused and t.part(4, 0) == only_focused);
+    try expect(only_focused.parent.?.widget.rect.bottom() <= 0);
+    try wheel(&s, window, 50, 50, -200);
+    try expect(only_focused.parent.?.widget.rect.y > 0);
+
+    // The arrow keys stay in the column, also where nothing was before.
+    b.setCurrent(.init(&.{0}));
+    try expect(t.part(0, 0).?.takeFocus());
+    for (0..20) |_| try press(&s, window, .down, "");
+    const now = b.current.?.path()[0];
+    try expectEqual(20, now);
+    try expect(app.focus() == t.part(t.names.items[now], 0).?);
+    try press(&s, window, @fromBackingInt(' '), " ");
+    try expect(t.done.items[now]);
+    // Text can be dropped there.
+    const target = t.part(t.names.items[now], 1).?;
+    const row = &target.parent.?.widget;
+    try expect(app.dragOver(window, 10 + row.rect.x + target.rect.x + 5, 10 + row.rect.y + target.rect.y + 5, .text));
+    app.dragLeave();
+
+    // Drawing one of them looks like drawing all.
+    target.redraw();
+    try app.check();
+    const alone = try testing.allocator.dupe(u32, window.surface.pixels);
+    defer testing.allocator.free(alone);
+    window.widget().redraw();
+    try app.check();
+    try testing.expectEqualSlices(u32, alone, window.surface.pixels);
+
+    // Other styles, as from a theme, give all rows another height.
+    const old_size = fltk.Style.default.label_size;
+    fltk.Style.default.label_size = 24;
+    app.restyle();
+    defer fltk.Style.default.label_size = old_size;
+    try app.check();
+    fltk.Style.default.label_size = old_size;
+    const higher = @divExact(b.area.content.h, @as(i32, @intCast(t.names.items.len)));
+    try expect(higher > high);
+    app.restyle();
+    try app.check();
+    try expectEqual(high * @as(i32, @intCast(t.names.items.len)), b.area.content.h);
+
+    // No rows, while one has the focus.
+    try expect(app.focus() != &b.group.widget);
+    t.names.clearRetainingCapacity();
+    t.done.clearRetainingCapacity();
+    b.rowsChanged();
+    try app.check();
+    try expect(app.focus() == &b.group.widget);
+    try expect(t.made <= all_made + 2);
+    // And without the source nothing is left of it.
+    b.source = null;
+    b.rowsChanged();
+    try app.check();
+    try expectEqual(0, b.items.children.items.len);
+    _ = try b.add("text");
+    try app.check();
+    try expect((try b.first()) != null);
+}
+
+/// A tree whose leaves have a check button.
+const Leaves = struct {
+    folder: *fltk.Widget,
+    open: [3]bool = @splat(false),
+    on: [3][4]bool = @splat(@splat(false)),
+
+    fn from(context: *anyopaque) *Leaves {
+        return @ptrCast(@alignCast(context));
+    }
+    fn children(_: *anyopaque, path: []const u32) ?usize {
+        return switch (path.len) {
+            0 => 3,
+            1 => 4,
+            else => null,
+        };
+    }
+    fn get(context: *anyopaque, path: []const u32) error{OutOfMemory}!*fltk.Widget {
+        const l = from(context);
+        l.folder.flags.state = path.len == 1 and l.open[path[0]];
+        return l.folder;
+    }
+    fn flagsChanged(context: *anyopaque, path: []const u32, w: *fltk.Widget) void {
+        if (path.len == 1) from(context).open[path[0]] = w.flags.state;
+    }
+    fn has(_: *anyopaque, path: []const u32) bool {
+        return path.len == 2;
+    }
+    fn create(_: *anyopaque, g: *fltk.Group) error{OutOfMemory}!*fltk.Widget {
+        return &(try fltk.Button.createCheck(g, .{}, "Leaf")).widget;
+    }
+    fn fill(context: *anyopaque, path: []const u32, w: *fltk.Widget) error{OutOfMemory}!void {
+        _ = w.setState(from(context).on[path[0]][path[1]]);
+    }
+};
+
+test "a tree from a source with widgets in some rows" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(200, 300, "test");
+    defer window.destroy();
+    const stamp: *fltk.Item = try .create(&window.group, "Folder", null);
+    defer stamp.widget.destroy();
+    window.group.remove(&stamp.widget);
+    var leaves: Leaves = .{ .folder = &stamp.widget };
+    leaves.on[1][2] = true;
+    const b: *fltk.Browser = try .create(&window.group, .init(0, 0, 200, 300), "");
+    b.source = .{ .context = &leaves, .vtable = &.{
+        .children = Leaves.children,
+        .item = Leaves.get,
+        .flagsChanged = Leaves.flagsChanged,
+        .widgets = &.{ .create = Leaves.create, .fill = Leaves.fill, .has = Leaves.has },
+    } };
+    try window.show();
+    try s.headless.post(window, .focus_in);
+    try app.check();
+    try expectEqual(0, b.items.children.items.len);
+    const closed = b.extent.h;
+    try expect(try b.setOpen(.init(&.{1}), true));
+    try app.check();
+    try expectEqual(4, b.items.children.items.len);
+    const high = b.items.children.items[0].rect.h;
+    try expectEqual(closed + 4 * high, b.extent.h);
+    for (b.items.children.items) |w| {
+        const m = b.find(w).?;
+        try expectEqual(m.path()[1] == 2, w.flags.state);
+        // Next to the lines.
+        try expect(w.rect.x > b.area.view.x);
+    }
+    // Closing takes the focus out.
+    b.setCurrent(.init(&.{1}));
+    try expect(b.group.widget.takeFocus());
+    try press(&s, window, .down, "");
+    try expect(b.items.widget.containsOptional(app.focus()));
+    try expect(try b.setOpen(.init(&.{1}), false));
+    try expect(app.focus() == &b.group.widget);
+    try app.check();
+    for (b.items.children.items) |w| try expect(!w.visible());
+    try expectEqual(closed, b.extent.h);
+}
+
+test "the arrow keys keep what was chosen in a browser row" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(200, 200, "test");
+    defer window.destroy();
+    const b: *fltk.Browser = try .create(&window.group, .init(0, 0, 200, 200), "");
+    const check: *fltk.Button = try .createCheck(b.items, .{}, "Check");
+    const choice: *fltk.Menu = try .create(.choice, b.items, .{}, "");
+    for ([_][]const u8{ "One", "Two", "Three" }) |name| _ = try choice.add(name, null, null);
+    choice.setValue(2);
+    try window.show();
+    try s.headless.post(window, .focus_in);
+    try app.check();
+    b.setCurrent(.init(&.{0}));
+    try expect(check.widget.takeFocus());
+    try press(&s, window, .down, "");
+    try expect(app.focus() == choice.widget());
+    try expectEqual(2, choice.value());
+}

@@ -292,6 +292,26 @@ The up and down keys go from row to row and stay with the same widget in it.
 `browser.find(widget)` tells which row a widget is in. A callback must not destroy its own
 row at once; see examples/browser.zig.
 
+Rows from a source can have widgets, too. Set `widgets` in the `VTable` of the source to two functions: `create`
+makes the widgets of a row, and `fill` sets them to what is in a certain row. The browser only makes
+as many as can be seen, and fills them again for other rows when the user scrolls, so that 100000 rows need no more
+than 10. What the user is busy with stays in its row until that is done:
+
+```zig
+fn create(_: *anyopaque, group: *fltk.Group) error{OutOfMemory}!*fltk.Widget {
+    const done: *fltk.Button = try .createCheck(group, .{}, "");
+    done.widget.setCallback(changed, null); // Uses browser.find(widget).
+    return &done.widget;
+}
+fn fill(_: *anyopaque, path: []const u32, w: *fltk.Widget) error{OutOfMemory}!void {
+    w.setLabel(tasks[path[0]].name);
+    _ = w.setState(tasks[path[0]].done);
+}
+```
+
+These rows all have the same height, and `has` tells which rows have widgets if not all of them do. Here a callback
+may remove its own row and call `rowsChanged()`.
+
 ## Tables
 
 A `Table` has no widgets in it. It asks the program for the number of rows, and for the text and look of a
@@ -545,7 +565,7 @@ other programs go away. Set your own handler after `fltk.init` to see them.
 - Images other than PNG, GIF and JPEG, such as BMP and XPM; moving GIFs, which stay at their
   first frame; and SharedImage.
 - The choosers of the system, such as the one of Windows.
-- Widgets that take clicks in rows of a Browser that come from a `source`.
+- Widgets of different heights in rows of a Browser that come from a `source`, and widgets in the cells of a Table.
 - With the X11 backend, copying or dragging more than the X server takes in one request (it depends on the server,
   often 16 MB) to other programs. Pasting and dropping has no such limit.
 - Showing what is being composed with an input method within the text field. It is in a window of the

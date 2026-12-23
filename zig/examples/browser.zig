@@ -3,7 +3,7 @@
 // Licensed under the FLTK Library License (GNU LGPL v2 with exceptions);
 // see COPYING at the top of the repository.
 
-//! Cards with tabs: a tree, a list with a million rows, and text to copy.
+//! Cards with tabs: a tree, a list with a million rows, rows with widgets, and text to copy.
 
 const std = @import("std");
 const fltk = @import("fltk");
@@ -60,6 +60,68 @@ const Numbers = struct {
         return any;
     }
     const vtable: fltk.Browser.Source.VTable = .{ .children = children, .item = get, .flagsChanged = flagsChanged, .deselectAll = deselectAll };
+};
+
+/// Rows with widgets. There are only as many of them as can be seen.
+const Parcels = struct {
+    browser: *fltk.Browser,
+    /// Not drawn, as all rows have widgets.
+    item: *fltk.Widget,
+    list: std.ArrayList(Parcel) = .empty,
+
+    const Parcel = struct { number: u32, is_sent: bool = false, way: u8 = 0 };
+    const count = 100_000;
+
+    fn from(context: ?*anyopaque) *Parcels {
+        return @ptrCast(@alignCast(context.?));
+    }
+    fn children(context: *anyopaque, path: []const u32) ?usize {
+        return if (path.len == 0) from(context).list.items.len else null;
+    }
+    fn get(context: *anyopaque, _: []const u32) error{OutOfMemory}!*fltk.Widget {
+        return from(context).item;
+    }
+    fn create(context: *anyopaque, group: *fltk.Group) error{OutOfMemory}!*fltk.Widget {
+        const line: *fltk.Group = try .create(group, .{}, "");
+        const sent: *fltk.Button = try .createCheck(line, .{}, "");
+        sent.widget.setCallback(send, context);
+        const way: *fltk.Menu = try .create(.choice, line, .{}, "");
+        for ([_][]const u8{ "by train", "by ship", "by bicycle" }) |name| _ = try way.add(name, null, .{ .function = chooseWay, .data = context });
+        const remove: *fltk.Button = try .create(line, .{}, "Remove");
+        remove.widget.setCallback(removeParcel, context);
+        try line.setLayout(row(&.{ grow(sent), fixed(way), fixed(remove) }), .{});
+        return &line.widget;
+    }
+    fn fill(context: *anyopaque, path: []const u32, w: *fltk.Widget) error{OutOfMemory}!void {
+        const parcel = from(context).list.items[path[0]];
+        const parts = w.asGroup().?.children.items;
+        var text: [40]u8 = undefined;
+        try parts[0].copyLabel(std.fmt.bufPrint(&text, "Parcel {d}", .{parcel.number}) catch unreachable);
+        _ = parts[0].setState(parcel.is_sent);
+        const way: *fltk.Menu = @alignCast(@fieldParentPtr("group", parts[1].asGroup().?));
+        way.setValue(parcel.way);
+    }
+
+    fn at(p: *Parcels, w: *fltk.Widget) u32 {
+        return p.browser.find(w).?.path()[0];
+    }
+    fn send(w: *fltk.Widget, data: ?*anyopaque) void {
+        const p = from(data);
+        p.list.items[p.at(w)].is_sent = w.flags.state;
+    }
+    fn chooseWay(item: *fltk.Widget, data: ?*anyopaque) void {
+        const p = from(data);
+        const menu = item.parent.?;
+        p.list.items[p.at(item)].way = @intCast(menu.find(item).?);
+    }
+    fn removeParcel(w: *fltk.Widget, data: ?*anyopaque) void {
+        const p = from(data);
+        const parcel = p.list.orderedRemove(p.at(w));
+        p.browser.rowsChanged();
+        var text: [40]u8 = undefined;
+        status.setText(std.fmt.bufPrint(&text, "removed parcel {d}", .{parcel.number}) catch unreachable) catch {};
+    }
+    const vtable: fltk.Browser.Source.VTable = .{ .children = children, .item = get, .widgets = &.{ .create = create, .fill = fill } };
 };
 
 fn removeTask(w: *fltk.Widget, data: ?*anyopaque) void {
@@ -143,6 +205,14 @@ pub fn main(process: std.process.Init) !void {
     _ = try tasks.add("And this is only text");
     tasks.group.widget.setCallback(report, tasks);
     try task_card.setLayout(column(&.{grow(tasks)}), .{});
+
+    const parcel_card: *fltk.Group = try .create(&tabs.group, .{}, "&Parcels");
+    var parcels: Parcels = .{ .browser = try .create(parcel_card, .{}, ""), .item = &pattern.widget };
+    defer parcels.list.deinit(process.gpa);
+    try parcels.list.ensureTotalCapacity(process.gpa, Parcels.count);
+    for (0..Parcels.count) |i| parcels.list.appendAssumeCapacity(.{ .number = @intCast(i + 1), .way = @intCast(i % 3) });
+    parcels.browser.source = .{ .context = &parcels, .vtable = &Parcels.vtable, .flat = true };
+    try parcel_card.setLayout(column(&.{grow(parcels.browser)}), .{});
 
     const text_card: *fltk.Group = try .create(&tabs.group, .{}, "T&ext");
     const text: *fltk.Input = try .createOutput(text_card, .{}, "");
