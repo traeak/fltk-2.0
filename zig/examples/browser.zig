@@ -82,6 +82,7 @@ pub fn main(process: std.process.Init) !void {
         "Something without children",
     }) |path| _ = try tree.add(path);
     tree.group.widget.setCallback(report, tree);
+    tree.items.children.items[1].tooltip = "They can move";
     try tree.reveal(.init(&.{ 0, 0, 1 }));
     _ = try tree.setOpen(.init(&.{1}), true);
     _ = try tree.selectOnly(.init(&.{ 0, 0, 1 }));
@@ -107,6 +108,8 @@ pub fn main(process: std.process.Init) !void {
         .{ .label = "Kind", .width = 45 },
     });
     list.multiple = true;
+    list.header(1).?.widget.tooltip = "The number multiplied by itself.\nDrag the edges to change the @b;width@n; of a column.";
+    list_card.widget.tooltip = "A @b;million@n; rows that are made up when they are drawn, so that none of them needs any memory of its own";
     list.group.widget.setCallback(report, list);
     try list_card.setLayout(column(&.{grow(list)}), .{});
 

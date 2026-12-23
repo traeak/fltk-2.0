@@ -15,6 +15,7 @@ const Canvas = @import("Canvas.zig");
 const Group = @import("Group.zig");
 const Popup = @import("Popup.zig");
 const Style = @import("Style.zig");
+const Tooltip = @import("Tooltip.zig");
 const Widget = @import("Widget.zig");
 const boxes = @import("boxes.zig");
 const items = @import("items.zig");
@@ -337,6 +338,10 @@ fn handleBar(m: *Menu, e: Event) bool {
             if (e != .leave) app.setBelowMouse(m.widget());
             if (now != m.hovered) m.widget().redrawFor(.{ .highlight = true });
             m.hovered = now;
+            if (e != .leave) {
+                const hint = if (now) |i| m.group.children.items[i].tooltip else "";
+                Tooltip.enter(m.widget(), if (now) |i| m.barItem(i) else .{}, hint);
+            }
             return true;
         },
         .push => {

@@ -26,6 +26,7 @@ presented: Rectangle = .{},
 present_count: usize = 0,
 clipboards: std.EnumArray(event.Clipboard, std.ArrayList(u8)) = .initFill(.empty),
 grabbed: bool = false,
+cursor: platform.Cursor = .default,
 screen_rect: Rectangle = .sized(1920, 1080),
 
 const Posted = struct { window: *Window, incoming: platform.Incoming };
@@ -48,6 +49,7 @@ pub fn backend(h: *Headless) platform.Backend {
         .setClipboard = setClipboard,
         .requestClipboard = requestClipboard,
         .grab = grab,
+        .setCursor = setCursor,
         .screen = screen,
         .wait = wait,
         .wake = wake,
@@ -86,6 +88,9 @@ fn requestClipboard(context: *anyopaque, which: event.Clipboard) void {
 }
 fn grab(context: *anyopaque, handle: ?platform.Handle) void {
     from(context).grabbed = handle != null;
+}
+fn setCursor(context: *anyopaque, _: platform.Handle, cursor: platform.Cursor) void {
+    from(context).cursor = cursor;
 }
 fn screen(context: *anyopaque, _: i32, _: i32) Rectangle {
     return from(context).screen_rect;

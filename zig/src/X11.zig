@@ -36,6 +36,9 @@ incoming_active: bool = false,
 /// Which keys are down, to tell when one repeats.
 keys_down: std.StaticBitSet(256) = .empty,
 
+/// Made when they are first needed.
+cursors: std.EnumArray(platform.Cursor, x.Id) = .initFill(0),
+
 const Shown = struct { id: x.Id, window: *Window, kind: platform.Kind };
 
 const Atoms = struct {
@@ -112,6 +115,7 @@ pub fn create(gpa: std.mem.Allocator) app.InitError!platform.Backend {
         .setClipboard = setClipboard,
         .requestClipboard = requestClipboard,
         .grab = grab,
+        .setCursor = setCursor,
         .screen = screenAt,
         .wait = wait,
         .wake = wake,
@@ -483,6 +487,84 @@ fn grab(context: *anyopaque, handle: ?platform.Handle) void {
     _ = x.XFlush(b.display);
 }
 
+fn setCursor(context: *anyopaque, handle: platform.Handle, cursor: platform.Cursor) void {
+    const b = from(context);
+    const kept = b.cursors.getPtr(cursor);
+    if (kept.* == 0 and cursor != .default) kept.* = b.makeCursor(cursor);
+    // Zero stands for that of the parent.
+    _ = x.XDefineCursor(b.display, @backingInt(handle), kept.*);
+    _ = x.XFlush(b.display);
+}
+
+fn makeCursor(b: *X11, cursor: platform.Cursor) x.Id {
+    // The names are those in X11/cursorfont.h. Themes replace them.
+    const shape: c_uint = switch (cursor) {
+        .default => return 0,
+        .arrow => 68, // left_ptr
+        .cross => 130, // tcross
+        .wait => 150, // watch
+        .insert => 152, // xterm
+        .hand => 60, // hand2
+        .help => 92, // question_arrow
+        .move => 52, // fleur
+        .ns => 116, // sb_v_double_arrow
+        .we => 108, // sb_h_double_arrow
+        .nwse => return b.drawnCursor(&CursorPicture.nwse),
+        .nesw => return b.drawnCursor(&CursorPicture.nesw),
+        .no => return b.drawnCursor(&CursorPicture.no),
+        .none => return b.drawnCursor(&CursorPicture.none),
+    };
+    return x.XCreateFontCursor(b.display, shape);
+}
+
+fn drawnCursor(b: *X11, picture: *const CursorPicture) x.Id {
+    const bits = x.XCreateBitmapFromData(b.display, b.root, &picture.bits, 16, 16);
+    defer _ = x.XFreePixmap(b.display, bits);
+    const mask = x.XCreateBitmapFromData(b.display, b.root, &picture.mask, 16, 16);
+    defer _ = x.XFreePixmap(b.display, mask);
+    const black: x.Color = .{ .red = 0, .green = 0, .blue = 0 };
+    const white: x.Color = .{ .red = 0xffff, .green = 0xffff, .blue = 0xffff };
+    return x.XCreatePixmapCursor(b.display, bits, mask, &black, &white, 8, 8);
+}
+
+/// 16 by 16 pixels. There are no such cursors in the font.
+const CursorPicture = struct {
+    bits: [32]u8,
+    mask: [32]u8,
+
+    const none: CursorPicture = .{ .bits = @splat(0), .mask = @splat(0) };
+    const nwse: CursorPicture = .{
+        .bits = .{
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x78, 0x00, 0x38, 0x00, 0x78, 0x00, 0xe8, 0x00, 0xc0, 0x01,
+            0x80, 0x03, 0x00, 0x17, 0x00, 0x1e, 0x00, 0x1c, 0x00, 0x1e, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        },
+        .mask = .{
+            0x00, 0x00, 0x00, 0x00, 0xfc, 0x00, 0xfc, 0x00, 0x7c, 0x00, 0xfc, 0x00, 0xfc, 0x01, 0xec, 0x03,
+            0xc0, 0x37, 0x80, 0x3f, 0x00, 0x3f, 0x00, 0x3e, 0x00, 0x3f, 0x00, 0x3f, 0x00, 0x00, 0x00, 0x00,
+        },
+    };
+    const nesw: CursorPicture = .{
+        .bits = .{
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1e, 0x00, 0x1c, 0x00, 0x1e, 0x00, 0x17, 0x80, 0x03,
+            0xc0, 0x01, 0xe8, 0x00, 0x78, 0x00, 0x38, 0x00, 0x78, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        },
+        .mask = .{
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x3f, 0x00, 0x3f, 0x00, 0x3e, 0x00, 0x3f, 0x80, 0x3f, 0xc0, 0x37,
+            0xec, 0x03, 0xfc, 0x01, 0xfc, 0x00, 0x7c, 0x00, 0xfc, 0x00, 0xfc, 0x00, 0x00, 0x00, 0x00, 0x00,
+        },
+    };
+    const no: CursorPicture = .{
+        .bits = .{
+            0x00, 0x00, 0xc0, 0x03, 0xf0, 0x0f, 0x38, 0x1c, 0x3c, 0x30, 0x7c, 0x30, 0xe6, 0x60, 0xc6, 0x61,
+            0x86, 0x63, 0x06, 0x67, 0x0c, 0x3e, 0x0c, 0x3c, 0x38, 0x1c, 0xf0, 0x0f, 0xc0, 0x03, 0x00, 0x00,
+        },
+        .mask = .{
+            0xc0, 0x03, 0xf0, 0x0f, 0xf8, 0x1f, 0xfc, 0x3f, 0x7e, 0x7c, 0xfe, 0x78, 0xff, 0xf1, 0xef, 0xf3,
+            0xcf, 0xf7, 0x8f, 0xff, 0x1e, 0x7f, 0x3e, 0x7e, 0xfc, 0x3f, 0xf8, 0x1f, 0xf0, 0x0f, 0xc0, 0x03,
+        },
+    };
+};
+
 /// All monitors together: telling them apart takes another library.
 fn screenAt(context: *anyopaque, _: i32, _: i32) Rectangle {
     const b = from(context);
@@ -575,6 +657,7 @@ const x = struct {
     const Display = opaque {};
     const Image = opaque {};
     const GC = *opaque {};
+    const Color = extern struct { pixel: c_ulong = 0, red: c_ushort, green: c_ushort, blue: c_ushort, flags: u8 = 0, pad: u8 = 0 };
     const Visual = extern struct {
         ext_data: ?*anyopaque,
         visualid: c_ulong,
@@ -904,6 +987,11 @@ const x = struct {
     extern fn XNextEvent(*Display, *Event) c_int;
     extern fn XCheckTypedWindowEvent(*Display, Id, c_int, *Event) Bool;
     extern fn XRefreshKeyboardMapping(*MappingEvent) c_int;
+    extern fn XCreateFontCursor(*Display, c_uint) Id;
+    extern fn XCreatePixmapCursor(*Display, Id, Id, *const Color, *const Color, c_uint, c_uint) Id;
+    extern fn XCreateBitmapFromData(*Display, Id, [*]const u8, c_uint, c_uint) Id;
+    extern fn XFreePixmap(*Display, Id) c_int;
+    extern fn XDefineCursor(*Display, Id, Id) c_int;
     extern fn XQueryKeymap(*Display, *[32]u8) c_int;
     extern fn XLookupString(*KeyEvent, [*]u8, c_int, *KeySym, ?*anyopaque) c_int;
     extern fn XkbKeycodeToKeysym(*Display, u8, c_uint, c_uint) KeySym;

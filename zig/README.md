@@ -107,7 +107,7 @@ other programs go away. Set your own handler after `fltk.init` to see them.
   output field), ValueInput, Slider, Scrollbar, ProgressBar, Browser and Menu,
   which is a menu bar, a choice, a menu button or a context menu.
 - Widgets in the rows of a Browser that take clicks. `setColumns` gives it columns
-  and a header, but the mouse cursor does not change at the edges of the header.
+  and a header.
 - Dragging the content of a ScrollGroup with alt and the mouse. As in FLTK 2 it
   does not follow the focus; `reveal` scrolls to a widget.
 - Titles of popup menus, and opening the menu bar by tapping alt.
@@ -119,7 +119,9 @@ other programs go away. Set your own handler after `fltk.init` to see them.
 - Watching file descriptors and idle callbacks in the event loop.
 - WM_CLASS, input methods and dead keys with the X11 backend.
 - Showing input methods next to the text cursor with SDL 3.
-- Drag and drop, cursors, icons, high DPI scaling, tooltips.
+- Drag and drop, icons, high DPI scaling.
+- Pictures as mouse cursors: there are only those in `platform.Cursor`. Tooltips for
+  the items of an open menu.
 - Text shaping, and falling back to other fonts for missing characters.
 - The shadow, rounded, oval and diamond boxes.
 

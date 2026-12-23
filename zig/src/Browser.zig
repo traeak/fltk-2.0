@@ -18,6 +18,7 @@ const Group = @import("Group.zig");
 const ScrollArea = @import("ScrollArea.zig");
 const Scrollbar = @import("Scrollbar.zig");
 const Style = @import("Style.zig");
+const Tooltip = @import("Tooltip.zig");
 const Widget = @import("Widget.zig");
 const boxes = @import("boxes.zig");
 const item_widgets = @import("items.zig");
@@ -348,6 +349,21 @@ fn onHeader(b: *const Browser) bool {
     var seen = b.header_area;
     seen.w = b.area.view.w;
     return Widget.eventInside(seen);
+}
+
+fn setEdgeCursor(b: *Browser) void {
+    b.group.widget.cursor = if (b.onHeader() and b.edgeAtMouse() != null) .we else null;
+}
+
+/// That of the item, or else that of the browser.
+fn showRowTooltip(b: *Browser) Error!void {
+    const w = &b.group.widget;
+    if (Widget.eventInside(b.area.view)) if (try b.rowAtMouse()) |m| {
+        const row = try b.item(m);
+        const place: Rectangle = .init(b.area.view.x, b.area.view.y + m.y - b.area.y, b.area.view.w, try b.rowHeight(row));
+        return Tooltip.enter(w, place, row.tooltip);
+    };
+    Tooltip.enter(w, .{}, "");
 }
 
 fn sendToHeader(b: *Browser, e: Event) bool {
@@ -702,8 +718,13 @@ fn handleEvent(b: *Browser, e: Event) Error!bool {
             return true;
         },
         .focus_change => return true,
-        .enter, .move => return b.area.send(e) or
-            (b.onHeader() and b.sendToHeader(e)) or Widget.handleDefault(w, e),
+        .enter, .move => {
+            b.setEdgeCursor();
+            if (b.area.send(e) or (b.onHeader() and b.sendToHeader(e))) return true;
+            _ = Widget.handleDefault(w, e);
+            try b.showRowTooltip();
+            return true;
+        },
         .shortcut => {
             for (b.placed) |p| if (p.button) |button| {
                 if (w.reallyVisible() and button.widget.send(e)) return true;
@@ -789,7 +810,7 @@ fn released(b: *Browser) Error!void {
     const was = b.push;
     b.push = .nothing;
     b.group.widget.redraw();
-    if (was == .column_edge) return;
+    if (was == .column_edge) return b.setEdgeCursor();
     if (was == .open_box) {
         const m = b.pushed_box;
         app.current.is_click = false;

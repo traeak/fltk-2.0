@@ -1929,3 +1929,165 @@ test "the header of a browser" {
     try single(&s, window, left + 40, y, .{});
     try expectEqual(0, window.group.children.items.len);
 }
+
+test "the mouse pointer" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(300, 300, "test");
+    defer window.destroy();
+    const field: *fltk.Input = try .create(&window.group, .init(0, 0, 100, 20), "");
+    const b: *fltk.Browser = try .create(&window.group, .init(0, 100, 300, 200), "");
+    _ = try b.add("row");
+    try b.setColumns(&.{ .{ .label = "A", .width = 100 }, .{ .label = "B", .width = 100 } });
+    try window.show();
+    try app.check();
+    const cursor = &s.headless.cursor;
+    try moveTo(&s, window, 200, 50);
+    try expectEqual(.default, cursor.*);
+    try moveTo(&s, window, 50, 10);
+    try expectEqual(.insert, cursor.*);
+    // It stays while the button is held.
+    try mouse(&s, window, 50, 10, true);
+    try moveTo(&s, window, 200, 50);
+    try expectEqual(.insert, cursor.*);
+    try mouse(&s, window, 200, 50, false);
+    try moveTo(&s, window, 201, 50);
+    try expectEqual(.default, cursor.*);
+    field.widget.deactivate();
+    try moveTo(&s, window, 50, 10);
+    try expectEqual(.default, cursor.*);
+
+    const y = b.group.widget.rect.y + b.header_area.y + 5;
+    const edge = b.area.view.x + 100;
+    try moveTo(&s, window, edge, y);
+    try expectEqual(.we, cursor.*);
+    try moveTo(&s, window, edge + 30, y);
+    try expectEqual(.default, cursor.*);
+    try moveTo(&s, window, edge, y);
+    try mouse(&s, window, edge, y, true);
+    try moveTo(&s, window, edge + 20, y + 80);
+    try expectEqual(.we, cursor.*);
+    try mouse(&s, window, edge + 20, y + 80, false);
+    try expectEqual(.default, cursor.*);
+
+    // Inherited, and set while nothing moves.
+    window.widget().setCursor(.cross);
+    try expectEqual(.cross, cursor.*);
+    app.setCursor(.wait);
+    try expectEqual(.wait, cursor.*);
+    app.setCursor(null);
+    try expectEqual(.cross, cursor.*);
+    // The system may have shown another one outside.
+    try s.headless.post(window, .pointer_leave);
+    try app.check();
+    cursor.* = .default;
+    try moveTo(&s, window, 200, 50);
+    try expectEqual(.cross, cursor.*);
+}
+
+fn tipText() ?[]const u8 {
+    return if (fltk.Tooltip.shown()) |window| window.widget().label else null;
+}
+
+test "tooltips" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const saved = fltk.Tooltip.delay;
+    defer fltk.Tooltip.delay = saved;
+    fltk.Tooltip.delay = 0.15;
+    const window: *fltk.Window = try .create(300, 300, "test");
+    defer window.destroy();
+    const g: *fltk.Group = try .create(&window.group, .init(0, 0, 200, 100), "");
+    g.widget.tooltip = "group";
+    const one: *fltk.Button = try .create(g, .init(0, 0, 100, 20), "one");
+    one.widget.tooltip = "a@b;b";
+    _ = try fltk.Button.create(g, .init(0, 40, 100, 20), "two");
+    try window.show();
+    try app.check();
+    // Only after a while.
+    try moveTo(&s, window, 10, 10);
+    try expectEqual(null, fltk.Tooltip.shown());
+    try app.wait(1);
+    try expectText("a@b;b", tipText().?);
+    const tip = fltk.Tooltip.shown().?;
+    const r = tip.widget().rect;
+    try expect(r.y >= window.widget().rect.y + 20 and r.w > 10 and r.w < 60);
+    try expectEqual(0xffffe1, tip.surface.at(2, 2));
+    // The next one at once. This has none, so that of the group is used.
+    try moveTo(&s, window, 10, 50);
+    try expectText("group", tipText().?);
+    // A click hides it until the mouse is elsewhere.
+    try mouse(&s, window, 10, 50, true);
+    try expectEqual(null, fltk.Tooltip.shown());
+    try mouse(&s, window, 10, 50, false);
+    try moveTo(&s, window, 12, 50);
+    try app.wait(0.25);
+    try expectEqual(null, fltk.Tooltip.shown());
+    try moveTo(&s, window, 250, 200);
+    fltk.Tooltip.delay = 0;
+    try moveTo(&s, window, 10, 10);
+    try expect(fltk.Tooltip.shown() != null);
+    // Long ones become several lines, and it stays on the screen.
+    s.headless.screen_rect = .sized(320, 60);
+    try moveTo(&s, window, 250, 200);
+    try expectEqual(null, fltk.Tooltip.shown());
+    one.widget.tooltip = "many words many words many words many words many words many words many words many words many words many words many words many words many words many words many words many words many words many words many words many words";
+    s.headless.screen_rect = .sized(500, 400);
+    try moveTo(&s, window, 99, 19);
+    const long = fltk.Tooltip.shown().?.widget().rect;
+    try expect(long.w <= 407 and long.h > 30 and long.right() <= 500);
+    // Taking away the widget, or the window.
+    one.widget.destroy();
+    try expectEqual(null, fltk.Tooltip.shown());
+    try moveTo(&s, window, 10, 50);
+    try expect(fltk.Tooltip.shown() != null);
+    window.hide();
+    try expectEqual(null, fltk.Tooltip.shown());
+    try expectEqual(0, app.windows.items.len);
+}
+
+test "tooltips of parts of widgets" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const saved = fltk.Tooltip.delay;
+    defer fltk.Tooltip.delay = saved;
+    fltk.Tooltip.delay = 0;
+    const window: *fltk.Window = try .create(300, 300, "test");
+    defer window.destroy();
+    const bar: *fltk.Menu = try .create(.bar, &window.group, .init(0, 0, 300, 24), "");
+    _ = try bar.add("File/Open", null, null);
+    _ = try bar.add("Edit/Copy", null, null);
+    bar.group.children.items[1].tooltip = "edit";
+    const t: *fltk.TabGroup = try .create(&window.group, .init(0, 30, 300, 120));
+    const card: *fltk.Group = try .create(&t.group, .{}, "Card");
+    card.widget.tooltip = "card";
+    const b: *fltk.Browser = try .create(&window.group, .init(0, 160, 300, 140), "");
+    b.row_height = 20;
+    b.group.widget.tooltip = "browser";
+    (try b.add("a")).tooltip = "first";
+    _ = try b.add("b");
+    try b.setColumns(&.{.{ .label = "A", .width = 100 }});
+    b.header(0).?.widget.tooltip = "header";
+    try window.show();
+    try app.check();
+    const title = bar.barItem(1);
+    try moveTo(&s, window, title.x + 5, 10);
+    try expectText("edit", tipText().?);
+    try moveTo(&s, window, bar.barItem(0).x + 5, 10);
+    try expectEqual(null, fltk.Tooltip.shown());
+    try moveTo(&s, window, 12, 42);
+    try expectText("card", tipText().?);
+    try moveTo(&s, window, 50, 160 + b.header_area.y + 5);
+    try expectText("header", tipText().?);
+    const top = 160 + b.area.view.y;
+    try moveTo(&s, window, 50, top + 5);
+    try expectText("first", tipText().?);
+    try expect(fltk.Tooltip.shown().?.widget().rect.y >= window.widget().rect.y + top + 20);
+    try moveTo(&s, window, 50, top + 25);
+    try expectText("browser", tipText().?);
+    try press(&s, window, .escape, "");
+    try expectEqual(null, fltk.Tooltip.shown());
+}

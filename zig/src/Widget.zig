@@ -9,6 +9,7 @@
 
 const std = @import("std");
 const app = @import("app.zig");
+const platform = @import("platform.zig");
 const event = @import("event.zig");
 const Event = event.Event;
 const Canvas = @import("Canvas.zig");
@@ -122,6 +123,12 @@ style: *const Style = &Style.default,
 /// If the style was changed for only this widget.
 own_style: ?*Style = null,
 shortcuts: std.ArrayList(event.Shortcut) = .empty,
+/// Appears when the mouse rests here, and may have @ commands like a label. The
+/// text must stay valid. Also for what is inside, unless that has its own.
+tooltip: []const u8 = "",
+/// Also for what is inside. Change it with setCursor(), or just set it while
+/// handling an event.
+cursor: ?platform.Cursor = null,
 /// Set these for another size than the one that suits the contents.
 wanted: struct { w: ?i32 = null, h: ?i32 = null } = .{},
 
@@ -226,6 +233,13 @@ fn labelChanged(w: *Widget) void {
     w.relayout();
     w.redrawLabel();
     if (w.asWindow()) |window| window.titleChanged();
+}
+
+/// What the mouse pointer looks like over this widget. With null that depends
+/// on what the widget is in.
+pub fn setCursor(w: *Widget, cursor: ?platform.Cursor) void {
+    w.cursor = cursor;
+    app.updateCursor();
 }
 
 pub fn setAlign(w: *Widget, flags: Flags) void {

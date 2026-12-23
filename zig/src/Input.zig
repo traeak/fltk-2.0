@@ -86,6 +86,7 @@ pub fn create(group: *Group, rect: Rectangle, label: []const u8) Error!*Input {
         .rect = rect,
         .label = label,
         .style = &default_style,
+        .cursor = .insert,
         .flags = .{ .align_left = true, .tab_to_focus = true, .click_to_focus = true },
     } };
     errdefer i.widget.destroy();

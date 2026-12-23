@@ -36,6 +36,29 @@ pub const Kind = enum {
     tooltip,
 };
 
+/// What the mouse pointer looks like. Those that a system does not have become
+/// something similar.
+pub const Cursor = enum {
+    /// What the system uses for windows.
+    default,
+    arrow,
+    cross,
+    wait,
+    /// For text.
+    insert,
+    hand,
+    help,
+    move,
+    /// Up and down, and so on.
+    ns,
+    we,
+    nwse,
+    nesw,
+    no,
+    /// Nothing is shown.
+    none,
+};
+
 pub const Options = struct {
     window: *Window,
     title: []const u8,
@@ -70,6 +93,9 @@ pub const VTable = struct {
     /// windows, relative to this one. Null ends that. If the system cannot do
     /// that or ends it, send grab_lost once the user turns to something else.
     grab: *const fn (*anyopaque, ?Handle) void,
+    /// For when the pointer is over this window. Takes effect at once, even if
+    /// the program does not wait for events soon.
+    setCursor: *const fn (*anyopaque, Handle, Cursor) void,
     /// The part of the screen around this point that menus may cover.
     screen: *const fn (*anyopaque, x: i32, y: i32) Rectangle,
     /// Dispatches what has arrived. If nothing has, waits until something

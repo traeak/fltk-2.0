@@ -32,6 +32,8 @@ buttons: u32 = 0,
 is_wayland: bool,
 /// The keys that are down, by scancode.
 held: std.StaticBitSet(512) = .empty,
+/// Made when they are first needed.
+cursors: std.EnumArray(platform.Cursor, ?*sdl.Cursor) = .initFill(null),
 /// When SDL last said that all keys were released, in nanoseconds.
 reset_time: u64 = 0,
 
@@ -86,6 +88,7 @@ pub fn create(gpa: std.mem.Allocator) app.InitError!platform.Backend {
         .setClipboard = setClipboard,
         .requestClipboard = requestClipboard,
         .grab = grab,
+        .setCursor = setCursor,
         .screen = screenAt,
         .wait = wait,
         .wake = wake,
@@ -110,6 +113,32 @@ fn find(b: *Sdl3, id: sdl.WindowId) ?*Shown {
 
 fn get(b: *Sdl3, handle: platform.Handle) ?*Shown {
     return b.find(@intCast(@backingInt(handle)));
+}
+
+/// SDL has one for all windows. This is called again when the pointer comes
+/// back or goes to another window.
+fn setCursor(context: *anyopaque, _: platform.Handle, cursor: platform.Cursor) void {
+    const b = from(context);
+    if (cursor == .none) {
+        _ = sdl.SDL_HideCursor();
+        return;
+    }
+    const kept = b.cursors.getPtr(cursor);
+    if (kept.* == null) kept.* = sdl.SDL_CreateSystemCursor(switch (cursor) {
+        .default, .arrow, .help, .none => sdl.CURSOR_DEFAULT,
+        .insert => sdl.CURSOR_TEXT,
+        .wait => sdl.CURSOR_WAIT,
+        .cross => sdl.CURSOR_CROSSHAIR,
+        .nwse => sdl.CURSOR_NWSE_RESIZE,
+        .nesw => sdl.CURSOR_NESW_RESIZE,
+        .we => sdl.CURSOR_EW_RESIZE,
+        .ns => sdl.CURSOR_NS_RESIZE,
+        .move => sdl.CURSOR_MOVE,
+        .no => sdl.CURSOR_NOT_ALLOWED,
+        .hand => sdl.CURSOR_POINTER,
+    });
+    if (kept.*) |c| _ = sdl.SDL_SetCursor(c);
+    _ = sdl.SDL_ShowCursor();
 }
 
 // Windows
@@ -623,6 +652,7 @@ const sdl = struct {
     const PropertiesId = u32;
     const DisplayId = u32;
     const Window = opaque {};
+    const Cursor = opaque {};
     const WindowSurface = opaque {};
     const Point = extern struct { x: c_int, y: c_int };
     const Rect = extern struct { x: c_int, y: c_int, w: c_int, h: c_int };
@@ -632,6 +662,18 @@ const sdl = struct {
     const PIXELFORMAT_XRGB8888: c_uint = 0x16161804;
     const PEEKEVENT: c_uint = 1;
     const GETEVENT: c_uint = 2;
+
+    const CURSOR_DEFAULT: c_uint = 0;
+    const CURSOR_TEXT: c_uint = 1;
+    const CURSOR_WAIT: c_uint = 2;
+    const CURSOR_CROSSHAIR: c_uint = 3;
+    const CURSOR_NWSE_RESIZE: c_uint = 5;
+    const CURSOR_NESW_RESIZE: c_uint = 6;
+    const CURSOR_EW_RESIZE: c_uint = 7;
+    const CURSOR_NS_RESIZE: c_uint = 8;
+    const CURSOR_MOVE: c_uint = 9;
+    const CURSOR_NOT_ALLOWED: c_uint = 10;
+    const CURSOR_POINTER: c_uint = 11;
 
     const EVENT_QUIT = 0x100;
     const EVENT_WINDOW_FIRST = 0x202;
@@ -778,6 +820,10 @@ const sdl = struct {
     extern fn SDL_GetMouseState(*f32, *f32) u32;
     extern fn SDL_GetGlobalMouseState(?*f32, ?*f32) u32;
     extern fn SDL_GetMouseFocus() ?*sdl.Window;
+    extern fn SDL_CreateSystemCursor(c_uint) ?*Cursor;
+    extern fn SDL_SetCursor(*Cursor) bool;
+    extern fn SDL_ShowCursor() bool;
+    extern fn SDL_HideCursor() bool;
     extern fn SDL_CaptureMouse(bool) bool;
     extern fn SDL_GetTicks() u64;
 

@@ -12,6 +12,7 @@ const Event = @import("event.zig").Event;
 const Canvas = @import("Canvas.zig");
 const Group = @import("Group.zig");
 const Style = @import("Style.zig");
+const Tooltip = @import("Tooltip.zig");
 const Widget = @import("Widget.zig");
 const boxes = @import("boxes.zig");
 const label_text = @import("label.zig");
@@ -132,6 +133,9 @@ const Tabs = struct {
         it.i += 1;
         return .{ card, .init(left, it.y, it.scaled(it.sum) - left, it.h) };
     }
+    fn strip(it: *const Tabs) Rectangle {
+        return .init(0, it.y, it.t.group.widget.rect.w, it.h);
+    }
     fn scaled(it: *const Tabs, x: i32) i32 {
         if (it.total <= it.room) return x;
         return @intCast(@divTrunc(@as(i64, x) * @max(0, it.room), it.total));
@@ -224,7 +228,15 @@ fn handleEvent(t: *TabGroup, e: Event) Error!bool {
             return true;
         },
         .hide => t.pushed = null,
-        .enter, .move, .mouse_wheel => return (Widget.eventInside(contents) and card.send(e)) or Widget.handleDefault(w, e),
+        .mouse_wheel => return Widget.eventInside(contents) and card.send(e),
+        .enter, .move => {
+            if (Widget.eventInside(contents) and card.send(e)) return true;
+            _ = Widget.handleDefault(w, e);
+            // The hint of a card is also on its tab.
+            const tab = try t.tabAtMouse();
+            Tooltip.enter(w, (try t.tabs()).strip(), if (tab) |other| other.tooltip else "");
+            return true;
+        },
         .focus => {
             if (w.isFocused()) {
                 w.redraw();

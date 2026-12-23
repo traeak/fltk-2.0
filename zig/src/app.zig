@@ -14,6 +14,7 @@ const Event = event.Event;
 const Widget = @import("Widget.zig");
 const Window = @import("Window.zig");
 const Popup = @import("Popup.zig");
+const Tooltip = @import("Tooltip.zig");
 const Fonts = @import("fonts.zig").Fonts;
 const Rectangle = @import("geometry.zig").Rectangle;
 
@@ -59,6 +60,11 @@ var failure: ?Error = null;
 var focus_window: ?*Window = null;
 /// The window that the current event came to.
 pub var event_window: ?*Window = null;
+/// The one that the mouse is over.
+var pointer_window: ?*Window = null;
+var cursor_override: ?platform.Cursor = null;
+/// What the backend was told last.
+var shown_cursor: ?struct { window: *Window, cursor: platform.Cursor } = null;
 
 const Push = struct { x: i32 = 0, y: i32 = 0, time_ms: u64 = 0, button: event.Button = .left };
 var last_push: Push = .{};
@@ -84,6 +90,9 @@ pub fn init(allocator: std.mem.Allocator, io_: std.Io, options: Options) InitErr
     modal_widget = null;
     focus_window = null;
     event_window = null;
+    pointer_window = null;
+    cursor_override = null;
+    shown_cursor = null;
     last_push = .{};
     grabbed = false;
     paste_target = null;
@@ -93,6 +102,7 @@ pub fn init(allocator: std.mem.Allocator, io_: std.Io, options: Options) InitErr
 
 /// Destroy all windows first.
 pub fn deinit() void {
+    Tooltip.deinit();
     std.debug.assert(windows.items.len == 0);
     windows.deinit(gpa);
     timeouts.deinit(gpa);
@@ -317,6 +327,7 @@ pub fn setPushed(target: ?*Widget) void {
 
 /// Events for anything outside of this widget will go to it instead.
 pub fn setModal(target: ?*Widget) void {
+    Tooltip.exit();
     modal_widget = target;
     exit_modal_flag = false;
     fixFocus();
@@ -325,6 +336,7 @@ pub fn setModal(target: ?*Widget) void {
 /// Sends all events to the widget and leaves the focus alone. For menus.
 /// Returns what endGrab() needs.
 pub fn beginGrab(target: *Widget, handle: platform.Handle) ?*Widget {
+    Tooltip.dismiss();
     const saved = modal_widget;
     modal_widget = target;
     grabbed = true;
@@ -349,6 +361,7 @@ pub fn exitingModal() bool {
 
 /// Forgets a widget that is going away or was hidden.
 pub fn forget(w: *Widget) void {
+    Tooltip.forget(w);
     if (w.containsOptional(pushed_widget)) pushed_widget = null;
     if (w.containsOptional(below_mouse)) {
         below_mouse = null;
@@ -359,6 +372,10 @@ pub fn forget(w: *Widget) void {
     if (w.asWindow()) |window| {
         if (focus_window == window) focus_window = null;
         if (event_window == window) event_window = null;
+        if (pointer_window == window) pointer_window = null;
+        if (shown_cursor) |s| if (s.window == window) {
+            shown_cursor = null;
+        };
     }
     if (modal_widget == w) {
         modal_widget = null;
@@ -399,8 +416,42 @@ fn outsideModal(target: ?*Widget) bool {
 
 // Events
 
+/// Shows this one over all windows of the program, at once, until this is called
+/// with null. For work that takes long: setCursor(.wait).
+pub fn setCursor(cursor: ?platform.Cursor) void {
+    cursor_override = cursor;
+    updateCursor();
+}
+
+/// Tells the backend if the pointer should look different now.
+pub fn updateCursor() void {
+    const window = pointer_window orelse return;
+    const handle = window.handle orelse return;
+    const cursor = cursor_override orelse if (grabbed) .default else cursorOf(pushed_widget orelse below_mouse);
+    if (shown_cursor) |s| if (s.window == window and s.cursor == cursor) return;
+    shown_cursor = .{ .window = window, .cursor = cursor };
+    backend.vtable.setCursor(backend.context, handle, cursor);
+}
+
+fn cursorOf(target: ?*Widget) platform.Cursor {
+    var from = target;
+    while (from) |w| : (from = w.parentWidget()) if (w.cursor) |cursor| {
+        return if (w.reallyActive()) cursor else .default;
+    };
+    return .default;
+}
+
 /// Backends call this for each thing that happens.
 pub fn dispatch(window: *Window, incoming: platform.Incoming) void {
+    if (window.kind == .tooltip) switch (incoming) {
+        .rect, .expose => {},
+        else => return,
+    };
+    switch (incoming) {
+        .button, .wheel, .key, .text, .focus_out => Tooltip.dismiss(),
+        else => {},
+    }
+    defer updateCursor();
     switch (incoming) {
         .close => if (!outsideModal(window.widget())) window.widget().doCallback(),
         .rect => |r| window.systemMoved(r),
@@ -417,7 +468,12 @@ pub fn dispatch(window: *Window, incoming: platform.Incoming) void {
             pointer(window, p);
             _ = send(.enter, window);
         },
-        .pointer_leave => _ = send(.leave, window),
+        .pointer_leave => {
+            _ = send(.leave, window);
+            // The system shows its own elsewhere.
+            pointer_window = null;
+            shown_cursor = null;
+        },
         .pointer_move => |p| {
             pointer(window, p);
             _ = send(.move, window);
@@ -502,6 +558,7 @@ pub fn screen(x: i32, y: i32) Rectangle {
 }
 
 fn pointer(window: *Window, p: platform.Incoming.Pointer) void {
+    pointer_window = window;
     const r = window.widget().rect;
     current.x = p.x;
     current.y = p.y;
@@ -524,7 +581,10 @@ pub fn send(e: Event, window: *Window) bool {
             if (pushed_widget) |w| return w.send(.drag);
             if (e == .enter and top.containsOptional(below_mouse)) return false;
             if (outsideModal(to)) to = modal_widget;
-            return to.?.send(.move);
+            const old = below_mouse;
+            const used = to.?.send(.move);
+            if (!grabbed and below_mouse != old) Tooltip.enterWidget(below_mouse);
+            return used;
         },
         .release => {
             const was = pushed_widget;
@@ -532,7 +592,10 @@ pub fn send(e: Event, window: *Window) bool {
             if (was) |w| return w.send(.release);
         },
         .leave => {
-            if (pushed_widget == null) setBelowMouse(null);
+            if (pushed_widget == null) {
+                setBelowMouse(null);
+                Tooltip.exit();
+            }
             return true;
         },
         .key => {

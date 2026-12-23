@@ -29,6 +29,7 @@ pub const ValueInput = @import("ValueInput.zig");
 pub const layout = @import("Layout.zig");
 pub const Menu = @import("Menu.zig");
 pub const Popup = @import("Popup.zig");
+pub const Tooltip = @import("Tooltip.zig");
 pub const Item = @import("items.zig").Item;
 pub const Submenu = @import("items.zig").Submenu;
 pub const Divider = @import("items.zig").Divider;
@@ -55,6 +56,7 @@ pub const png = @import("png.zig");
 pub const event = @import("event.zig");
 pub const Event = event.Event;
 pub const platform = @import("platform.zig");
+pub const Cursor = platform.Cursor;
 pub const Headless = @import("Headless.zig");
 
 test {
