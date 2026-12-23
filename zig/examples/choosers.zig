@@ -84,6 +84,11 @@ pub fn main(process: std.process.Init) !void {
     const g = &window.group;
     const args = try process.minimal.args.toSlice(process.arena.allocator());
 
+    // Remembers favorites. A picture should not depend on them.
+    var prefs: ?fltk.Preferences = if (common.isPicture()) null else fltk.Preferences.openUser(process.gpa, process.io, "example.org", "choosers") catch null;
+    defer if (prefs) |*p| p.deinit();
+    if (prefs) |*p| fltk.FileChooser.favorites = p;
+
     var picker: fltk.ColorChooser.Picker = undefined;
     var box: fltk.dialog.Dialog = undefined;
     const first = if (args.len > 1) args[1] else "";

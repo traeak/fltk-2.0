@@ -8,6 +8,7 @@
 //! except for awake().
 
 const std = @import("std");
+const builtin = @import("builtin");
 const platform = @import("platform.zig");
 const event = @import("event.zig");
 const Event = event.Event;
@@ -112,6 +113,9 @@ pub fn init(allocator: std.mem.Allocator, io_: std.Io, options: Options) InitErr
     windows = .empty;
     timeouts = .empty;
     checks = .empty;
+    idle = .empty;
+    next_idle = 0;
+    watched = .empty;
     current = .{};
     damaged = false;
     focus_widget = null;
@@ -137,7 +141,7 @@ pub fn init(allocator: std.mem.Allocator, io_: std.Io, options: Options) InitErr
 const largest_scale = 16;
 
 fn wantedScale() ?f32 {
-    if (!@import("builtin").link_libc) return null;
+    if (!builtin.link_libc) return null;
     const v = std.fmt.parseFloat(f32, std.mem.span(std.c.getenv("FLTK_SCALING_FACTOR") orelse return null)) catch return null;
     return if (std.math.isFinite(v) and v > 0) v else null;
 }
@@ -157,6 +161,8 @@ pub fn deinit() void {
     windows.deinit(gpa);
     timeouts.deinit(gpa);
     checks.deinit(gpa);
+    idle.deinit(gpa);
+    watched.deinit(gpa);
     backend.vtable.deinit(backend.context);
     fonts.deinit();
 }
@@ -188,7 +194,11 @@ pub fn wait(seconds: ?f64) Error!void {
         const left = @max(0, timeouts.items[0].deadline - now());
         limit = if (limit) |l| @min(l, left) else left;
     }
+    if (idle.items.len > 0 and !in_idle) limit = 0;
+    const looks = watched.items.len > 0 and !backend.vtable.waits_for_files;
+    if (looks) limit = @min(limit orelse file_interval, file_interval);
     try backend.vtable.wait(backend.context, if (limit) |l| std.math.lossyCast(u64, l) else null);
+    if (looks) try lookAtFiles();
 
     const time = now();
     while (timeouts.items.len > 0 and timeouts.items[0].deadline <= time) {
@@ -197,6 +207,16 @@ pub fn wait(seconds: ?f64) Error!void {
         t.callback.call();
     }
     last_deadline = null;
+    // Not again from inside of one that calls check().
+    if (idle.items.len > 0 and !in_idle) {
+        in_idle = true;
+        defer in_idle = false;
+        // One after the other. It may remove itself, or any others.
+        next_idle %= idle.items.len;
+        const callback = idle.items[next_idle];
+        next_idle += 1;
+        callback.call();
+    }
     if (failure) |err| {
         failure = null;
         return err;
@@ -298,6 +318,115 @@ pub fn removeCheck(callback: Callback) void {
         i -= 1;
         if (checks.items[i].eql(callback)) _ = checks.orderedRemove(i);
     }
+}
+
+/// Calls back again and again while there is nothing else to do. Each call should only take a
+/// moment, as events wait for it. If there are several they take turns. Remove it when the work is
+/// done, because until then the program never sleeps.
+pub fn addIdle(callback: Callback) error{OutOfMemory}!void {
+    try idle.append(gpa, callback);
+}
+
+pub fn hasIdle(callback: Callback) bool {
+    return for (idle.items) |c| {
+        if (c.eql(callback)) break true;
+    } else false;
+}
+
+pub fn removeIdle(callback: Callback) void {
+    var i = idle.items.len;
+    while (i > 0) {
+        i -= 1;
+        if (!idle.items[i].eql(callback)) continue;
+        _ = idle.orderedRemove(i);
+        if (i < next_idle) next_idle -= 1;
+    }
+}
+
+var idle: std.ArrayList(Callback) = .empty;
+var next_idle: usize = 0;
+var in_idle = false;
+
+// Files, pipes and sockets
+
+/// Not on Windows, where these are not all of the same kind. There use a thread and awake().
+pub const can_watch_files = builtin.os.tag != .windows;
+
+pub const FileEvents = packed struct { read: bool = false, write: bool = false };
+
+pub const FileCallback = struct {
+    function: *const fn (file: std.posix.fd_t, data: ?*anyopaque) void,
+    data: ?*anyopaque = null,
+};
+
+const Watched = struct { file: std.posix.fd_t, events: FileEvents, callback: FileCallback };
+
+var watched: std.ArrayList(Watched) = .empty;
+const file_interval = 10 * std.time.ns_per_ms;
+
+/// Calls back when reading or writing would not have to wait, and that includes the end of the
+/// file and errors. Do read or write then, or it calls again at once. Each file has one
+/// callback for each kind of event; this replaces older ones. Remove it before closing the
+/// file.
+pub fn addFile(file: std.posix.fd_t, events: FileEvents, callback: FileCallback) error{OutOfMemory}!void {
+    if (!can_watch_files) @compileError("see can_watch_files");
+    try watched.ensureUnusedCapacity(gpa, 1);
+    removeFile(file, events);
+    watched.appendAssumeCapacity(.{ .file = file, .events = events, .callback = callback });
+}
+
+pub fn removeFile(file: std.posix.fd_t, events: FileEvents) void {
+    var i = watched.items.len;
+    while (i > 0) {
+        i -= 1;
+        const w = &watched.items[i];
+        if (w.file != file) continue;
+        if (events.read) w.events.read = false;
+        if (events.write) w.events.write = false;
+        if (!w.events.read and !w.events.write) _ = watched.orderedRemove(i);
+    }
+}
+
+/// For backends: what to wait for, after some of their own.
+pub fn listFiles(own: []const std.posix.pollfd) error{OutOfMemory}![]std.posix.pollfd {
+    const all = try gpa.alloc(std.posix.pollfd, own.len + watched.items.len);
+    @memcpy(all[0..own.len], own);
+    for (all[own.len..], watched.items) |*p, w| {
+        var events: @FieldType(std.posix.pollfd, "events") = 0;
+        if (w.events.read) events |= std.posix.POLL.IN;
+        if (w.events.write) events |= std.posix.POLL.OUT;
+        p.* = .{ .fd = w.file, .events = events, .revents = 0 };
+    }
+    return all;
+}
+
+/// For backends: calls back. Give it that part of the list from listFiles().
+pub fn filesReady(list: []const std.posix.pollfd) void {
+    const POLL = std.posix.POLL;
+    for (list) |p| {
+        if (p.revents == 0) continue;
+        if (p.revents & POLL.NVAL != 0) {
+            // It was closed, and would never let the program sleep again.
+            removeFile(p.fd, .{ .read = true, .write = true });
+            continue;
+        }
+        const failed = p.revents & (POLL.ERR | POLL.HUP) != 0;
+        // Those before may have removed it.
+        const w = for (watched.items) |w| {
+            if (w.file != p.fd) continue;
+            if (w.events.read and p.events & POLL.IN != 0 and (failed or p.revents & POLL.IN != 0)) break w;
+            if (w.events.write and p.events & POLL.OUT != 0 and (failed or p.revents & POLL.OUT != 0)) break w;
+        } else continue;
+        w.callback.function(w.file, w.callback.data);
+    }
+}
+
+fn lookAtFiles() Error!void {
+    if (!can_watch_files) return;
+    const list = try listFiles(&.{});
+    defer gpa.free(list);
+    _ = std.posix.poll(list, 0) catch return error.BackendFailed;
+    filesReady(list);
 }
 
 // Which widgets have the focus, the mouse and so on

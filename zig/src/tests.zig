@@ -6284,3 +6284,257 @@ test "the state and the icon of a window" {
     inside.setState(.minimized);
     try expectEqual(.normal, inside.state);
 }
+
+test "preferences: what is saved comes back" {
+    const io = testing.io;
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const base = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(base);
+    const path = try std.fs.path.join(gpa, &.{ base, "new/dir/app.prefs" });
+    defer gpa.free(path);
+    const Mode = enum { slow, fast };
+    var every: [256]u8 = undefined;
+    for (&every, 0..) |*c, i| c.* = @intCast(i);
+    const long = "a line that is so long that it has to be written in several pieces, \\ and \r\n with \xc3\xa4\xc3\xb6\xc3\xbc\x01\x7f in it, and more of it, and more of it, and even more of it, until the end";
+    {
+        var p: fltk.Preferences = try .openFile(gpa, io, path, "example.org", "app");
+        defer p.deinit();
+        try p.root.set("count", 42);
+        try p.root.set("size", @as(f64, 0.1));
+        try p.root.set("large", @as(f64, 1.5e300));
+        try p.root.set("on", true);
+        const inner = try p.root.group("tools/brush");
+        try expect(inner == p.root.findGroup("tools").?.findGroup("brush").?);
+        try inner.set("mode", Mode.fast);
+        try inner.setText("text", long);
+        try inner.setText("empty", "");
+        try inner.setText("every", &every);
+        try inner.setText("colon", ":a:b [c] +d");
+        try inner.setData("data", &every);
+        for ([_][]const u8{ "", "a:b", "a\nb", "+a", ";a", "[a" }) |bad| try testing.expectError(error.InvalidName, inner.setText(bad, "x"));
+        for ([_][]const u8{ "", "a//b", "a]", "/a", "../a/" }) |bad| try testing.expectError(error.InvalidName, inner.group(bad));
+        try expectEqual(0, inner.groups.items.len);
+        try p.save();
+        try expect(!p.root.changed);
+        // Too long for FLTK 2, but only all together.
+        const deep = try p.root.group(&@as([60]u8, @splat('a')));
+        try testing.expectError(error.InvalidName, deep.group(&@as([65]u8, @splat('b'))));
+        _ = try deep.group(&@as([64]u8, @splat('b')));
+        try expect(p.root.removeGroup(deep.name));
+        p.root.changed = false;
+        // The same again is no change.
+        try p.root.set("count", 42);
+        try expect(!p.root.changed);
+        const more = try p.dataDirectory(gpa);
+        defer gpa.free(more);
+        try expectText("app", std.fs.path.basename(more));
+        try tmp.dir.access(io, "new/dir/app", .{});
+    }
+    {
+        var p: fltk.Preferences = try .openFile(gpa, io, path, "example.org", "app");
+        defer p.deinit();
+        try expect(!p.root.changed);
+        try expectEqual(42, p.root.get(i32, "count"));
+        try expectEqual(42, p.root.get(u8, "count"));
+        try expectEqual(0.1, p.root.get(f64, "size"));
+        try expectEqual(1.5e300, p.root.get(f64, "large"));
+        try expectEqual(true, p.root.get(bool, "on"));
+        const inner = p.root.findGroup("tools/brush").?;
+        try expectEqual(Mode.fast, inner.get(Mode, "mode"));
+        try expectEqual(@as(?i32, null), inner.get(i32, "mode"));
+        try expectEqual(@as(?i32, null), inner.get(i32, "no"));
+        try expectText(long, inner.text("text").?);
+        try expectText("", inner.text("empty").?);
+        try testing.expectEqualSlices(u8, &every, inner.text("every").?);
+        try expectText(":a:b [c] +d", inner.text("colon").?);
+        const data = (try inner.data(gpa, "data")).?;
+        defer gpa.free(data);
+        try testing.expectEqualSlices(u8, &every, data);
+        try expectEqual(@as(?[]u8, null), try inner.data(gpa, "text"));
+        try expect(inner.remove("text") and !inner.remove("text"));
+        try expect(p.root.removeGroup("tools") and !p.root.removeGroup("tools"));
+        try expect(p.root.changed);
+    }
+    // It is not saved by itself.
+    var p: fltk.Preferences = try .openFile(gpa, io, path, "example.org", "app");
+    defer p.deinit();
+    try expect(p.root.findGroup("tools/brush") != null);
+}
+
+test "preferences: files of FLTK 2, and broken ones" {
+    const io = testing.io;
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const base = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(base);
+    const path = try std.fs.path.join(gpa, &.{ base, "a.prefs" });
+    defer gpa.free(path);
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.prefs", .data = "; FLTK preferences file format 1.0\n; vendor: v\n; application: a\n" ++
+        "\n[.]\n\n; a remark\nn:3\nname:M\\303\\274ller\\nx\\\\y\nlong:ab\\1\n+01cd\n+ef\nalone\n" ++
+        "\n[./a/b]\n\nx: 7\r\n\n[./a]\n\ny:8\n[else]\nlost:1\n[./bad//name]\nlost:2\n[.]\nn:4\nend:\\" });
+    var p: fltk.Preferences = try .openFile(gpa, io, path, "v", "a");
+    defer p.deinit();
+    try expectEqual(4, p.root.get(i32, "n"));
+    try expectText("M\xc3\xbcller\nx\\y", p.root.text("name").?);
+    try expectText("abAcdef", p.root.text("long").?);
+    try expectText("", p.root.text("alone").?);
+    try expectText("\\", p.root.text("end").?);
+    try expectEqual(7, p.root.findGroup("a/b").?.get(i32, "x"));
+    try expectEqual(8, p.root.findGroup("a").?.get(i32, "y"));
+    try expect(p.root.text("lost") == null);
+    // Remarks stay.
+    try p.root.set("n", 5);
+    const can_set = std.Io.File.Permissions.has_executable_bit;
+    if (can_set) try tmp.dir.setFilePermissions(io, "a.prefs", .fromMode(0o600), .{});
+    try p.save();
+    if (can_set) try expectEqual(0o600, (try tmp.dir.statFile(io, "a.prefs", .{})).permissions.toMode() & 0o777);
+    const now = try tmp.dir.readFileAlloc(io, "a.prefs", gpa, .unlimited);
+    defer gpa.free(now);
+    try expect(std.mem.indexOf(u8, now, "\n; a remark\nn:5\n") != null);
+    var random: std.Random.DefaultPrng = .init(1);
+    for (0..300) |_| {
+        const noise = try gpa.dupe(u8, now);
+        defer gpa.free(noise);
+        for (0..8) |_| noise[random.random().uintLessThan(usize, noise.len)] = "[]:+;\\\n/.\x001"[random.random().uintLessThan(usize, 11)];
+        try tmp.dir.writeFile(io, .{ .sub_path = "b.prefs", .data = noise });
+        const other = try std.fs.path.join(gpa, &.{ base, "b.prefs" });
+        defer gpa.free(other);
+        var q: fltk.Preferences = try .openFile(gpa, io, other, "v", "a");
+        q.deinit();
+    }
+}
+
+test "idle callbacks take turns" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const Counter = struct {
+        var order: [8]u8 = undefined;
+        var n: usize = 0;
+        fn call(data: ?*anyopaque) void {
+            const which: *const u8 = @ptrCast(data.?);
+            order[n] = which.*;
+            n += 1;
+            // Does not call them again from here.
+            app.check() catch unreachable;
+            if (n == 5) app.removeIdle(.{ .function = call, .data = data });
+        }
+    };
+    Counter.n = 0;
+    const a: u8 = 'a';
+    const b: u8 = 'b';
+    try app.addIdle(.{ .function = Counter.call, .data = @constCast(&a) });
+    try app.addIdle(.{ .function = Counter.call, .data = @constCast(&b) });
+    // Would fail if it waited, as nothing ends that.
+    for (0..7) |_| try app.wait(null);
+    try expectText("ababa" ++ "bb", Counter.order[0..Counter.n]);
+    try expect(!app.hasIdle(.{ .function = Counter.call, .data = @constCast(&a) }));
+    app.removeIdle(.{ .function = Counter.call, .data = @constCast(&b) });
+}
+
+test "watching files" {
+    if (!app.can_watch_files or !@import("builtin").link_libc) return error.SkipZigTest;
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    var pipe: [2]std.c.fd_t = undefined;
+    try expectEqual(0, std.c.pipe(&pipe));
+    defer _ = std.c.close(pipe[0]);
+    const Reader = struct {
+        var got: [10]u8 = undefined;
+        var length: usize = 0;
+        var ended = false;
+        var writes: usize = 0;
+        fn read(file: std.c.fd_t, _: ?*anyopaque) void {
+            const n = std.c.read(file, got[length..].ptr, 10 - length);
+            if (n > 0) length += @intCast(n) else {
+                ended = true;
+                app.removeFile(file, .{ .read = true });
+            }
+        }
+        fn write(file: std.c.fd_t, _: ?*anyopaque) void {
+            writes += 1;
+            app.removeFile(file, .{ .write = true });
+        }
+    };
+    Reader.length = 0;
+    Reader.ended = false;
+    Reader.writes = 0;
+    try app.addFile(pipe[0], .{ .read = true }, .{ .function = Reader.read });
+    try app.addFile(pipe[1], .{ .write = true }, .{ .function = Reader.write });
+    try app.wait(0.001);
+    try app.wait(0.001);
+    try expectEqual(1, Reader.writes);
+    try expectEqual(0, Reader.length);
+    try expectEqual(3, std.c.write(pipe[1], "abc", 3));
+    try app.wait(null);
+    try expectText("abc", Reader.got[0..Reader.length]);
+    _ = std.c.close(pipe[1]);
+    try app.wait(null);
+    try expect(Reader.ended);
+}
+
+test "favorites in the file chooser" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    var x: Fixture = try .init();
+    defer x.deinit();
+    const gpa = testing.allocator;
+    const sub = try std.fs.path.join(gpa, &.{ x.path, "sub" });
+    defer gpa.free(sub);
+    const path = try std.fs.path.join(gpa, &.{ x.path, "f.prefs" });
+    defer gpa.free(path);
+    var prefs: fltk.Preferences = try .openFile(gpa, testing.io, path, "fltk.org", "filechooser");
+    defer prefs.deinit();
+    try prefs.root.setText("favorite00", "/no/such/place");
+    try prefs.root.setText("favorite01", "relative");
+    fltk.FileChooser.favorites = &prefs;
+    defer fltk.FileChooser.favorites = null;
+    {
+        const window, const f = try chooserWindow(&s, .{ .directory = sub });
+        defer window.destroy();
+        const items = &f.place_list.items.children;
+        const before = items.items.len;
+        try expectEqual(f.fixed_places + 1, before);
+        const check = f.favorite.?;
+        try expect(!check.value());
+        var x_at: i32 = 8;
+        var y_at: i32 = 8;
+        var w: *fltk.Widget = &check.widget;
+        while (w.parent) |p| : (w = &p.widget) {
+            x_at += w.rect.x;
+            y_at += w.rect.y;
+        }
+        try s.headless.click(window, x_at, y_at);
+        try app.check();
+        try expect(check.value());
+        try expectEqual(before + 1, items.items.len);
+        try expectText(sub, prefs.root.text("favorite01").?);
+        // It was saved.
+        var other: fltk.Preferences = try .openFile(gpa, testing.io, path, "fltk.org", "filechooser");
+        defer other.deinit();
+        try expectText(sub, other.root.text("favorite01").?);
+        try f.go(x.path);
+        try expect(!check.value());
+        try f.go(sub);
+        try expect(check.value());
+        try app.check();
+    }
+    const window, const f = try chooserWindow(&s, .{ .directory = x.path });
+    defer window.destroy();
+    // Shows it, and takes it away.
+    _ = try f.place_list.selectOnly(.init(&.{@intCast(f.place_list.items.children.items.len - 1)}));
+    f.place_list.group.widget.doCallback();
+    try expectText(sub, f.directory);
+    try expect(f.favorite.?.value());
+    _ = f.favorite.?.widget.setState(false);
+    f.favorite.?.widget.doCallback();
+    try expectEqual(f.fixed_places + 1, f.place_list.items.children.items.len);
+    try expect(prefs.root.text("favorite01") == null);
+    try expectText("/no/such/place", prefs.root.text("favorite00").?);
+    try app.check();
+}

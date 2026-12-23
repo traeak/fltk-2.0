@@ -47,6 +47,8 @@ keys_down: std.StaticBitSet(256) = .empty,
 /// Opened when a window first needs a shape, such that programs without one do
 /// not depend on it. Never closed, as the display still uses it.
 shape_function: ?*const x.ShapeCombineMask = null,
+/// The same for separate monitors. Null inside if there is no libXinerama.
+monitors_function: ??*const x.XineramaQueryScreens = null,
 
 /// Made when they are first needed.
 cursors: std.EnumArray(platform.Cursor, x.Id) = .initFill(0),
@@ -176,6 +178,7 @@ pub fn create(gpa: std.mem.Allocator) app.InitError!platform.Backend {
         .pipe = pipe,
     };
     return .{ .context = b, .vtable = &.{
+        .waits_for_files = true,
         .deinit = deinit,
         .create = createWindow,
         .destroy = destroyWindow,
@@ -500,18 +503,19 @@ fn wake(context: *anyopaque) void {
 
 fn wait(context: *anyopaque, timeout_ns: ?u64) Error!void {
     const b = from(context);
+    const fds = try app.listFiles(&.{
+        .{ .fd = x.XConnectionNumber(b.display), .events = std.posix.POLL.IN, .revents = 0 },
+        .{ .fd = b.pipe[0], .events = std.posix.POLL.IN, .revents = 0 },
+    });
+    defer app.gpa.free(fds);
+    // Rounded up, or else it would spin until the time is over.
+    var ms: i32 = if (timeout_ns) |ns| std.math.lossyCast(i32, (ns +| 999_999) / 1_000_000) else -1;
     // This also flushes the requests made so far.
-    if (x.XPending(b.display) == 0) {
-        var fds = [_]std.posix.pollfd{
-            .{ .fd = x.XConnectionNumber(b.display), .events = std.posix.POLL.IN, .revents = 0 },
-            .{ .fd = b.pipe[0], .events = std.posix.POLL.IN, .revents = 0 },
-        };
-        // Rounded up, or else it would spin until the time is over.
-        const ms: i32 = if (timeout_ns) |ns| std.math.lossyCast(i32, (ns +| 999_999) / 1_000_000) else -1;
-        _ = std.posix.poll(&fds, ms) catch return error.BackendFailed;
-        var buffer: [64]u8 = undefined;
-        if (fds[1].revents != 0) while (std.c.read(b.pipe[0], &buffer, buffer.len) > 0) {};
-    }
+    if (x.XPending(b.display) > 0) ms = 0;
+    _ = std.posix.poll(fds, ms) catch return error.BackendFailed;
+    var buffer: [64]u8 = undefined;
+    if (fds[1].revents != 0) while (std.c.read(b.pipe[0], &buffer, buffer.len) > 0) {};
+    app.filesReady(fds[2..]);
     // Not those that arrive meanwhile, so that drawing gets its turn.
     var left = x.XPending(b.display);
     while (left > 0) : (left -= 1) {
@@ -1080,12 +1084,45 @@ const CursorPicture = struct {
     };
 };
 
-/// All monitors together: telling them apart takes another library.
-fn screenAt(context: *anyopaque, _: i32, _: i32) Rectangle {
+/// The monitor there, or all of them together without libXinerama.
+fn screenAt(context: *anyopaque, px: i32, py: i32) Rectangle {
     const b = from(context);
     const n = x.XDefaultScreen(b.display);
     const u = b.units;
-    return .sized(u.pointBack(@floatFromInt(x.XDisplayWidth(b.display, n))), u.pointBack(@floatFromInt(x.XDisplayHeight(b.display, n))));
+    const all: Rectangle = .sized(x.XDisplayWidth(b.display, n), x.XDisplayHeight(b.display, n));
+    const r = b.monitorAt(u.place(px), u.place(py)) orelse all;
+    // Only what is there as a whole.
+    const left = u.lengthBack(r.x);
+    const top = u.lengthBack(r.y);
+    return .init(left, top, u.pointBack(@floatFromInt(r.right())) - left, u.pointBack(@floatFromInt(r.bottom())) - top);
+}
+
+/// Asks each time, as they may change. In pixels. If the point is between them it is the
+/// nearest one.
+fn monitorAt(b: *X11, px: i32, py: i32) ?Rectangle {
+    const query = b.monitors_function orelse find: {
+        b.monitors_function = @as(?*const x.XineramaQueryScreens, null);
+        var library = for ([_][]const u8{ "libXinerama.so.1", "libXinerama.so" }) |name| {
+            break std.DynLib.open(name) catch continue;
+        } else return null;
+        b.monitors_function = library.lookup(*const x.XineramaQueryScreens, "XineramaQueryScreens");
+        break :find b.monitors_function.?;
+    };
+    var count: c_int = 0;
+    const list = (query orelse return null)(b.display, &count) orelse return null;
+    defer _ = x.XFree(list);
+    var best: ?Rectangle = null;
+    var least: i64 = std.math.maxInt(i64);
+    for (list[0..@intCast(count)]) |m| {
+        const r: Rectangle = .init(m.x, m.y, m.width, m.height);
+        if (r.isEmpty()) continue;
+        const dx: i64 = @max(r.x - px, px - (r.right() - 1), 0);
+        const dy: i64 = @max(r.y - py, py - (r.bottom() - 1), 0);
+        if (dx * dx + dy * dy >= least) continue;
+        least = dx * dx + dy * dy;
+        best = r;
+    }
+    return best;
 }
 
 fn at(b: *const X11, px: c_int, py: c_int, state: c_uint) platform.Incoming.Pointer {
@@ -1504,6 +1541,8 @@ const x = struct {
     extern fn XDisplayHeight(*Display, c_int) c_int;
     extern fn XEventsQueued(*Display, c_int) c_int;
     extern fn XSetErrorHandler(*const fn (*Display, *anyopaque) callconv(.c) c_int) ?*const anyopaque;
+    const MonitorInfo = extern struct { number: c_int, x: c_short, y: c_short, width: c_short, height: c_short };
+    const XineramaQueryScreens = fn (*Display, *c_int) callconv(.c) ?[*]MonitorInfo;
     const ShapeCombineMask = fn (*Display, Id, c_int, c_int, c_int, Id, c_int) callconv(.c) void;
     extern fn XFlush(*Display) c_int;
     extern fn XPending(*Display) c_int;

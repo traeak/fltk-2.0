@@ -22,6 +22,10 @@ pub fn init(process: std.process.Init) !void {
     return fltk.init(process.gpa, process.io, .{});
 }
 
+pub fn isPicture() bool {
+    return picture != null;
+}
+
 pub fn run(window: *fltk.Window) !void {
     try window.show();
     const path = picture orelse return fltk.run();

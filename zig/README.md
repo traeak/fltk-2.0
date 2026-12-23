@@ -97,6 +97,9 @@ size and date sort the files. The name field completes names (except for saving)
 and takes paths, `~` and patterns such as `*.zig`. Saving asks before it replaces a
 file. Paths in the result are always absolute. See examples/choosers.zig.
 
+With `FileChooser.favorites = &prefs` the user can add directories to the places, and
+the Preferences (see below) remember them. Without that there is no check button for it.
+
 `FileIcon` has the small pictures for kinds of files. They go by the name, and a program
 can put its own first:
 
@@ -255,6 +258,42 @@ of one. The `class` in the options of `fltk.init` should be the name of the prog
 .desktop file, or else some desktops show another icon and do not group its windows. See
 examples/window.zig.
 
+## Preferences
+
+What a program remembers from one time to the next:
+
+```zig
+var prefs: fltk.Preferences = try .openUser(gpa, io, "example.org", "painter");
+defer prefs.deinit();
+const brush = try prefs.root.group("tools/brush");
+const size = brush.get(i32, "size") orelse 5;
+try brush.set("size", size + 1);
+try prefs.save();
+```
+
+There are `get` and `set` for numbers, bool and enums, `text` and `setText`, and `data` and
+`setData` for bytes. The files have the place and the format of those of FLTK 2, and both can
+read each other's. Different from there:
+
+- It only saves when told to, not when it ends. A new file replaces the old one as a whole.
+- `get` gives null if there is no such entry or if it is something else.
+- Groups and entries keep their order, and so do lines that begin with `;` or `#`.
+- If two programs have the same file open, the last one to save wins.
+
+See examples/settings.zig.
+
+## The event loop
+
+Besides timeouts and checks there are:
+
+- `app.addIdle` for work while nothing else is to be done, in small pieces.
+- `app.addFile` for pipes, sockets and the like: it calls back when there is something to
+  read, or room to write. With SDL 3 it looks every 10 ms, as SDL cannot wait for them;
+  X11 waits for all of them at once. It does not exist on Windows.
+- `app.awake` ends the waiting from another thread.
+
+See examples/loop.zig.
+
 ## Windows with a shape
 
 `window.setShape(.{ .draw = circle })` before `show` makes a window without a frame that
@@ -313,11 +352,11 @@ src/platform.zig is all that a backend has to implement: fifteen functions, five
 ones for the scale, shapes, states such as fullscreen, icons and dragging to other programs, plus a call to `app.dispatch` for each
 event and to `app.dragOver`, `app.dragLeave` and `app.dropped` for what comes from them. There are X11 (src/X11.zig), SDL 3
 (src/Sdl3.zig) and one without a screen (src/Headless.zig) for tests and
-pictures. Others can be passed to `fltk.init` without changing the library.
+pictures. Others can be passed to `fltk.init` without changing the library. One that can wait for
+files too sets `waits_for_files`, takes them from `app.listFiles` and calls `app.filesReady`.
 
 `zig build -Dbackend=x11|sdl3|none` chooses. The default is x11 on Linux and BSD,
-and none elsewhere. SDL 3 also gives input methods, dead keys and separate
-monitors. What to know about it:
+and none elsewhere. SDL 3 also gives input methods and dead keys. What to know about it:
 
 - It was tested on Linux, with X11 and Wayland, but not yet on Windows and macOS.
 - With Wayland, menus that are taller than the screen cannot be scrolled, and a
@@ -328,7 +367,8 @@ monitors. What to know about it:
 - On X11 this turns off SDL's use of XInput2, which reported some clicks twice.
   Set SDL_VIDEO_X11_XINPUT2=1 in the environment to get it back.
 
-The X11 backend ignores X errors in the whole process, as they are normal when
+The X11 backend knows separate monitors if libXinerama is there, and otherwise takes them as one.
+It ignores X errors in the whole process, as they are normal when
 other programs go away. Set your own handler after `fltk.init` to see them.
 
 ## Not there yet
@@ -342,14 +382,10 @@ other programs go away. Set your own handler after `fltk.init` to see them.
   HelpView, FileInput, AnsiWidget, ColorMap, Label, and the choosers above.
 - Images other than PNG, GIF and JPEG, such as BMP and XPM; moving GIFs, which stay at their
   first frame; and SharedImage.
-- The choosers of the system, such as the one of Windows; and favorites that are
-  remembered. A program can keep its own and put them in `FileChooser.places`.
+- The choosers of the system, such as the one of Windows.
 - Widgets that take clicks in rows of a Browser that come from a `source`.
-- Separate monitors with the X11 backend: menus treat them as one screen.
 - With the X11 backend, copying or dragging more than the X server takes in one request (it depends on the server,
   often 16 MB) to other programs. Pasting and dropping has no such limit.
-- From fltkl: the preferences.
-- Watching file descriptors and idle callbacks in the event loop.
 - Input methods and dead keys with the X11 backend.
 - Showing input methods next to the text cursor with SDL 3.
 - Dragging files or pictures out, and dragging to windows that only have an XdndProxy, such as

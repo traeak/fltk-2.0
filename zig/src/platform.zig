@@ -135,6 +135,9 @@ pub const Mask = struct {
 };
 
 pub const VTable = struct {
+    /// If wait() also ends when something happens to the files of app.addFile(), and calls
+    /// app.filesReady() then. Otherwise app looks for that itself, every 10 ms.
+    waits_for_files: bool = false,
     deinit: *const fn (*anyopaque) void,
     /// The window starts out hidden.
     create: *const fn (*anyopaque, Options) Error!Handle,

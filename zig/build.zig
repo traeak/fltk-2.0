@@ -38,7 +38,7 @@ pub fn build(b: *std.Build) void {
         .none => {},
     }
 
-    for ([_][]const u8{ "hello", "button", "nine_patch", "widgets", "controls", "browser", "tiles", "choosers", "bars", "editor", "dials", "help", "terminal", "shape", "window", "pictures", "drop" }) |name| {
+    for ([_][]const u8{ "hello", "button", "nine_patch", "widgets", "controls", "browser", "tiles", "choosers", "bars", "editor", "dials", "help", "terminal", "shape", "window", "settings", "loop", "pictures", "drop" }) |name| {
         const exe = b.addExecutable(.{
             .name = name,
             .root_module = b.createModule(.{

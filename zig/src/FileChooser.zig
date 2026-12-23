@@ -26,6 +26,7 @@ const Group = @import("Group.zig");
 const Input = @import("Input.zig");
 const Item = @import("items.zig").Item;
 const Menu = @import("Menu.zig");
+const Preferences = @import("Preferences.zig");
 const PathBar = @import("PathBar.zig");
 const TiledGroup = @import("TiledGroup.zig");
 const FileIcon = @import("FileIcon.zig");
@@ -71,6 +72,14 @@ pub const Options = struct {
 /// They must stay valid while there is a chooser.
 pub var places: []const Place = &.{};
 
+/// If there is one the user can add directories to the places, and it remembers them. Saved at once
+/// when they change. The names in it are those of FLTK 2, so
+/// openUser(gpa, io, "fltk.org", "filechooser") has the favorites of its programs. It must
+/// stay valid while there is a chooser.
+pub var favorites: ?*Preferences = null;
+/// As in FLTK 2.
+const most_favorites = 100;
+
 /// Change these for other languages.
 pub var texts: Texts = .{};
 
@@ -84,6 +93,8 @@ pub const Texts = struct {
     /// Those that are there, in the home directory.
     in_home: []const []const u8 = &.{ "Desktop", "Documents", "Downloads" },
     computer: []const u8 = "Computer",
+    favorite: []const u8 = "&Favorite",
+    favorite_tooltip: []const u8 = "Keep this directory in the list",
     up: []const u8 = "Go up",
     new_directory: []const u8 = "New &directory",
     new_directory_name: []const u8 = "Name of the new directory:",
@@ -95,6 +106,7 @@ pub const Texts = struct {
     replace: []const u8 = "There already is a file with this name. Replace it?",
     cannot_open: []const u8 = "This cannot be opened:",
     cannot_create: []const u8 = "This cannot be created:",
+    cannot_save: []const u8 = "This cannot be saved:",
     not_there: []const u8 = "It does not exist",
     not_allowed: []const u8 = "Permission denied",
     not_directory: []const u8 = "It is not a directory",
@@ -145,6 +157,10 @@ up: *Button,
 path_bar: *PathBar,
 new_directory: *Button,
 place_list: *Browser,
+/// How many of them are not favorites.
+fixed_places: usize = 0,
+/// Null without favorites.
+favorite: ?*Button = null,
 list: *Browser,
 preview: *FilePreview,
 name: *Input,
@@ -201,12 +217,21 @@ pub fn create(parent: *Group, rect: Rectangle, options: Options) Error!*FileChoo
     f.new_directory.widget.setCallback(newDirectory, f);
 
     const tiles: *TiledGroup = try .create(g, .{});
-    f.place_list = try .create(&tiles.group, .{}, "");
+    // With the check button below it, if there is one.
+    const side: ?*Group = if (favorites != null) try .create(&tiles.group, .{}, "") else null;
+    f.place_list = try .create(side orelse &tiles.group, .{}, "");
     f.place_list.columns = 12;
     f.place_list.rows = 1;
     f.place_list.group.widget.when = .{ .release = true };
     f.place_list.group.widget.setCallback(placeChosen, f);
     try f.addPlaces();
+    if (side) |s| {
+        const b: *Button = try .createCheck(s, .{}, texts.favorite);
+        b.widget.tooltip = texts.favorite_tooltip;
+        b.widget.setCallback(favoriteChanged, f);
+        f.favorite = b;
+        try s.setLayout(column(&.{ grow(f.place_list), fixed(b) }), .{ .border = 0 });
+    }
     f.list = try .create(&tiles.group, .{}, "");
     f.list.multiple = options.kind == .open_many;
     f.list.rows = 14;
@@ -222,7 +247,7 @@ pub fn create(parent: *Group, rect: Rectangle, options: Options) Error!*FileChoo
         .{ .label = texts.column_time, .width = 9 * text_size + 6 },
     });
     f.preview = try .create(&tiles.group, .{});
-    try tiles.setTiles(row(&.{ fixed(f.place_list), grow(f.list), fixed(f.preview) }));
+    try tiles.setTiles(row(&.{ fixed(if (side) |s| &s.widget else &f.place_list.group.widget), grow(f.list), fixed(f.preview) }));
 
     f.name = try .create(g, .{}, texts.name);
     f.name.columns = 24;
@@ -327,6 +352,75 @@ fn addPlaces(f: *FileChooser) Error!void {
     const root = if (home) |path| std.fs.path.parsePath(path).root else "/";
     if (@import("builtin").os.tag != .windows) try f.addPlace(texts.computer, root);
     for (places) |p| try f.addPlace(p.label, p.path);
+    f.fixed_places = f.place_list.items.children.items.len;
+    const prefs = favorites orelse return;
+    for (0..most_favorites) |i| {
+        var buffer: [20]u8 = undefined;
+        const path = prefs.root.text(favoriteName(&buffer, i)) orelse break;
+        if (path.len == 0) break;
+        // Edited, or from another system.
+        if (std.fs.path.isAbsolute(path)) try f.addFavorite(path);
+    }
+}
+
+fn favoriteName(buffer: *[20]u8, index: usize) []const u8 {
+    return std.fmt.bufPrint(buffer, "favorite{d:0>2}", .{index}) catch unreachable;
+}
+
+fn addFavorite(f: *FileChooser, path: []const u8) Error!void {
+    const name = std.fs.path.basename(path);
+    try f.addPlace(if (name.len > 0) name else path, path);
+}
+
+fn placeOf(w: *const Widget) *const Place {
+    return @ptrCast(@alignCast(w.callback.data.?));
+}
+
+fn findFavorite(f: *const FileChooser, path: []const u8) ?*Widget {
+    return for (f.place_list.items.children.items[f.fixed_places..]) |w| {
+        if (std.mem.eql(u8, placeOf(w).path, path)) break w;
+    } else null;
+}
+
+fn favoriteChanged(w: *Widget, data: ?*anyopaque) void {
+    const f = of(data);
+    f.setFavorite(w.flags.state) catch |err| switch (err) {
+        error.SaveFailed, error.AccessDenied => f.complain(texts.cannot_save, favorites.?.path, err),
+        else => |e| app.fail(e),
+    };
+}
+
+fn setFavorite(f: *FileChooser, on: bool) (Error || Preferences.SaveError)!void {
+    const prefs = favorites orelse return;
+    const old = f.findFavorite(f.directory);
+    if (on and old == null and f.place_list.items.children.items.len - f.fixed_places < most_favorites) {
+        try f.addFavorite(f.directory);
+    } else if (!on) if (old) |w| {
+        _ = try f.place_list.selectOnly(null);
+        w.destroy();
+    };
+    f.place_list.rowsChanged();
+    try f.showPlace();
+    const list = f.place_list.items.children.items[f.fixed_places..];
+    for (0..most_favorites) |i| {
+        var buffer: [20]u8 = undefined;
+        const name = favoriteName(&buffer, i);
+        if (i < list.len) prefs.root.setText(name, placeOf(list[i]).path) catch |err| switch (err) {
+            error.InvalidName => unreachable,
+            error.OutOfMemory => |e| return e,
+        } else _ = prefs.root.remove(name);
+    }
+    try prefs.save();
+}
+
+/// Shows which place the directory is, if any.
+fn showPlace(f: *FileChooser) Error!void {
+    var here: ?Browser.Mark = null;
+    for (f.place_list.items.children.items, 0..) |w, i| {
+        if (std.mem.eql(u8, placeOf(w).path, f.directory)) here = .init(&.{@intCast(i)});
+    }
+    _ = try f.place_list.selectOnly(here);
+    if (f.favorite) |b| _ = b.widget.setState(f.findFavorite(f.directory) != null);
 }
 
 /// The label is not interpreted. The path is kept as the tooltip.
@@ -417,13 +511,7 @@ pub fn go(f: *FileChooser, path: []const u8) !void {
     if (std.mem.eql(u8, std.fs.path.dirname(new) orelse new, new)) f.up.widget.deactivate() else f.up.widget.activate();
     LastDirectory.set(new);
     f.list.area.scrollTo(0, 0);
-    // Shows which place this is, if any.
-    var here: ?Browser.Mark = null;
-    for (f.place_list.items.children.items, 0..) |w, i| {
-        const p: *const Place = @ptrCast(@alignCast(w.callback.data.?));
-        if (std.mem.eql(u8, p.path, new)) here = .init(&.{@intCast(i)});
-    }
-    _ = try f.place_list.selectOnly(here);
+    try f.showPlace();
 }
 
 fn load(f: *FileChooser, path: []const u8) !void {
@@ -660,8 +748,7 @@ fn upPushed(_: *Widget, data: ?*anyopaque) void {
 fn placeChosen(_: *Widget, data: ?*anyopaque) void {
     const f = of(data);
     const w = (f.place_list.currentItem() catch |err| return app.fail(err)) orelse return;
-    const p: *const Place = @ptrCast(@alignCast(w.callback.data.?));
-    f.visit(p.path);
+    f.visit(placeOf(w).path);
 }
 
 fn hiddenChanged(_: *Widget, data: ?*anyopaque) void {
