@@ -1,0 +1,128 @@
+// Part of the Zig port of FLTK 2. Derived from FLTK 2.0,
+// Copyright 1998-2011 by Bill Spitzak and others.
+// Licensed under the FLTK Library License (GNU LGPL v2 with exceptions);
+// see COPYING at the top of the repository.
+
+//! Reads pictures: PNG, GIF and JPEG. What it is follows from the content, as the
+//! names of files are often wrong about it.
+
+const std = @import("std");
+const gif = @import("gif.zig");
+const jpeg = @import("jpeg.zig");
+const png = @import("png.zig");
+
+pub const Error = png.Error || gif.Error || jpeg.Error || error{UnknownFormat};
+
+pub const Image = struct {
+    width: u32,
+    height: u32,
+    /// Four bytes per pixel, alpha not premultiplied.
+    rgba: []u8,
+
+    pub fn deinit(i: Image, gpa: std.mem.Allocator) void {
+        gpa.free(i.rgba);
+    }
+};
+
+pub const Size = struct {
+    width: u32,
+    height: u32,
+
+    /// A small file can claim to be huge.
+    pub fn isTooLarge(s: Size) bool {
+        return @as(u64, s.width) * s.height > most_pixels;
+    }
+};
+
+/// GIF and JPEG pictures with more are refused.
+pub const most_pixels = 40_000_000;
+
+pub const Format = enum { png, gif, jpeg };
+
+/// The first few bytes are enough.
+pub fn formatOf(bytes: []const u8) ?Format {
+    if (std.mem.startsWith(u8, bytes, "\x89PNG")) return .png;
+    if (std.mem.startsWith(u8, bytes, "GIF8")) return .gif;
+    if (std.mem.startsWith(u8, bytes, "\xff\xd8\xff")) return .jpeg;
+    return null;
+}
+
+/// Only looks at the header. Null if there is none.
+pub fn sizeOf(bytes: []const u8) ?Size {
+    switch (formatOf(bytes) orelse return null) {
+        .png => {
+            if (bytes.len < 24) return null;
+            return .{ .width = std.mem.readInt(u32, bytes[16..20], .big), .height = std.mem.readInt(u32, bytes[20..24], .big) };
+        },
+        .gif => return gif.sizeOf(bytes),
+        .jpeg => return jpeg.sizeOf(bytes),
+    }
+}
+
+pub fn decode(gpa: std.mem.Allocator, bytes: []const u8) Error!Image {
+    return switch (formatOf(bytes) orelse return error.UnknownFormat) {
+        .png => png.decode(gpa, bytes),
+        .gif => gif.decode(gpa, bytes),
+        .jpeg => jpeg.decode(gpa, bytes),
+    };
+}
+
+const testing = std.testing;
+
+fn expectLike(comptime name: []const u8, comptime reference: []const u8, tolerance: u8) !void {
+    const gpa = testing.allocator;
+    const bytes = @embedFile("testdata/" ++ name);
+    const got = try decode(gpa, bytes);
+    defer got.deinit(gpa);
+    const wanted = try png.decode(gpa, @embedFile("testdata/" ++ reference));
+    defer wanted.deinit(gpa);
+    try testing.expectEqual(Size{ .width = wanted.width, .height = wanted.height }, sizeOf(bytes).?);
+    try testing.expectEqual(wanted.width, got.width);
+    try testing.expectEqual(wanted.height, got.height);
+    for (got.rgba, wanted.rgba, 0..) |a, b, i| {
+        // The color of what is transparent does not matter.
+        if (wanted.rgba[i | 3] == 0 and i % 4 != 3) continue;
+        const difference = @abs(@as(i32, a) - b);
+        if (difference > tolerance) {
+            std.debug.print("{s}: {d} instead of {d} at {d}, {d}\n", .{ name, a, b, i / 4 % got.width, i / 4 / got.width });
+            return error.TestUnexpectedResult;
+        }
+    }
+}
+
+test "GIF pictures" {
+    try expectLike("plain.gif", "plain.png", 0);
+    try expectLike("interlaced.gif", "plain.png", 0);
+    // Smaller than the screen, transparent, and with a second frame.
+    try expectLike("frames.gif", "frames.png", 0);
+}
+
+test "JPEG pictures" {
+    // The same picture stored in another way has the same pixels.
+    inline for (.{
+        .{ "444", "444" },     .{ "420", "420" },         .{ "422", "422" },               .{ "gray", "gray" },
+        .{ "restart", "420" }, .{ "progressive", "420" }, .{ "progressive_gray", "gray" }, .{ "progressive_restart", "444" },
+    }) |names| try expectLike(names[0] ++ ".jpg", names[1] ++ ".png", 2);
+    try expectLike("cmyk.jpg", "cmyk.png", 3);
+}
+
+test "damaged pictures" {
+    const gpa = testing.allocator;
+    var prng: std.Random.DefaultPrng = .init(6);
+    const random = prng.random();
+    inline for (.{ "plain.gif", "frames.gif", "420.jpg", "restart.jpg", "progressive.jpg", "cmyk.jpg", "plain.png" }) |name| {
+        const good = @embedFile("testdata/" ++ name);
+        for (0..150) |round| {
+            const copy = try gpa.dupe(u8, good);
+            defer gpa.free(copy);
+            for (0..random.uintAtMost(usize, 6)) |_| copy[random.uintLessThan(usize, copy.len)] = random.int(u8);
+            const part = if (round % 2 == 0) copy else copy[0..random.uintAtMost(usize, copy.len)];
+            // Not one that has become huge, as that takes long.
+            const size = sizeOf(part) orelse continue;
+            if (@as(u64, size.width) * size.height > 1 << 20) continue;
+            const image = decode(gpa, part) catch continue;
+            try testing.expectEqual(@as(usize, image.width) * image.height * 4, image.rgba.len);
+            image.deinit(gpa);
+        }
+    }
+}

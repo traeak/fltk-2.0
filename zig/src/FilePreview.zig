@@ -14,7 +14,7 @@ const Style = @import("Style.zig");
 const Widget = @import("Widget.zig");
 const files = @import("files.zig");
 const label_text = @import("label.zig");
-const png = @import("png.zig");
+const images = @import("image.zig");
 const Rectangle = @import("geometry.zig").Rectangle;
 const FilePreview = @This();
 
@@ -24,12 +24,11 @@ pub var default_style: Style = .{ .parent = &Style.default, .text_font = .courie
 
 const text_size = 4096;
 const largest_picture = 32 << 20;
-const most_pixels = 40_000_000;
 
 widget: Widget,
 buffer: [text_size]u8 = undefined,
 text: []const u8 = "",
-picture: ?png.Image = null,
+picture: ?images.Image = null,
 info_buffer: [120]u8 = undefined,
 info: []const u8 = "",
 
@@ -77,16 +76,15 @@ pub fn setFile(p: *FilePreview, path: ?[]const u8) Error!void {
         p.info = "Cannot be read";
         return;
     };
-    if (std.mem.startsWith(u8, start, "\x89PNG") and start.len >= 24 and s.size <= largest_picture) picture: {
-        // A small file can claim to be huge.
-        const pixels = @as(u64, std.mem.readInt(u32, start[16..20], .big)) * std.mem.readInt(u32, start[20..24], .big);
-        if (pixels > most_pixels) break :picture;
+    if (images.formatOf(start) != null and s.size <= largest_picture) picture: {
         const bytes = cwd.readFileAlloc(app.io, name, app.gpa, .limited(largest_picture)) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => break :picture,
         };
         defer app.gpa.free(bytes);
-        const image = png.decode(app.gpa, bytes) catch |err| switch (err) {
+        const claimed = images.sizeOf(bytes) orelse break :picture;
+        if (claimed.isTooLarge()) break :picture;
+        const image = images.decode(app.gpa, bytes) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => break :picture,
         };
@@ -142,7 +140,7 @@ fn draw(w: *Widget, c: *Canvas) Error!void {
 }
 
 /// Never larger than it is.
-fn drawSmall(c: *Canvas, image: png.Image, r: Rectangle) Error!void {
+fn drawSmall(c: *Canvas, image: images.Image, r: Rectangle) Error!void {
     const iw: i64 = image.width;
     const ih: i64 = image.height;
     if (iw == 0 or ih == 0 or r.w <= 0 or r.h <= 0) return;
@@ -169,7 +167,7 @@ fn drawSmall(c: *Canvas, image: png.Image, r: Rectangle) Error!void {
 }
 
 /// Looks at no more than 4 by 4 places in there.
-fn average(image: png.Image, x0: i64, y0: i64, x1: i64, y1: i64) [4]u8 {
+fn average(image: images.Image, x0: i64, y0: i64, x1: i64, y1: i64) [4]u8 {
     const nx = std.math.clamp(x1 - x0, 1, 4);
     const ny = std.math.clamp(y1 - y0, 1, 4);
     var sum: [4]u32 = @splat(0);

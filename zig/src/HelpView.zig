@@ -4,13 +4,13 @@
 // see COPYING at the top of the repository.
 
 //! Shows a page of simple HTML, such as the help of a program. It knows headings,
-//! lists, tables, fonts, colors, links and PNG images, but no style sheets.
+//! lists, tables, fonts, colors, links and images, but no style sheets.
 
 const std = @import("std");
 const app = @import("app.zig");
 const html = @import("html.zig");
 const label_text = @import("label.zig");
-const png = @import("png.zig");
+const images = @import("image.zig");
 const Canvas = @import("Canvas.zig");
 const Color = @import("color.zig").Color;
 const Event = @import("event.zig").Event;
@@ -32,7 +32,6 @@ pub var default_style: Style = .{ .parent = &Style.default, .text_font = .times,
 const margin = 6;
 const largest_page = 64 << 20;
 const largest_picture = 32 << 20;
-const most_pixels = 40_000_000;
 
 /// Gets the name of each page before it is loaded, without the "#" and what is
 /// after it. Returns the name of the file to read, which may be another one, or
@@ -74,7 +73,7 @@ follow: ?Follow = null,
 /// Where the page came from, for links to others. Change it with load().
 name: []u8 = &.{},
 document: html.Document,
-pictures: []?png.Image = &.{},
+pictures: []?images.Image = &.{},
 /// Where position() was before the last link or load(), for a way back.
 previous_position: usize = 0,
 
@@ -249,13 +248,12 @@ fn readPage(name: []const u8) ![]u8 {
     return read(name, largest_page);
 }
 
-fn readPicture(name: []const u8) ?png.Image {
+fn readPicture(name: []const u8) ?images.Image {
     const bytes = read(name, largest_picture) catch return null;
     defer app.gpa.free(bytes);
-    if (bytes.len < 24) return null;
-    const w: u64 = std.mem.readInt(u32, bytes[16..20], .big);
-    if (w * std.mem.readInt(u32, bytes[20..24], .big) > most_pixels) return null;
-    return png.decode(app.gpa, bytes) catch null;
+    const size = images.sizeOf(bytes) orelse return null;
+    if (size.isTooLarge()) return null;
+    return images.decode(app.gpa, bytes) catch null;
 }
 
 fn replacePage(v: *HelpView, source: []const u8, name: []const u8, local: []const u8) Error!void {
@@ -263,7 +261,7 @@ fn replacePage(v: *HelpView, source: []const u8, name: []const u8, local: []cons
     errdefer new.deinit();
     const kept = try app.gpa.dupe(u8, name);
     errdefer app.gpa.free(kept);
-    const pictures = try app.gpa.alloc(?png.Image, new.images.len);
+    const pictures = try app.gpa.alloc(?images.Image, new.images.len);
     errdefer app.gpa.free(pictures);
     @memset(pictures, null);
     for (new.images, pictures) |image, *p| {

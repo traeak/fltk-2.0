@@ -8,12 +8,18 @@
 const std = @import("std");
 const Canvas = @import("Canvas.zig");
 const Symbol = @import("Symbol.zig");
+const images = @import("image.zig");
 const png = @import("png.zig");
 const Rectangle = @import("geometry.zig").Rectangle;
 const ImageSymbol = @This();
 
 symbol: Symbol = .{ .vtable = &.{ .draw = draw, .measure = measure } },
-image: png.Image,
+image: images.Image,
+
+/// PNG, GIF or JPEG.
+pub fn init(gpa: std.mem.Allocator, bytes: []const u8) images.Error!ImageSymbol {
+    return .{ .image = try images.decode(gpa, bytes) };
+}
 
 pub fn initPng(gpa: std.mem.Allocator, bytes: []const u8) png.Error!ImageSymbol {
     return .{ .image = try png.decode(gpa, bytes) };

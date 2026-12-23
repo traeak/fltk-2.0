@@ -4774,3 +4774,37 @@ test "large text in a terminal is not written over" {
     try a.print("\nx");
     try expectEqual(small, a.y - second);
 }
+
+test "GIF and JPEG pictures in the widgets" {
+    const io = testing.io;
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // The names are wrong on purpose.
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.jpg", .data = @embedFile("testdata/plain.gif") });
+    try tmp.dir.writeFile(io, .{ .sub_path = "b.gif", .data = @embedFile("testdata/progressive.jpg") });
+    try tmp.dir.writeFile(io, .{ .sub_path = "page.html", .data = "<img src=a.jpg><img src=b.gif>" });
+    const root = try tmp.dir.realPathFileAlloc(io, ".", testing.allocator);
+    defer testing.allocator.free(root);
+    const window, const v = try helpWindow(&s, 300, 200);
+    defer window.destroy();
+    for ([_][]const u8{ "page.html", "a.jpg", "b.gif" }, 0..) |name, i| {
+        const path = try std.fs.path.join(testing.allocator, &.{ root, name });
+        defer testing.allocator.free(path);
+        if (i == 0) {
+            try v.load(path);
+            for (v.pictures) |p| try expectEqual(61, p.?.width);
+            continue;
+        }
+        const p: *fltk.FilePreview = try .create(&window.group, .init(0, 0, 100, 100));
+        try p.setFile(path);
+        try expect(std.mem.startsWith(u8, p.info, "61 x 43"));
+        try expectEqual(43, p.picture.?.height);
+    }
+    var symbol: fltk.ImageSymbol = try .init(testing.allocator, @embedFile("testdata/420.jpg"));
+    defer symbol.deinit(testing.allocator);
+    try expectEqual(61, symbol.symbol.vtable.measure(&symbol.symbol, .{ .w = 0, .h = 0 }).w);
+    try expectEqual(error.UnknownFormat, fltk.ImageSymbol.init(testing.allocator, "BM"));
+}

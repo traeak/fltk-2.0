@@ -13,16 +13,7 @@ pub const Error = error{ InvalidPng, UnsupportedPng, OutOfMemory };
 
 const signature = "\x89PNG\r\n\x1a\n";
 
-pub const Image = struct {
-    width: u32,
-    height: u32,
-    /// Four bytes per pixel, alpha not premultiplied.
-    rgba: []u8,
-
-    pub fn deinit(i: Image, gpa: std.mem.Allocator) void {
-        gpa.free(i.rgba);
-    }
-};
+pub const Image = @import("image.zig").Image;
 
 const max_side = 1 << 14;
 

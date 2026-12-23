@@ -77,6 +77,8 @@ pub const Font = @import("fonts.zig").Font;
 pub const Canvas = @import("Canvas.zig");
 pub const Surface = @import("Surface.zig");
 pub const png = @import("png.zig");
+/// Reads PNG, GIF and JPEG.
+pub const image = @import("image.zig");
 
 pub const event = @import("event.zig");
 pub const Event = event.Event;
@@ -90,6 +92,8 @@ test {
     _ = @import("fonts.zig");
     _ = @import("digits.zig");
     _ = @import("html.zig");
+    _ = @import("gif.zig");
+    _ = @import("jpeg.zig");
     _ = @import("nine_patch.zig");
     _ = @import("nine_patch_scale.zig");
     // Only what needs no SDL.

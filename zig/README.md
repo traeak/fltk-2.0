@@ -170,8 +170,8 @@ try help.show();
 HelpView shows simple HTML: headings, paragraphs, lists, tables, `pre`, fonts, colors,
 links and images. It reads the page once into blocks and only breaks the lines again
 when the width or the text size changes. There are no style sheets, no forms and no
-`rowspan`, percentages only count for the width of tables, and images other than PNG
-are shown as a frame with their `alt` text or name. `follow` gets every page before it
+`rowspan`, percentages only count for the width of tables, and images other than
+PNG, GIF and JPEG are shown as a frame with their `alt` text or name. `follow` gets every page before it
 is loaded, to fetch it from elsewhere or to open a web browser. See examples/help.zig.
 
 ## Terminal text, files and digits
@@ -190,6 +190,13 @@ there and keeps the last part, unless that is a directory.
 with alt change the digit at the cursor. The text may be more than a number. This user
 interface is by Digital Domain, who allow it for GPL, LGPL and FLTK licensed code only;
 so src/digits.zig must stay under this license. See examples/terminal.zig.
+
+## Pictures
+
+`fltk.image.decode` reads PNG, GIF and JPEG (baseline and progressive, also CMYK), as
+do `ImageSymbol.init`, HelpView and the preview of the file chooser. What a file is
+follows from its content and not from its name. GIF and JPEG files that are damaged or cut off
+show as much as could be read. Nine-patches are PNG only.
 
 ## Windows with a shape
 
@@ -231,7 +238,8 @@ other programs go away. Set your own handler after `fltk.init` to see them.
   PackedGroup, BarGroup, StatusBar, Browser, TextDisplay (also as an editor), Menu,
   which is a menu bar, a choice, a menu button, a cycle button or a context menu,
   HelpView, FileInput, AnsiWidget, and the choosers above.
-- Images other than PNG, and MultiImage and SharedImage.
+- Images other than PNG, GIF and JPEG, such as BMP and XPM; moving GIFs, which stay at their
+  first frame; turning photos as their camera says; and MultiImage and SharedImage.
 - The choosers of the system, such as the one of Windows; icons for the kinds of
   files; and favorites that are remembered. A program can keep its own and put
   them in `FileChooser.places`.
