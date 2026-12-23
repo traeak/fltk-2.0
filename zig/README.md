@@ -67,6 +67,11 @@ Labels to the left of the widgets in a column line up. Compared to fltkl:
 `presize` is `measure` and `fit`, `GroupStack` is `stack`, `presizeToMaxWide` is
 `sameWidth`, and brackets in a `LayoutAdder` are `grow`. See src/Layout.zig.
 
+In a `TiledGroup` the user can drag the edges between the children. `setTiles`
+takes the same rows and columns; what was dragged is kept when the window changes
+size or a tile is hidden for a while. As in FLTK 2 it also works with rectangles
+that cover the group. See examples/tiles.zig.
+
 ## Nine patch images
 
 `NinePatch.initPng` reads an image with a border of one pixel that marks which
@@ -102,7 +107,7 @@ other programs go away. Set your own handler after `fltk.init` to see them.
 
 ## Not there yet
 
-- Tiled groups, choosers and so on. There are Widget, Group, ScrollGroup, TabGroup,
+- Choosers and so on. There are Widget, Group, ScrollGroup, TabGroup, TiledGroup,
   Window, Button (also as a check, radio or return button), Input (also as an
   output field), ValueInput, Slider, Scrollbar, ProgressBar, Browser and Menu,
   which is a menu bar, a choice, a menu button or a context menu.

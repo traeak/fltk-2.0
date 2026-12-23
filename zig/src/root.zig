@@ -21,6 +21,7 @@ pub const Scrollbar = @import("Scrollbar.zig");
 pub const ScrollGroup = @import("ScrollGroup.zig");
 pub const ScrollArea = @import("ScrollArea.zig");
 pub const TabGroup = @import("TabGroup.zig");
+pub const TiledGroup = @import("TiledGroup.zig");
 pub const Browser = @import("Browser.zig");
 pub const walk = @import("walk.zig");
 pub const ProgressBar = @import("ProgressBar.zig");

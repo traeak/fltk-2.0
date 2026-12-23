@@ -2091,3 +2091,203 @@ test "tooltips of parts of widgets" {
     try press(&s, window, .escape, "");
     try expectEqual(null, fltk.Tooltip.shown());
 }
+
+fn plainTile(t: *fltk.TiledGroup, r: fltk.Rectangle) !*fltk.Widget {
+    return .create(&t.group, r, "");
+}
+
+fn dragTo(s: *Setup, window: *fltk.Window, x: i32, y: i32, to_x: i32, to_y: i32) !void {
+    try mouse(s, window, x, y, true);
+    try moveTo(s, window, to_x, to_y);
+    try mouse(s, window, to_x, to_y, false);
+}
+
+test "tiles with places" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(300, 300, "test");
+    defer window.destroy();
+    window.group.resizable = .all;
+    const t: *fltk.TiledGroup = try .create(&window.group, .sized(300, 300));
+    t.group.widget.setCallback(countCall, null);
+    const a = try plainTile(t, .init(0, 0, 150, 150));
+    const b = try plainTile(t, .init(150, 0, 150, 150));
+    const c = try plainTile(t, .init(0, 150, 70, 150));
+    const d = try plainTile(t, .init(70, 150, 80, 150));
+    const e = try plainTile(t, .init(150, 150, 150, 150));
+    try window.show();
+    try app.check();
+    calls = 0;
+    const cursor = &s.headless.cursor;
+    try moveTo(&s, window, 148, 50);
+    try expectEqual(.we, cursor.*);
+    try moveTo(&s, window, 30, 152);
+    try expectEqual(.ns, cursor.*);
+    try moveTo(&s, window, 151, 149);
+    try expectEqual(.move, cursor.*);
+    // Not at the outside, and not where the edge does not go.
+    try moveTo(&s, window, 299, 50);
+    try expectEqual(.default, cursor.*);
+    try moveTo(&s, window, 70, 50);
+    try expectEqual(.default, cursor.*);
+
+    // In a corner in both directions, for all that are in line.
+    try dragTo(&s, window, 151, 149, 171, 99);
+    try expect(a.rect.eql(.init(0, 0, 170, 100)));
+    try expect(b.rect.eql(.init(170, 0, 130, 100)));
+    try expect(d.rect.eql(.init(70, 100, 100, 200)));
+    try expect(e.rect.eql(.init(170, 100, 130, 200)));
+    try expectEqual(1, calls);
+    // Only a click.
+    try single(&s, window, 170, 50, .{});
+    try expectEqual(1, calls);
+    // It takes others along, but not out of the group.
+    t.group.widget.when.changed = true;
+    try dragTo(&s, window, 170, 50, -80, 50);
+    try expectEqual(3, calls);
+    try expectEqual(0, a.rect.w);
+    try expectEqual(0, c.rect.w);
+    try expectEqual(0, d.rect.w);
+    try expect(b.rect.eql(.init(0, 0, 300, 100)));
+    // They come out again, one after the other.
+    try dragTo(&s, window, 2, 200, 42, 200);
+    try expectEqual(40, c.rect.w);
+    try expectEqual(0, d.rect.w);
+    try expectEqual(40, a.rect.w);
+    try dragTo(&s, window, 40, 50, 100, 50);
+    try expectEqual(100, a.rect.w);
+
+    t.reset();
+    try app.check();
+    try expect(d.rect.eql(.init(70, 150, 80, 150)));
+    // The last ones take the change. The place that was dragged to is kept
+    // when there is no room for it.
+    try t.moveRight(a, 200);
+    try t.moveBottom(b, 50);
+    try t.moveRight(b, 10); // Cannot move.
+    window.widget().resize(.init(0, 0, 400, 300));
+    try app.check();
+    try expect(b.rect.eql(.init(200, 0, 200, 50)));
+    window.widget().resize(.init(0, 0, 100, 300));
+    try app.check();
+    try expectEqual(100, a.rect.w);
+    try expectEqual(0, b.rect.w);
+    window.widget().resize(.init(0, 0, 300, 300));
+    try app.check();
+    try expect(a.rect.eql(.init(0, 0, 200, 50)));
+
+    // Less of them, and none.
+    t.reset();
+    try app.check();
+    t.group.widget.setCallback(destroyIt, null);
+    t.group.widget.when = .{ .release = true };
+    c.destroy();
+    try app.check();
+    try dragTo(&s, window, 150, 50, 160, 50);
+    try expectEqual(0, window.group.children.items.len);
+    const empty: *fltk.TiledGroup = try .create(&window.group, .sized(300, 300));
+    try app.check();
+    try single(&s, window, 100, 100, .{});
+    try expect(empty.group.widget.visible());
+}
+
+test "tiles from a layout" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const layout_ = fltk.layout;
+    const window: *fltk.Window = try .create(0, 0, "test");
+    defer window.destroy();
+    const t: *fltk.TiledGroup = try .create(&window.group, .{});
+    var tiles: [3]*fltk.Widget = undefined;
+    for (&tiles) |*w| {
+        w.* = try plainTile(t, .{});
+        w.*.wanted = .{ .w = 100, .h = 60 };
+    }
+    try t.setTiles(layout_.row(&.{ layout_.fixed(tiles[0]), layout_.grow(layout_.column(&.{ layout_.grow(tiles[1]), layout_.fixed(tiles[2]) })) }));
+    try window.group.setLayout(layout_.column(&.{layout_.grow(t)}), .{ .border = 0 });
+    const size = try t.group.widget.measure();
+    try expectEqual(200, size.w);
+    try expectEqual(120, size.h);
+    try window.show();
+    try app.check();
+    try expect(tiles[0].rect.eql(.init(0, 0, 100, 120)));
+    try expect(tiles[2].rect.eql(.init(100, 60, 100, 60)));
+    try dragTo(&s, window, 100, 30, 60, 30);
+    try dragTo(&s, window, 150, 60, 150, 90);
+    try expect(tiles[0].rect.eql(.init(0, 0, 60, 120)));
+    try expect(tiles[1].rect.eql(.init(60, 0, 140, 90)));
+    // The window stays as it is, and what grows is as the layout says.
+    try expectEqual(size, try t.group.widget.measure());
+    try expectEqual(200, window.widget().rect.w);
+    window.widget().resize(.init(0, 0, 300, 220));
+    try app.check();
+    try expect(tiles[0].rect.eql(.init(0, 0, 60, 220)));
+    try expect(tiles[2].rect.eql(.init(60, 190, 240, 30)));
+    // The others take the place of a hidden one.
+    tiles[2].hide();
+    try app.check();
+    try expect(tiles[1].rect.eql(.init(60, 0, 240, 220)));
+    try expectEqual(60, tiles[0].rect.w);
+    tiles[2].show();
+    try app.check();
+    try expect(tiles[2].rect.eql(.init(60, 190, 240, 30)));
+    tiles[0].hide();
+    try app.check();
+    try expect(tiles[1].rect.eql(.init(0, 0, 300, 190)));
+    tiles[0].show();
+    try app.check();
+    try expect(tiles[0].rect.eql(.init(0, 0, 60, 220)));
+    t.reset();
+    try app.check();
+    try expect(tiles[0].rect.eql(.init(0, 0, 100, 220)));
+    try expectEqual(160, tiles[1].rect.h);
+}
+
+test "one tile grows" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(300, 100, "test");
+    defer window.destroy();
+    window.group.resizable = .all;
+    const t: *fltk.TiledGroup = try .create(&window.group, .sized(300, 100));
+    var tiles: [3]*fltk.Widget = undefined;
+    for (&tiles, 0..) |*w, i| w.* = try plainTile(t, .init(@intCast(100 * i), 0, 100, 100));
+    t.group.resizable = .{ .child = tiles[1] };
+    try window.show();
+    try app.check();
+    try dragTo(&s, window, 100, 50, 80, 50);
+    window.widget().resize(.init(0, 0, 400, 100));
+    try app.check();
+    try expect(tiles[0].rect.eql(.init(0, 0, 80, 100)));
+    try expect(tiles[1].rect.eql(.init(80, 0, 220, 100)));
+    try expect(tiles[2].rect.eql(.init(300, 0, 100, 100)));
+}
+
+test "a tile does not draw over others" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(200, 50, "test");
+    defer window.destroy();
+    const t: *fltk.TiledGroup = try .create(&window.group, .sized(200, 50));
+    const g: *fltk.Group = try .create(&t.group, .init(0, 0, 100, 50), "");
+    g.resizable = .none;
+    const wide: *fltk.Widget = try .create(g, .init(0, 0, 100, 50), "");
+    try wide.setStyle(.box, &fltk.boxes.flat.symbol);
+    try wide.setStyle(.color, .red);
+    _ = try plainTile(t, .init(100, 0, 100, 50));
+    try window.show();
+    try app.check();
+    const other = window.surface.at(150, 25);
+    try t.moveRight(&g.widget, 40);
+    try app.check();
+    try expectEqual(0xff0000, window.surface.at(39, 25));
+    try expectEqual(other, window.surface.at(45, 25));
+    // Also when only that one is drawn again.
+    wide.redraw();
+    try app.check();
+    try expectEqual(other, window.surface.at(45, 25));
+}

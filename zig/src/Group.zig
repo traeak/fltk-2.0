@@ -21,6 +21,18 @@ const Error = Widget.Error;
 
 pub var default_style: Style = .{ .parent = &Style.default, .box = &boxes.none.symbol, .color = .gray75 };
 
+/// How the places of the children follow from the original ones.
+pub const Growth = struct {
+    h: Axis,
+    v: Axis,
+
+    pub fn apply(g: Growth, o: Rectangle) Rectangle {
+        const x = g.h.move(o.x);
+        const y = g.v.move(o.y);
+        return .init(x, y, g.h.move(o.right()) - x, g.v.move(o.bottom()) - y);
+    }
+};
+
 pub const Resizable = union(enum) {
     /// Children keep their places when the group changes size.
     none,
@@ -236,6 +248,35 @@ const Axis = struct {
     }
 };
 
+/// For layout(), before growth().
+pub fn noteSize(g: *Group, why: Widget.LayoutDamage) void {
+    if (g.original.items.len > 0) return;
+    // Until something is remembered, a dimension that did not change is the
+    // one that the children were made for.
+    if (!why.w) g.original_size.w = g.widget.rect.w;
+    if (!why.h) g.original_size.h = g.widget.rect.h;
+}
+
+/// Remembers the places of the children if that was not done yet.
+pub fn growth(g: *Group) Error!Growth {
+    try g.rememberSizes();
+    const all = g.original_size;
+    var grows = all;
+    switch (g.resizable) {
+        .all => {},
+        // Only what reaches to the end.
+        .none => grows = .init(all.right(), all.bottom(), 0, 0),
+        .child => |c| if (g.find(c)) |i| {
+            grows = grows.intersect(g.original.items[i]);
+        },
+    }
+    const r = g.widget.rect;
+    return .{
+        .h = .{ .start = grows.x, .end = grows.right(), .change = r.w - all.w },
+        .v = .{ .start = grows.y, .end = grows.bottom(), .change = r.h - all.h },
+    };
+}
+
 pub fn layoutWidget(w: *Widget) Error!void {
     const g = w.asGroup().?;
     const why = w.layout_damage;
@@ -250,28 +291,11 @@ pub fn layoutWidget(w: *Widget) Error!void {
         }
         return;
     }
-    if (g.original.items.len == 0) {
-        // Until something is remembered, a dimension that did not change is
-        // the one that the children were made for.
-        if (!why.w) g.original_size.w = w.rect.w;
-        if (!why.h) g.original_size.h = w.rect.h;
-    }
-
+    g.noteSize(why);
     if ((why.w or why.h or why.contents) and g.resizable != .none) {
-        try g.rememberSizes();
-        var grows = g.original_size;
-        switch (g.resizable) {
-            .child => |c| if (g.find(c)) |i| {
-                grows = grows.intersect(g.original.items[i]);
-            },
-            else => {},
-        }
-        const h: Axis = .{ .start = grows.x, .end = grows.right(), .change = w.rect.w - g.original_size.w };
-        const v: Axis = .{ .start = grows.y, .end = grows.bottom(), .change = w.rect.h - g.original_size.h };
+        const changes = try g.growth();
         for (g.children.items, g.original.items) |child, o| {
-            const x = h.move(o.x);
-            const y = v.move(o.y);
-            const r: Rectangle = .init(x, y, h.move(o.right()) - x, v.move(o.bottom()) - y);
+            const r = changes.apply(o);
             const old = child.rect;
             child.layout_damage = child.layout_damage.with(.{
                 .x = r.x != old.x,
@@ -323,7 +347,7 @@ pub fn drawChild(child: *Widget, c: *Canvas) Error!void {
     child.damage = .{};
 }
 
-fn drawOutsideLabel(g: *const Group, child: *Widget, c: *Canvas) Error!void {
+pub fn drawOutsideLabel(g: *const Group, child: *Widget, c: *Canvas) Error!void {
     var flags = child.flags;
     if (flags.invisible or !flags.labelOutside() or child.label.len == 0) return;
     const w = g.widget.rect.w;
