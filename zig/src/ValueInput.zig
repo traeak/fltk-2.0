@@ -185,6 +185,10 @@ fn handle(w: *Widget, e: Event) bool {
             v.below_mouse = part;
             if (part != .nothing) return Widget.handleDefault(w, e);
         },
+        .shortcut => if (w.reallyVisible() and w.testShortcut() and v.input.widget.takeFocus()) {
+            v.input.select(v.input.text().len, 0);
+            return true;
+        },
         .push => if (part != .nothing) {
             v.press(part);
             return true;

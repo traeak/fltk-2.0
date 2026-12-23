@@ -131,6 +131,8 @@ pub fn setText(i: *Input, new: []const u8) Error!void {
     i.cursor = if (i.isMultiline()) 0 else new.len;
     i.mark = i.cursor;
     i.wanted_x = null;
+    i.scroll_x = 0;
+    i.scroll_y = 0;
     i.widget.flags.changed = false;
     _ = app.cancelPendingCallback(&i.widget);
     i.update();
@@ -540,6 +542,12 @@ fn handleEvent(i: *Input, e: Event) app.Error!bool {
             return true;
         },
         .key => return i.handleKey(),
+        .shortcut => {
+            const w = &i.widget;
+            if (!w.reallyVisible() or !w.testShortcut() or !w.takeFocus()) return false;
+            i.select(i.buffer.items.len, 0);
+            return true;
+        },
         .push, .drag => {
             try i.handleMouse(e);
             return true;

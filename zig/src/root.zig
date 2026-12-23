@@ -22,6 +22,13 @@ pub const ScrollGroup = @import("ScrollGroup.zig");
 pub const ScrollArea = @import("ScrollArea.zig");
 pub const TabGroup = @import("TabGroup.zig");
 pub const TiledGroup = @import("TiledGroup.zig");
+pub const ColorChooser = @import("ColorChooser.zig");
+pub const FileChooser = @import("FileChooser.zig");
+pub const FilePreview = @import("FilePreview.zig");
+pub const PathBar = @import("PathBar.zig");
+/// Messages and questions.
+pub const dialog = @import("dialog.zig");
+pub const files = @import("files.zig");
 pub const Browser = @import("Browser.zig");
 pub const walk = @import("walk.zig");
 pub const ProgressBar = @import("ProgressBar.zig");

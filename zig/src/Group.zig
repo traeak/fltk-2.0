@@ -389,6 +389,8 @@ pub fn drawOutsideLabel(g: *const Group, child: *Widget, c: *Canvas) Error!void 
 
 /// Where the current key moves the focus, or .none.
 pub fn navigationKey() event.Key {
+    // Those are for shortcuts.
+    if (app.current.modifiers.alt or app.current.modifiers.meta) return .none;
     return switch (app.current.key) {
         .tab => if (app.current.modifiers.ctrl) .none else if (app.current.modifiers.shift) .left else .right,
         .up, .down, .left, .right => app.current.key,

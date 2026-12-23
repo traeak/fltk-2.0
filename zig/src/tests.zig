@@ -2291,3 +2291,546 @@ test "a tile does not draw over others" {
     try app.check();
     try expectEqual(other, window.surface.at(45, 25));
 }
+
+/// Uses the window that opened last.
+const Answer = struct {
+    s: *Setup,
+    text: []const u8 = "",
+    key: fltk.event.Key = .none,
+    x: i32 = 0,
+    seen: fltk.Widget.Size = .{ .w = 0, .h = 0 },
+
+    fn later(a: *Answer) !void {
+        try app.addTimeout(0, .{ .function = give, .data = a });
+    }
+    fn give(data: ?*anyopaque) void {
+        const a: *Answer = @ptrCast(@alignCast(data.?));
+        const window = app.windows.items[0];
+        const r = window.widget().rect;
+        a.seen = .{ .w = r.w, .h = r.h };
+        a.s.headless.post(window, .focus_in) catch unreachable;
+        app.check() catch unreachable;
+        if (a.text.len > 0) press(a.s, window, .none, a.text) catch unreachable;
+        if (a.key != .none) press(a.s, window, a.key, "") catch unreachable;
+        if (a.x != 0) a.s.headless.click(window, if (a.x < 0) r.w + a.x else a.x, r.h - 20) catch unreachable;
+    }
+};
+
+test "messages and questions" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const dialog = fltk.dialog;
+    const window: *fltk.Window = try .create(100, 100, "test");
+    defer window.destroy();
+    try window.show();
+    try app.check();
+
+    var a: Answer = .{ .s = &s, .key = .enter };
+    try a.later();
+    try dialog.alert("{d} & @more", .{3});
+    try expectEqual(1, app.windows.items.len);
+    const small = a.seen;
+    try a.later();
+    try dialog.message("{s}", .{"A long line that has to be broken because it does not fit at all. And some more of it, and more still, until it is enough."});
+    try expect(a.seen.w > small.w and a.seen.w < 520);
+    // So long that it scrolls.
+    var long: [4000]u8 = @splat('x');
+    for (0..long.len / 5) |i| long[5 * i] = ' ';
+    try a.later();
+    try dialog.message("{s}", .{long});
+    try expect(a.seen.h < 520 and a.seen.h > 400);
+
+    try a.later();
+    try expect(try dialog.ask("Yes?", .{}));
+    a.key = .escape;
+    try a.later();
+    try expect(!try dialog.ask("Yes?", .{}));
+    try a.later();
+    try expectEqual(null, try dialog.choice("Which?", .{ .buttons = &.{ "A", "B", "C" }, .default = 1 }));
+    a.key = .enter;
+    try a.later();
+    try expectEqual(1, try dialog.choice("Which?", .{ .buttons = &.{ "A", "B", "C" }, .default = 1 }));
+    a = .{ .s = &s, .x = -20 };
+    try a.later();
+    try expectEqual(2, try dialog.choice("Which?", .{ .buttons = &.{ "A", "B", "C" }, .default = 1 }));
+
+    // The old text is selected.
+    a = .{ .s = &s, .text = "n", .key = .enter };
+    try a.later();
+    const text = (try dialog.input("Name:", "old")).?;
+    defer testing.allocator.free(text);
+    try expectEqualSlices(u8, "n", text);
+    a = .{ .s = &s, .key = .escape };
+    try a.later();
+    try expectEqual(null, try dialog.password("Password:"));
+
+    dialog.timeout = 0.01;
+    defer dialog.timeout = null;
+    try expectEqual(null, try dialog.choice("Nobody is here", .{ .buttons = &.{"A"} }));
+    try expectEqual(1, app.windows.items.len);
+}
+
+test "color chooser" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(200, 155, "test");
+    defer window.destroy();
+    const k: *fltk.ColorChooser = try .create(&window.group, .sized(200, 155), "");
+    k.group.widget.setCallback(countCall, null);
+    try window.show();
+    try app.check();
+    calls = 0;
+    try expect(k.setColor(.rgb(10, 20, 30)) and !k.setColor(.rgb(10, 20, 30)));
+    for ([_]fltk.Color{ .rgb(1, 2, 3), .rgb(255, 0, 128), .rgb(7, 200, 7), .white, .black, .rgb(30, 30, 200) }) |c| {
+        _ = k.setColor(c);
+        try expectEqual(c.pixel(), k.color().?.pixel());
+        try expectEqual(c.pixel(), k.hsv.rgb().color().pixel());
+    }
+    try expectEqual(0, calls);
+    // Red at the top left, at full brightness.
+    _ = k.setHsv(.{ .h = 1, .s = 0.5, .v = 1 });
+    try single(&s, window, 2, 2, .{});
+    try expectEqual(1, calls);
+    try expectEqual(0xff0000, k.color().?.pixel());
+    // The bar for the brightness, dragged past the end.
+    try dragTo(&s, window, 190, 50, 190, 300);
+    try expectEqual(0, k.color().?.pixel());
+    try expectEqual(0, k.hsv.h);
+    try expectEqual(1, k.hsv.s);
+    // Only when the mouse button goes up.
+    k.group.widget.when = .{ .release = true };
+    calls = 0;
+    try dragTo(&s, window, 190, 100, 190, 2);
+    try expectEqual(1, calls);
+    try expectEqual(0xff0000, k.color().?.pixel());
+    // A cell, and putting a color there.
+    const saved = fltk.ColorChooser.cells;
+    defer fltk.ColorChooser.cells = saved;
+    try single(&s, window, 200 * 4 / 16 + 5, 110, .{});
+    try expectEqual(0x0000ff, k.color().?.pixel());
+    for ([_]bool{ true, false }) |down|
+        try s.headless.post(window, .{ .button = .{ .at = .{ .x = 20, .y = 150 }, .button = .right, .down = down, .time_ms = 0 } });
+    try app.check();
+    try expectEqual(0x0000ff, fltk.ColorChooser.cells[49].pixel());
+    try expectEqual(null, if (k.setColor(null)) k.color() else .red);
+    _ = k.setColor(.red);
+    k.allows_none = true;
+    try single(&s, window, 3, 110, .{});
+    try expectEqual(null, k.color());
+    // Of no size at all.
+    k.showAlpha(true);
+    window.widget().resize(.init(0, 0, 3, 3));
+    try app.check();
+    k.group.widget.resize(.sized(0, 0));
+    try app.check();
+}
+
+test "color window" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const Chooser = fltk.ColorChooser;
+    defer Chooser.mode = .rgb;
+    var a: Answer = .{ .s = &s, .key = .escape };
+    try a.later();
+    try expectEqual(null, try Chooser.ask("Color", .{ .color = .red }, .{}));
+    a.key = .enter;
+    try a.later();
+    const same = (try Chooser.ask("Color", .{ .color = null, .alpha = 0.5 }, .{ .none = true, .alpha = true })).?;
+    try expectEqual(null, same.color);
+    try expectEqual(0.5, same.alpha);
+
+    var p: Chooser.Picker = undefined;
+    try p.init("Color", .{ .color = .rgb(255, 128, 0) }, .{});
+    defer p.deinit();
+    try p.window.show();
+    try app.check();
+    try expectText("#ff8000", p.hex.text());
+    try expectText("0.502", p.numbers[1].input.text());
+    const modes = p.modes.widget();
+    p.modes.setValue(1);
+    modes.doCallback();
+    try expectText("128", p.numbers[1].input.text());
+    p.modes.setValue(2);
+    modes.doCallback();
+    try expectText("30", p.numbers[0].input.text());
+    try p.hex.setText("#00ff00");
+    p.hex.widget.doCallback();
+    try expectText("120", p.numbers[0].input.text());
+    // Not finished.
+    try p.hex.setText("#00f");
+    p.hex.widget.doCallback();
+    try expectEqual(0x00ff00, p.chooser.color().?.pixel());
+    try p.numbers[2].setValue(0.5);
+    p.numbers[2].group.widget.doCallback();
+    try expectText("#008000", p.hex.text());
+}
+
+/// A directory with some files in it.
+const Fixture = struct {
+    tmp: testing.TmpDir,
+    path: [:0]u8,
+
+    fn init() !Fixture {
+        var tmp = testing.tmpDir(.{});
+        errdefer tmp.cleanup();
+        const io = testing.io;
+        for ([_][]const u8{ "sub", "sub/deep", "other", ".hidden" }) |name| try tmp.dir.createDir(io, name, .default_dir);
+        for ([_]struct { []const u8, usize }{
+            .{ "a10.txt", 5 }, .{ "a2.txt", 3000 }, .{ "b & @c.zig", 10 }, .{ ".secret", 1 }, .{ "sub/in.txt", 1 }, .{ "x\u{fc}1", 1 }, .{ "x\u{f6}2", 1 },
+        }) |v| {
+            const data = try testing.allocator.alloc(u8, v[1]);
+            defer testing.allocator.free(data);
+            @memset(data, 'x');
+            try tmp.dir.writeFile(io, .{ .sub_path = v[0], .data = data });
+        }
+        return .{ .tmp = tmp, .path = try tmp.dir.realPathFileAlloc(io, ".", testing.allocator) };
+    }
+    fn deinit(f: *Fixture) void {
+        testing.allocator.free(f.path);
+        f.tmp.cleanup();
+    }
+};
+
+fn expectRows(f: *const fltk.FileChooser, names: []const []const u8) !void {
+    try expectEqual(names.len, f.rows.len);
+    for (names, f.rows) |name, r| try expectText(name, r.entry.name);
+}
+
+fn chooserWindow(s: *Setup, options: fltk.FileChooser.Options) !struct { *fltk.Window, *fltk.FileChooser } {
+    const window: *fltk.Window = try .create(0, 0, "test");
+    errdefer window.destroy();
+    const f: *fltk.FileChooser = try .create(&window.group, .{}, options);
+    f.group.widget.setCallback(countCall, null);
+    try window.group.setLayout(fltk.layout.column(&.{fltk.layout.grow(f)}), .{ .border = 0 });
+    try window.show();
+    try s.headless.post(window, .focus_in);
+    try app.check();
+    calls = 0;
+    try expect(f.name.widget.isFocused());
+    return .{ window, f };
+}
+
+/// Where a row is in the window.
+fn rowPlace(f: *const fltk.FileChooser, index: usize) struct { i32, i32 } {
+    var x: i32 = 40;
+    var y = f.list.area.view.y - f.list.area.y + f.list.row_height.? * @as(i32, @intCast(index)) + 5;
+    var w: ?*const fltk.Widget = &f.list.group.widget;
+    while (w) |v| : (w = if (v.parent) |g| &g.widget else null) if (v.parent != null) {
+        x += v.rect.x;
+        y += v.rect.y;
+    };
+    return .{ x, y };
+}
+
+fn clickRow(s: *Setup, window: *fltk.Window, f: *const fltk.FileChooser, index: usize, modifiers: fltk.event.Modifiers) !void {
+    const x, const y = rowPlace(f, index);
+    try single(s, window, x, y, modifiers);
+}
+
+fn selectedRows(f: *const fltk.FileChooser) usize {
+    var n: usize = 0;
+    for (f.rows) |r| n += @intFromBool(r.selected);
+    return n;
+}
+
+fn typeText(s: *Setup, window: *fltk.Window, text: []const u8) !void {
+    for (text, 0..) |_, i| try press(s, window, .none, text[i..][0..1]);
+}
+
+test "a new text is shown from its beginning" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(100, 40, "test");
+    defer window.destroy();
+    const i: *fltk.Input = try .create(&window.group, .init(0, 0, 100, 24), "&Name:");
+    try window.show();
+    try s.headless.post(window, .focus_in);
+    try app.check();
+    _ = i.widget.takeFocus();
+    try i.setText("a text that is a lot wider than the field");
+    try app.check();
+    try expect(i.scroll_x > 0);
+    try i.setText("short");
+    try app.check();
+    try expectEqual(0, i.scroll_x);
+}
+
+test "choosing a file" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    var x: Fixture = try .init();
+    defer x.deinit();
+    const window, const f = try chooserWindow(&s, .{ .directory = x.path, .filters = &.{.{ .label = "Text", .pattern = "*.txt" }}, .filter = 1 });
+    defer window.destroy();
+    const accept = &f.accept_button.widget;
+    try expectRows(f, &.{ "other", "sub", "a2.txt", "a10.txt", "b & @c.zig", "x\u{f6}2", "x\u{fc}1" });
+    try expectText(x.path, f.directory);
+    try expect(accept.flags.inactive);
+    // It is all there, and nothing is wider than the window.
+    const size = try window.widget().measure();
+    try expectEqual(size.w, window.widget().rect.w);
+
+    try clickRow(&s, window, f, 2, .{});
+    try expectText("a2.txt", f.name.text());
+    try expect(!accept.flags.inactive);
+    app.wait(0.2) catch unreachable;
+    try expectEqual(3000, f.preview.text.len);
+    try expectText("3.0 kB", f.preview.info);
+    try press(&s, window, .enter, "");
+    try expectEqual(1, calls);
+    try expectEqual(.accepted, f.outcome);
+    const chosen = try std.fs.path.join(testing.allocator, &.{ x.path, "a2.txt" });
+    defer testing.allocator.free(chosen);
+    try expectText(chosen, f.paths[0]);
+
+    // Sorting, which keeps the current one.
+    const header = &f.list.header(1).?.widget;
+    f.list.chosen_column = 1;
+    f.list.reason = .column;
+    f.list.group.widget.doCallback();
+    try expectText("a2.txt", f.rows[6].entry.name);
+    try expectEqual(6, f.list.current.?.path()[0]);
+    try expect(std.mem.endsWith(u8, header.label, "@2>"));
+    f.list.group.widget.doCallback();
+    try expectText("a2.txt", f.rows[2].entry.name);
+    f.list.chosen_column = 2;
+    f.list.group.widget.doCallback();
+    f.list.chosen_column = 0;
+    f.list.group.widget.doCallback();
+    try expectText("other", f.rows[0].entry.name);
+    try app.check();
+
+    // The filter, hidden files, and a pattern.
+    f.filter_menu.setValue(0);
+    f.filter_menu.widget().doCallback();
+    try expectRows(f, &.{ "other", "sub", "a2.txt", "a10.txt" });
+    _ = f.show_hidden.widget.setState(true);
+    f.show_hidden.widget.doCallback();
+    try expectRows(f, &.{ ".hidden", "other", "sub", "a2.txt", "a10.txt" });
+    try f.name.setText("*.zig");
+    accept.doCallback();
+    try expectRows(f, &.{ ".hidden", "other", "sub", "b & @c.zig" });
+    try expectText("", f.name.text());
+    f.filter_menu.setValue(1);
+    f.filter_menu.widget().doCallback();
+    try expectEqual(9, f.rows.len);
+    try expectEqual(1, calls);
+}
+
+test "going to other directories" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    var x: Fixture = try .init();
+    defer x.deinit();
+    const window, const f = try chooserWindow(&s, .{ .directory = x.path });
+    defer window.destroy();
+    // A double click.
+    try clickRow(&s, window, f, 1, .{});
+    try expectText("sub", f.name.text());
+    const at_x, const at_y = rowPlace(f, 1);
+    for ([_]bool{ true, false }) |down|
+        try s.headless.post(window, .{ .button = .{ .at = .{ .x = at_x, .y = at_y }, .button = .left, .down = down, .time_ms = 0 } });
+    try app.check();
+    try expectRows(f, &.{ "deep", "in.txt" });
+    try expectText("", f.name.text());
+    // The bar with the path, second from the end.
+    const parts = f.path_bar.parts;
+    const part = parts[parts.len - 2];
+    const bar = f.path_bar.widget.rect;
+    try single(&s, window, f.group.widget.rect.x + bar.x + part.x + 4, f.group.widget.rect.y + bar.y + 8, .{});
+    try expectText(x.path, f.directory);
+    // Letters are no shortcuts here, wherever the focus is.
+    const list = f.place_list.group.widget;
+    _ = f.place_list.group.widget.takeFocus();
+    try expect(list.parent != null and !f.name.widget.isFocused());
+    try typeText(&s, window, "c");
+    try expectText("c", f.name.text());
+    try expect(f.name.widget.isFocused());
+    try expectEqual(0, calls);
+    try f.name.setText("");
+    // A new directory.
+    var named: Answer = .{ .s = &s, .text = "made", .key = .enter };
+    try named.later();
+    f.new_directory.widget.doCallback();
+    try expect(std.mem.endsWith(u8, f.directory, "made"));
+    try x.tmp.dir.access(testing.io, "made", .{});
+    try f.go("..");
+    try x.tmp.dir.deleteDir(testing.io, "made");
+    f.reload();
+    // Typed, with completion: only one begins with "s".
+    _ = f.name.widget.takeFocus();
+    try typeText(&s, window, "s");
+    try expectText("sub", f.name.text());
+    try expectText("ub", f.name.selected());
+    // That can be deleted.
+    try press(&s, window, .backspace, "");
+    try expectText("s", f.name.text());
+    try typeText(&s, window, "u");
+    try expectText("sub", f.name.text());
+    try press(&s, window, .end, "");
+    try press(&s, window, .none, "/");
+    try expect(std.mem.endsWith(u8, f.directory, "sub"));
+    try expectText("", f.name.text());
+    try typeText(&s, window, "../");
+    try expectText(x.path, f.directory);
+    // Not in the middle of a character, and not when deleting.
+    try typeText(&s, window, "x");
+    try expectText("x", f.name.text());
+    try typeText(&s, window, "y");
+    try press(&s, window, .backspace, "");
+    try typeText(&s, window, "zz");
+    try expectText("xzz", f.name.text());
+    // Nothing like that, so there is a message.
+    var a: Answer = .{ .s = &s, .key = .enter };
+    try a.later();
+    f.accept_button.widget.doCallback();
+    try expect(a.seen.w > 0);
+    try expectEqual(0, calls);
+    try expectText(x.path, f.directory);
+    // Typing in the list, and the keys for the name and for going up.
+    try clickRow(&s, window, f, 2, .{});
+    try expect(!f.name.widget.isFocused());
+    try hold(&s, window, @fromBackingInt('n'), .{ .alt = true });
+    try expect(f.name.widget.isFocused());
+    try expectText("a2.txt", f.name.selected());
+    try clickRow(&s, window, f, 2, .{});
+    try typeText(&s, window, "p");
+    try expect(f.show_preview.value());
+    try expectText("p", f.name.text());
+    try f.go("sub/deep");
+    try hold(&s, window, .up, .{ .alt = true });
+    try expect(std.mem.endsWith(u8, f.directory, "sub"));
+    try hold(&s, window, .up, .{ .alt = true });
+    try expectText(x.path, f.directory);
+    // One that is gone, and one that is too narrow to show.
+    try x.tmp.dir.deleteTree(testing.io, "other");
+    try clickRow(&s, window, f, 0, .{});
+    try a.later();
+    try f.name.setText("other/");
+    f.accept_button.widget.doCallback();
+    try expectText(x.path, f.directory);
+    window.widget().resize(.init(0, 0, 60, 60));
+    try app.check();
+}
+
+test "several files, directories and saving" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    var x: Fixture = try .init();
+    defer x.deinit();
+    const Chooser = fltk.FileChooser;
+    {
+        const window, const f = try chooserWindow(&s, .{ .kind = .open_many, .directory = x.path });
+        defer window.destroy();
+        try clickRow(&s, window, f, 1, .{});
+        try clickRow(&s, window, f, 3, .{ .shift = true });
+        try expectText("", f.name.text());
+        try expectText("&Open (2)", f.accept_button.widget.label);
+        try expect((try f.accept_button.widget.vtable.measure(&f.accept_button.widget)).w <= f.accept_button.widget.rect.w);
+        f.accept_button.widget.doCallback();
+        try expectEqual(2, f.paths.len);
+        try expect(std.mem.endsWith(u8, f.paths[1], "a10.txt"));
+        try clickRow(&s, window, f, 4, .{});
+        try expectText("b & @c.zig", f.name.text());
+        try expectText("&Open", f.accept_button.widget.label);
+        // Typing something else deselects them.
+        try f.name.setText("q");
+        f.name.widget.doCallback();
+        try expectEqual(0, selectedRows(f));
+    }
+    {
+        const window, const f = try chooserWindow(&s, .{ .kind = .directory, .directory = x.path });
+        defer window.destroy();
+        try expectRows(f, &.{ "other", "sub" });
+        f.accept_button.widget.doCallback();
+        try expectText(x.path, f.paths[0]);
+        try clickRow(&s, window, f, 1, .{});
+        f.accept_button.widget.doCallback();
+        try expect(std.mem.endsWith(u8, f.paths[0], "sub"));
+    }
+    {
+        const window, const f = try chooserWindow(&s, .{ .kind = .save, .directory = x.path, .name = "new.tar" });
+        defer window.destroy();
+        try expectText("new", f.name.selected());
+        // Going elsewhere keeps the name, and it is not completed.
+        try f.go("sub");
+        try expectText("new.tar", f.name.text());
+        f.accept_button.widget.doCallback();
+        try expect(std.mem.endsWith(u8, f.paths[0], "new.tar"));
+        try expectEqual(1, calls);
+        _ = f.name.widget.takeFocus();
+        f.name.select(100, 0);
+        try typeText(&s, window, "i");
+        try expectText("i", f.name.text());
+        // Not without asking.
+        try f.name.setText("in.txt");
+        var a: Answer = .{ .s = &s, .key = .escape };
+        try a.later();
+        f.accept_button.widget.doCallback();
+        try expectEqual(1, calls);
+        a.key = .enter;
+        try a.later();
+        f.accept_button.widget.doCallback();
+        try expectEqual(2, calls);
+        // In a directory that does not exist.
+        try f.name.setText("no/such");
+        try a.later();
+        f.accept_button.widget.doCallback();
+        try expectEqual(2, calls);
+    }
+    // The whole thing, beginning where the last one was.
+    var a: Answer = .{ .s = &s, .text = "in.txt", .key = .enter };
+    try a.later();
+    const result = (try Chooser.ask("Open", .{})).?;
+    defer result.deinit();
+    try expect(std.mem.endsWith(u8, result.path(), "in.txt"));
+    a = .{ .s = &s, .key = .escape };
+    try a.later();
+    try expectEqual(null, try Chooser.ask("Open", .{ .directory = "/no/such/directory" }));
+    try expectEqual(0, app.windows.items.len);
+}
+
+test "places and pictures in the file chooser" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    var x: Fixture = try .init();
+    defer x.deinit();
+    const sub = try std.fs.path.join(testing.allocator, &.{ x.path, "sub" });
+    defer testing.allocator.free(sub);
+    fltk.FileChooser.places = &.{.{ .label = "My @work", .path = sub }};
+    defer fltk.FileChooser.places = &.{};
+    const window, const f = try chooserWindow(&s, .{ .directory = x.path });
+    defer window.destroy();
+    const last: u32 = @intCast(f.place_list.items.children.items.len - 1);
+    _ = try f.place_list.selectOnly(.init(&.{last}));
+    f.place_list.group.widget.doCallback();
+    try expectText(sub, f.directory);
+
+    const bytes = try fltk.png.encode(testing.allocator, &window.surface);
+    defer testing.allocator.free(bytes);
+    try x.tmp.dir.writeFile(testing.io, .{ .sub_path = "p.png", .data = bytes });
+    const picture = try std.fs.path.join(testing.allocator, &.{ x.path, "p.png" });
+    defer testing.allocator.free(picture);
+    try f.preview.setFile(picture);
+    try expect(f.preview.picture != null);
+    try app.check();
+    // Broken, or not a file.
+    try x.tmp.dir.writeFile(testing.io, .{ .sub_path = "p.png", .data = bytes[0..200] });
+    try f.preview.setFile(picture);
+    try expectEqual(null, f.preview.picture);
+    try f.preview.setFile(sub);
+    try expectText("", f.preview.info);
+    try app.check();
+    _ = f.show_preview.widget.setState(false);
+    f.show_preview.widget.doCallback();
+    try app.check();
+    try expect(!f.preview.widget.visible());
+}

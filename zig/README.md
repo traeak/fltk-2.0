@@ -72,6 +72,31 @@ takes the same rows and columns; what was dragged is kept when the window change
 size or a tile is hidden for a while. As in FLTK 2 it also works with rectangles
 that cover the group. See examples/tiles.zig.
 
+## Messages and choosers
+
+```zig
+if (!try fltk.dialog.ask("Delete {s}?", .{name})) return;
+
+const result = try fltk.FileChooser.ask("Open", .{
+    .kind = .open_many,
+    .filters = &.{.{ .label = "Pictures", .pattern = "*.{png,jpg}" }},
+}) orelse return; // canceled
+defer result.deinit();
+for (result.paths) |path| try open(path);
+
+const choice = try fltk.ColorChooser.ask("Color", .{ .color = old }, .{ .alpha = true }) orelse return;
+```
+
+`dialog` has `message`, `alert`, `ask`, `choice`, `input` and `password`. All of
+these wait for the user. `FileChooser` and `ColorChooser` are also widgets that can
+be placed in any window.
+
+The file chooser looks like the rest but works differently from the one in FLTK 2.
+The directory is a row of buttons, and there is a list of places. The columns with
+size and date sort the files. The name field completes names (except for saving),
+and takes paths, `~` and patterns such as `*.zig`. Saving asks before it replaces a
+file. Paths in the result are always absolute. See examples/choosers.zig.
+
 ## Nine patch images
 
 `NinePatch.initPng` reads an image with a border of one pixel that marks which
@@ -107,10 +132,14 @@ other programs go away. Set your own handler after `fltk.init` to see them.
 
 ## Not there yet
 
-- Choosers and so on. There are Widget, Group, ScrollGroup, TabGroup, TiledGroup,
+- There are Widget, Group, ScrollGroup, TabGroup, TiledGroup,
   Window, Button (also as a check, radio or return button), Input (also as an
-  output field), ValueInput, Slider, Scrollbar, ProgressBar, Browser and Menu,
-  which is a menu bar, a choice, a menu button or a context menu.
+  output field), ValueInput, Slider, Scrollbar, ProgressBar, Browser, Menu,
+  which is a menu bar, a choice, a menu button or a context menu, and the choosers
+  above. The other widgets of FLTK 2 are missing.
+- The choosers of the system, such as the one of Windows; icons for the kinds of
+  files; and favorites that are remembered. A program can keep its own and put
+  them in `FileChooser.places`.
 - Widgets in the rows of a Browser that take clicks. `setColumns` gives it columns
   and a header.
 - Dragging the content of a ScrollGroup with alt and the mouse. As in FLTK 2 it
