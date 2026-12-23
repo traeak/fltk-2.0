@@ -6934,6 +6934,103 @@ test "editing Hebrew and Arabic" {
     try expectEqual(0, input.cursor);
 }
 
+/// Uses the one with boxes, which is the same everywhere, as the first font.
+fn useTestFont() !void {
+    const f = &app.fonts;
+    const bytes = try f.gpa.dupe(u8, @embedFile("testdata/shaping.ttf"));
+    errdefer f.gpa.free(bytes);
+    const face: @import("TrueType.zig") = try .init(bytes, 0);
+    if (f.faces[0]) |old| f.gpa.free(old.bytes);
+    f.faces[0] = .{ .bytes = bytes, .font = face };
+}
+
+test "drawing a part of letters that join" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    try useTestFont();
+    const gpa = testing.allocator;
+    // Seen, fatha, beh, lam, alef.
+    const text = "\u{633}\u{64e}\u{628}\u{644}\u{627}";
+    const size = 50;
+    var pictures: [3]fltk.Surface = @splat(.{});
+    for (&pictures) |*p| try p.resize(gpa, 200, 80);
+    defer for (&pictures) |*p| p.deinit(gpa);
+    const wide = try app.fonts.width(.helvetica, size, text);
+    for (&pictures, 0..) |*p, i| {
+        var c: fltk.Canvas = .init(gpa, p, &app.fonts);
+        defer c.deinit();
+        c.color = .white;
+        c.fillRect(.init(0, 0, 200, 80));
+        c.color = .black;
+        c.font = .helvetica;
+        c.size = size;
+        switch (i) {
+            0 => try c.drawTextLine(text, 20, 60),
+            1 => try c.drawPart(text, 0, text.len, 20, 60, true),
+            // The first letters are at the right.
+            else => {
+                var at: usize = 0;
+                var right = 20 + wide;
+                for ([_]usize{ 4, 6, text.len }) |end| {
+                    const start = at;
+                    var w: f32 = 0;
+                    while (at < end) w += try app.fonts.widthAt(.helvetica, size, text, &at);
+                    right -= w;
+                    try c.drawPart(text, start, end, right, 60, true);
+                }
+                try testing.expectApproxEqAbs(20, right, 0.01);
+            },
+        }
+    }
+    try testing.expectEqualSlices(u32, pictures[0].pixels, pictures[1].pixels);
+    try testing.expectEqualSlices(u32, pictures[0].pixels, pictures[2].pixels);
+    // One for the letters that join, however often it is drawn.
+    try expectEqual(1, app.fonts.looks.count());
+}
+
+test "editing Hindi and Thai" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    try useTestFont();
+    // Ka, virama, ssa, i; ta, aa; ko kai, mai tho, sara am.
+    const text = "\u{915}\u{94d}\u{937}\u{93f}\u{924}\u{93e}\u{e01}\u{e49}\u{e33}";
+    const stops = [_]usize{ 0, 12, 18, text.len };
+    var at: usize = 0;
+    for (stops[1..]) |end| {
+        try expect(try app.fonts.widthAt(.helvetica, 14, text, &at) > 0);
+        while (at < end) try expectEqual(0, try app.fonts.widthAt(.helvetica, 14, text, &at));
+    }
+    const window: *fltk.Window = try .create(400, 200, "test");
+    defer window.destroy();
+    const input: *fltk.Input = try .create(&window.group, .init(0, 0, 400, 30), "");
+    const d: *fltk.TextDisplay = try .createEditor(&window.group, .init(0, 40, 400, 150), "");
+    try input.setText(text);
+    try d.setText(text);
+    try window.show();
+    try s.headless.post(window, .focus_in);
+
+    // The cursor goes from syllable to syllable.
+    try expect(input.widget.takeFocus());
+    input.select(0, 0);
+    for (stops[1..]) |stop| {
+        try press(&s, window, .right, "");
+        try expectEqual(stop, input.cursor);
+    }
+    try press(&s, window, .left, "");
+    try expectEqual(stops[2], input.cursor);
+    try expect(d.group.widget.takeFocus());
+    try hold(&s, window, .home, ctrl);
+    for (stops[1..]) |stop| {
+        try press(&s, window, .right, "");
+        try expectEqual(stop, d.cursor);
+    }
+    // But single characters can be removed, to correct them.
+    try press(&s, window, .backspace, "");
+    try testing.expectEqualStrings(text[0 .. text.len - 3], d.buffer.text());
+}
+
 test "editing Hebrew and Arabic at random" {
     var s: Setup = undefined;
     try s.start();
@@ -6947,7 +7044,7 @@ test "editing Hebrew and Arabic at random" {
     try window.show();
     try s.headless.post(window, .focus_in);
     try app.check();
-    const typed = [_][]const u8{ "a", "b ", " ", "1", "(", ")", "\t", "\u{5d0}", "\u{5d1}", "\u{5b8}", "\u{644}", "\u{627}", "\u{628}", "\u{64e}", "\u{202b}", "\u{2069}", "\n", "\u{6f22}", "\xd7" };
+    const typed = [_][]const u8{ "a", "b ", " ", "1", "(", ")", "\t", "\u{5d0}", "\u{5d1}", "\u{5b8}", "\u{644}", "\u{627}", "\u{628}", "\u{64e}", "\u{202b}", "\u{2069}", "\n", "\u{915}", "\u{930}\u{94d}", "\u{93f}", "\u{200d}", "\u{e01}", "\u{e49}", "\u{e33}", "\u{6f22}", "\xd7" };
     const keys = [_]fltk.event.Key{ .left, .right, .up, .down, .home, .end, .backspace, .delete };
     var prng: std.Random.DefaultPrng = .init(11);
     const random = prng.random();

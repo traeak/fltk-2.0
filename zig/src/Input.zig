@@ -267,7 +267,7 @@ fn changed(i: *Input, cursor: usize) void {
     i.select(cursor, cursor);
     // Beside what was typed, also where the direction changes.
     const start, const end = i.paragraphAt(i.cursor);
-    if (i.kind != .secret and i.cursor > start and bidi.isNeeded(i.buffer.items[start..end])) i.at_line_end = true;
+    if (i.kind != .secret and i.cursor > start and shape.isNeeded(i.buffer.items[start..end])) i.at_line_end = true;
     i.tell();
 }
 
@@ -423,7 +423,7 @@ fn rowOf(i: *const Input, line: Line) Error!?shape.Row {
     if (i.kind == .secret) return null;
     const start, const end = i.paragraphAt(line.start);
     const t = i.buffer.items[start..end];
-    if (!bidi.isNeeded(t)) return null;
+    if (!shape.isNeeded(t)) return null;
     const p: bidi.Paragraph = try .init(app.gpa, t, .automatic);
     defer p.deinit(app.gpa);
     var cells: std.ArrayList(shape.Cell) = .empty;

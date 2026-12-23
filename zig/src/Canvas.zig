@@ -442,6 +442,23 @@ pub fn drawPart(c: *Canvas, text: []const u8, start: usize, end: usize, x: f32, 
     // The last letter, for the marks on it.
     var letter: struct { x: f32, w: f32 } = .{ .x = pen, .w = 0 };
     while (at < end) {
+        if (try c.fonts.pieceAt(c.font, text, at)) |p| {
+            const stop = @min(p.end, end);
+            const left, const right = p.sides(at, stop, size);
+            const origin_x = pen - if (rtl) right else left;
+            const unit = size / p.units_per_em;
+            for (p.glyphs) |g| {
+                const from = p.start + g.cluster;
+                if (from < at or from >= stop or g.glyph == 0xffff) continue;
+                const quarters = round((origin_x + g.x * unit) * 4);
+                const glyph = try c.fonts.pieceBitmap(p.face, size, g.glyph, @intCast(quarters & 3));
+                try c.drawBitmap(glyph, quarters >> 2, baseline - round(g.y * unit));
+            }
+            letter = .{ .x = origin_x + left, .w = right - left };
+            pen += if (rtl) left - right else right - left;
+            at = stop;
+            continue;
+        }
         const s = try shape.at(c.fonts, c.font, text, at);
         at = s.next;
         const codepoint = s.code orelse continue;
@@ -463,11 +480,14 @@ pub fn drawPart(c: *Canvas, text: []const u8, start: usize, end: usize, x: f32, 
 
 /// In pixels of the surface.
 fn drawGlyph(c: *Canvas, codepoint: u21, size: f32, x: f32, baseline: i32) Error!void {
-    const pixel = c.color.pixel();
     const quarters = round(x * 4);
-    const glyph = try c.fonts.glyphBitmap(c.font, size, codepoint, @intCast(quarters & 3));
+    try c.drawBitmap(try c.fonts.glyphBitmap(c.font, size, codepoint, @intCast(quarters & 3)), quarters >> 2, baseline);
+}
+
+fn drawBitmap(c: *Canvas, glyph: text_fonts.Glyph, x: i32, baseline: i32) Error!void {
+    const pixel = c.color.pixel();
     const all: Rectangle = .init(
-        (quarters >> 2) + glyph.left,
+        x + glyph.left,
         baseline + glyph.top,
         @intCast(glyph.width),
         @intCast(glyph.height),

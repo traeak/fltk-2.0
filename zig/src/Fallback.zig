@@ -190,18 +190,7 @@ pub fn find(f: *Fallback, c: u21) error{OutOfMemory}!?Found {
     }
     try f.found.ensureUnusedCapacity(f.gpa, 1);
     for (f.sources.items, 0..) |*s, i| {
-        if (s.coverage == null) s.coverage = f.examine(s) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            else => &.{},
-        };
-        if (!s.has(c)) continue;
-        if (s.font == null) f.load(s) catch |err| {
-            if (err == error.OutOfMemory) return error.OutOfMemory;
-            f.gpa.free(s.coverage.?);
-            s.coverage = &.{};
-            continue;
-        };
-        const face = &s.font.?;
+        const face = try f.faceWith(s, &.{c}) orelse continue;
         const glyph = face.glyphIndex(c);
         if (glyph == 0) continue;
         // Blank where there should be something: maybe a picture in colors.
@@ -211,6 +200,33 @@ pub fn find(f: *Fallback, c: u21) error{OutOfMemory}!?Found {
     }
     f.found.putAssumeCapacity(c, null);
     return null;
+}
+
+/// The first font from this number on that has all of these, or null.
+pub fn findAll(f: *Fallback, codes: []const u21, from: usize) error{OutOfMemory}!?usize {
+    if (!f.sorted) f.sort(systemLanguage());
+    next: for (from..f.sources.items.len) |i| {
+        const face = try f.faceWith(&f.sources.items[i], codes) orelse continue;
+        for (codes) |c| if (face.glyphIndex(c) == 0) continue :next;
+        return i;
+    }
+    return null;
+}
+
+/// Loads it if it says that it has all of these.
+fn faceWith(f: *Fallback, s: *Source, codes: []const u21) error{OutOfMemory}!?*const TrueType {
+    if (s.coverage == null) s.coverage = f.examine(s) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => &.{},
+    };
+    for (codes) |c| if (!s.has(c)) return null;
+    if (s.font == null) f.load(s) catch |err| {
+        if (err == error.OutOfMemory) return error.OutOfMemory;
+        f.gpa.free(s.coverage.?);
+        s.coverage = &.{};
+        return null;
+    };
+    return &s.font.?;
 }
 
 fn isSpace(c: u21) bool {

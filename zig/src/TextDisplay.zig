@@ -322,7 +322,7 @@ fn edited(d: *TextDisplay, at: usize) void {
     // Beside what was typed, also where the direction changes. Not after the space that a row
     // is divided at.
     const line = d.buffer.lineAt(at);
-    if (at > d.buffer.lineStart(line) and bidi.isNeeded(d.buffer.lineText(line))) {
+    if (at > d.buffer.lineStart(line) and shape.isNeeded(d.buffer.lineText(line))) {
         const last = d.buffer.byte(at - 1);
         d.at_row_end = last != ' ' and last != '\t';
     }
@@ -642,7 +642,7 @@ fn prepare(d: *TextDisplay, line: usize) Error!Line {
     var l = try d.prepareStyles(line);
     if (d.paragraph) |old| old.deinit(app.gpa);
     d.paragraph = null;
-    if (bidi.isNeeded(l.bytes)) d.paragraph = try .init(app.gpa, l.bytes, .automatic);
+    if (shape.isNeeded(l.bytes)) d.paragraph = try .init(app.gpa, l.bytes, .automatic);
     l.paragraph = d.paragraph;
     return l;
 }
@@ -1370,7 +1370,7 @@ fn moveBeside(d: *TextDisplay, right: bool) Error!bool {
     try d.catchUp();
     const b = d.buffer;
     const line = b.lineAt(d.cursor);
-    if (!bidi.isNeeded(b.lineText(line))) return false;
+    if (!shape.isNeeded(b.lineText(line))) return false;
     const base = b.lineStart(line);
     const column = d.cursor - base;
     const l = try d.prepare(line);

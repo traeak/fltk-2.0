@@ -8,6 +8,7 @@
 
 const std = @import("std");
 const Cff = @import("Cff.zig");
+const OpenType = @import("OpenType.zig");
 const Raster = @import("Raster.zig");
 const TrueType = @This();
 
@@ -19,6 +20,8 @@ hmtx: []const u8,
 /// The chosen cmap subtable.
 cmap: []const u8,
 metric_count: u32,
+/// For scripts whose letters change with their neighbors.
+layout: OpenType = .{},
 units_per_em: f32,
 ascent: f32,
 descent: f32,
@@ -72,6 +75,11 @@ pub fn init(data: []const u8, index: u32) Error!TrueType {
         .hmtx = try table(data, start, "hmtx"),
         .cmap = try pickCmap(try table(data, start, "cmap")),
         .metric_count = try int(u16, hhea, 34),
+        .layout = .{
+            .gsub = table(data, start, "GSUB") catch &.{},
+            .gpos = table(data, start, "GPOS") catch &.{},
+            .gdef = table(data, start, "GDEF") catch &.{},
+        },
         .units_per_em = @floatFromInt(units),
         .ascent = @floatFromInt(try int(i16, hhea, 4)),
         .descent = @floatFromInt(-@as(i32, try int(i16, hhea, 6))),

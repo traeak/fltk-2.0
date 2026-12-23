@@ -19,6 +19,18 @@ pub const Pair = struct { u21, u21 };
 pub const Bracket = struct { u21, u21, enum { open, close } };
 /// A letter as it looks alone, at the end, at the start, and in the middle. 0 if there is none.
 pub const Forms = struct { u21, [4]u21 };
+/// The canonical combining class of a mark, which tells the order of several marks.
+pub const Combining = struct { u21, u8 };
+/// Two characters that are the same as one.
+pub const Composition = struct { u21, u21, u21 };
+/// What a character of an Indic script consists of. 0 if there are less than three.
+pub const Parts = struct { u21, [3]u21 };
+/// What a character does in a syllable of an Indic script. SM are signs at the end of a syllable
+/// such as anusvara, H is the virama, N the nukta, CM a medial consonant.
+pub const Category = enum(u8) { X, C, V, N, H, ZWNJ, ZWJ, M, SM, A, PLACEHOLDER, RS, MPst, Repha, Ra, CM, Symbol, CS };
+/// Where it goes, in this order.
+pub const Position = enum(u8) { START, RA_TO_BECOME_REPH, PRE_M, PRE_C, BASE_C, AFTER_MAIN, ABOVE_C, BEFORE_SUB, BELOW_C, AFTER_SUB, BEFORE_POST, POST_C, AFTER_POST, SMVD, END };
+pub const IndicRange = struct { u21, Category, Position };
 /// Lam and an alef: the alef, and both together, alone and at the end.
 pub const LamAlef = struct { u21, [2]u21 };
 
@@ -506,4 +518,130 @@ pub const forms = [_]Forms{
 
 pub const lam_alef = [_]LamAlef{
     .{ 0x622, .{ 0xfef5, 0xfef6 } }, .{ 0x623, .{ 0xfef7, 0xfef8 } }, .{ 0x625, .{ 0xfef9, 0xfefa } }, .{ 0x627, .{ 0xfefb, 0xfefc } },
+};
+
+pub const combining = [_]Combining{
+    .{ 0x591, 220 }, .{ 0x592, 230 }, .{ 0x593, 230 }, .{ 0x594, 230 }, .{ 0x595, 230 }, .{ 0x596, 220 },
+    .{ 0x597, 230 }, .{ 0x598, 230 }, .{ 0x599, 230 }, .{ 0x59a, 222 }, .{ 0x59b, 220 }, .{ 0x59c, 230 },
+    .{ 0x59d, 230 }, .{ 0x59e, 230 }, .{ 0x59f, 230 }, .{ 0x5a0, 230 }, .{ 0x5a1, 230 }, .{ 0x5a2, 220 },
+    .{ 0x5a3, 220 }, .{ 0x5a4, 220 }, .{ 0x5a5, 220 }, .{ 0x5a6, 220 }, .{ 0x5a7, 220 }, .{ 0x5a8, 230 },
+    .{ 0x5a9, 230 }, .{ 0x5aa, 220 }, .{ 0x5ab, 230 }, .{ 0x5ac, 230 }, .{ 0x5ad, 222 }, .{ 0x5ae, 228 },
+    .{ 0x5af, 230 }, .{ 0x5b0, 10 },  .{ 0x5b1, 11 },  .{ 0x5b2, 12 },  .{ 0x5b3, 13 },  .{ 0x5b4, 14 },
+    .{ 0x5b5, 15 },  .{ 0x5b6, 16 },  .{ 0x5b7, 17 },  .{ 0x5b8, 18 },  .{ 0x5b9, 19 },  .{ 0x5ba, 19 },
+    .{ 0x5bb, 20 },  .{ 0x5bc, 21 },  .{ 0x5bd, 22 },  .{ 0x5bf, 23 },  .{ 0x5c1, 24 },  .{ 0x5c2, 25 },
+    .{ 0x5c4, 230 }, .{ 0x5c5, 220 }, .{ 0x5c7, 18 },  .{ 0x610, 230 }, .{ 0x611, 230 }, .{ 0x612, 230 },
+    .{ 0x613, 230 }, .{ 0x614, 230 }, .{ 0x615, 230 }, .{ 0x616, 230 }, .{ 0x617, 230 }, .{ 0x618, 30 },
+    .{ 0x619, 31 },  .{ 0x61a, 32 },  .{ 0x64b, 27 },  .{ 0x64c, 28 },  .{ 0x64d, 29 },  .{ 0x64e, 30 },
+    .{ 0x64f, 31 },  .{ 0x650, 32 },  .{ 0x651, 33 },  .{ 0x652, 34 },  .{ 0x653, 230 }, .{ 0x654, 230 },
+    .{ 0x655, 220 }, .{ 0x656, 220 }, .{ 0x657, 230 }, .{ 0x658, 230 }, .{ 0x659, 230 }, .{ 0x65a, 230 },
+    .{ 0x65b, 230 }, .{ 0x65c, 220 }, .{ 0x65d, 230 }, .{ 0x65e, 230 }, .{ 0x65f, 220 }, .{ 0x670, 35 },
+    .{ 0x6d6, 230 }, .{ 0x6d7, 230 }, .{ 0x6d8, 230 }, .{ 0x6d9, 230 }, .{ 0x6da, 230 }, .{ 0x6db, 230 },
+    .{ 0x6dc, 230 }, .{ 0x6df, 230 }, .{ 0x6e0, 230 }, .{ 0x6e1, 230 }, .{ 0x6e2, 230 }, .{ 0x6e3, 220 },
+    .{ 0x6e4, 230 }, .{ 0x6e7, 230 }, .{ 0x6e8, 230 }, .{ 0x6ea, 220 }, .{ 0x6eb, 230 }, .{ 0x6ec, 230 },
+    .{ 0x6ed, 220 }, .{ 0x711, 36 },  .{ 0x730, 230 }, .{ 0x731, 220 }, .{ 0x732, 230 }, .{ 0x733, 230 },
+    .{ 0x734, 220 }, .{ 0x735, 230 }, .{ 0x736, 230 }, .{ 0x737, 220 }, .{ 0x738, 220 }, .{ 0x739, 220 },
+    .{ 0x73a, 230 }, .{ 0x73b, 220 }, .{ 0x73c, 220 }, .{ 0x73d, 230 }, .{ 0x73e, 220 }, .{ 0x73f, 230 },
+    .{ 0x740, 230 }, .{ 0x741, 230 }, .{ 0x742, 220 }, .{ 0x743, 230 }, .{ 0x744, 220 }, .{ 0x745, 230 },
+    .{ 0x746, 220 }, .{ 0x747, 230 }, .{ 0x748, 220 }, .{ 0x749, 230 }, .{ 0x74a, 230 }, .{ 0x7eb, 230 },
+    .{ 0x7ec, 230 }, .{ 0x7ed, 230 }, .{ 0x7ee, 230 }, .{ 0x7ef, 230 }, .{ 0x7f0, 230 }, .{ 0x7f1, 230 },
+    .{ 0x7f2, 220 }, .{ 0x7f3, 230 }, .{ 0x7fd, 220 }, .{ 0x816, 230 }, .{ 0x817, 230 }, .{ 0x818, 230 },
+    .{ 0x819, 230 }, .{ 0x81b, 230 }, .{ 0x81c, 230 }, .{ 0x81d, 230 }, .{ 0x81e, 230 }, .{ 0x81f, 230 },
+    .{ 0x820, 230 }, .{ 0x821, 230 }, .{ 0x822, 230 }, .{ 0x823, 230 }, .{ 0x825, 230 }, .{ 0x826, 230 },
+    .{ 0x827, 230 }, .{ 0x829, 230 }, .{ 0x82a, 230 }, .{ 0x82b, 230 }, .{ 0x82c, 230 }, .{ 0x82d, 230 },
+    .{ 0x859, 220 }, .{ 0x85a, 220 }, .{ 0x85b, 220 }, .{ 0x897, 230 }, .{ 0x898, 230 }, .{ 0x899, 220 },
+    .{ 0x89a, 220 }, .{ 0x89b, 220 }, .{ 0x89c, 230 }, .{ 0x89d, 230 }, .{ 0x89e, 230 }, .{ 0x89f, 230 },
+    .{ 0x8ca, 230 }, .{ 0x8cb, 230 }, .{ 0x8cc, 230 }, .{ 0x8cd, 230 }, .{ 0x8ce, 230 }, .{ 0x8cf, 220 },
+    .{ 0x8d0, 220 }, .{ 0x8d1, 220 }, .{ 0x8d2, 220 }, .{ 0x8d3, 220 }, .{ 0x8d4, 230 }, .{ 0x8d5, 230 },
+    .{ 0x8d6, 230 }, .{ 0x8d7, 230 }, .{ 0x8d8, 230 }, .{ 0x8d9, 230 }, .{ 0x8da, 230 }, .{ 0x8db, 230 },
+    .{ 0x8dc, 230 }, .{ 0x8dd, 230 }, .{ 0x8de, 230 }, .{ 0x8df, 230 }, .{ 0x8e0, 230 }, .{ 0x8e1, 230 },
+    .{ 0x8e3, 220 }, .{ 0x8e4, 230 }, .{ 0x8e5, 230 }, .{ 0x8e6, 220 }, .{ 0x8e7, 230 }, .{ 0x8e8, 230 },
+    .{ 0x8e9, 220 }, .{ 0x8ea, 230 }, .{ 0x8eb, 230 }, .{ 0x8ec, 230 }, .{ 0x8ed, 220 }, .{ 0x8ee, 220 },
+    .{ 0x8ef, 220 }, .{ 0x8f0, 27 },  .{ 0x8f1, 28 },  .{ 0x8f2, 29 },  .{ 0x8f3, 230 }, .{ 0x8f4, 230 },
+    .{ 0x8f5, 230 }, .{ 0x8f6, 220 }, .{ 0x8f7, 230 }, .{ 0x8f8, 230 }, .{ 0x8f9, 220 }, .{ 0x8fa, 220 },
+    .{ 0x8fb, 230 }, .{ 0x8fc, 230 }, .{ 0x8fd, 230 }, .{ 0x8fe, 230 }, .{ 0x8ff, 230 }, .{ 0x93c, 7 },
+    .{ 0x94d, 9 },   .{ 0x951, 230 }, .{ 0x952, 220 }, .{ 0x953, 230 }, .{ 0x954, 230 }, .{ 0x9bc, 7 },
+    .{ 0x9cd, 9 },   .{ 0x9fe, 230 }, .{ 0xa3c, 7 },   .{ 0xa4d, 9 },   .{ 0xabc, 7 },   .{ 0xacd, 9 },
+    .{ 0xb3c, 7 },   .{ 0xb4d, 9 },   .{ 0xbcd, 9 },   .{ 0xc3c, 7 },   .{ 0xc4d, 9 },   .{ 0xc55, 84 },
+    .{ 0xc56, 91 },  .{ 0xcbc, 7 },   .{ 0xccd, 9 },   .{ 0xd3b, 9 },   .{ 0xd3c, 9 },   .{ 0xd4d, 9 },
+    .{ 0xdca, 9 },   .{ 0xe38, 103 }, .{ 0xe39, 103 }, .{ 0xe3a, 9 },   .{ 0xe48, 107 }, .{ 0xe49, 107 },
+    .{ 0xe4a, 107 }, .{ 0xe4b, 107 }, .{ 0xeb8, 118 }, .{ 0xeb9, 118 }, .{ 0xeba, 9 },   .{ 0xec8, 122 },
+    .{ 0xec9, 122 }, .{ 0xeca, 122 }, .{ 0xecb, 122 },
+};
+
+pub const compositions = [_]Composition{
+    .{ 0x627, 0x653, 0x622 }, .{ 0x627, 0x654, 0x623 }, .{ 0x627, 0x655, 0x625 }, .{ 0x648, 0x654, 0x624 }, .{ 0x64a, 0x654, 0x626 }, .{ 0x6c1, 0x654, 0x6c2 },
+    .{ 0x6d2, 0x654, 0x6d3 }, .{ 0x6d5, 0x654, 0x6c0 }, .{ 0x928, 0x93c, 0x929 }, .{ 0x930, 0x93c, 0x931 }, .{ 0x933, 0x93c, 0x934 }, .{ 0x9af, 0x9bc, 0x9df },
+    .{ 0x9c7, 0x9be, 0x9cb }, .{ 0x9c7, 0x9d7, 0x9cc }, .{ 0xb47, 0xb3e, 0xb4b }, .{ 0xb47, 0xb56, 0xb48 }, .{ 0xb47, 0xb57, 0xb4c }, .{ 0xb92, 0xbd7, 0xb94 },
+    .{ 0xbc6, 0xbbe, 0xbca }, .{ 0xbc6, 0xbd7, 0xbcc }, .{ 0xbc7, 0xbbe, 0xbcb }, .{ 0xc46, 0xc56, 0xc48 }, .{ 0xcbf, 0xcd5, 0xcc0 }, .{ 0xcc6, 0xcc2, 0xcca },
+    .{ 0xcc6, 0xcd5, 0xcc7 }, .{ 0xcc6, 0xcd6, 0xcc8 }, .{ 0xcca, 0xcd5, 0xccb }, .{ 0xd46, 0xd3e, 0xd4a }, .{ 0xd46, 0xd57, 0xd4c }, .{ 0xd47, 0xd3e, 0xd4b },
+    .{ 0xdd9, 0xdca, 0xdda }, .{ 0xdd9, 0xdcf, 0xddc }, .{ 0xdd9, 0xddf, 0xdde }, .{ 0xddc, 0xdca, 0xddd },
+};
+
+pub const indic_parts = [_]Parts{
+    .{ 0x929, .{ 0x928, 0x93c, 0x0 } }, .{ 0x934, .{ 0x933, 0x93c, 0x0 } },   .{ 0x958, .{ 0x915, 0x93c, 0x0 } }, .{ 0x959, .{ 0x916, 0x93c, 0x0 } }, .{ 0x95a, .{ 0x917, 0x93c, 0x0 } }, .{ 0x95b, .{ 0x91c, 0x93c, 0x0 } },
+    .{ 0x95c, .{ 0x921, 0x93c, 0x0 } }, .{ 0x95d, .{ 0x922, 0x93c, 0x0 } },   .{ 0x95e, .{ 0x92b, 0x93c, 0x0 } }, .{ 0x95f, .{ 0x92f, 0x93c, 0x0 } }, .{ 0x9cb, .{ 0x9c7, 0x9be, 0x0 } }, .{ 0x9cc, .{ 0x9c7, 0x9d7, 0x0 } },
+    .{ 0xa33, .{ 0xa32, 0xa3c, 0x0 } }, .{ 0xa36, .{ 0xa38, 0xa3c, 0x0 } },   .{ 0xa59, .{ 0xa16, 0xa3c, 0x0 } }, .{ 0xa5a, .{ 0xa17, 0xa3c, 0x0 } }, .{ 0xa5b, .{ 0xa1c, 0xa3c, 0x0 } }, .{ 0xa5e, .{ 0xa2b, 0xa3c, 0x0 } },
+    .{ 0xb48, .{ 0xb47, 0xb56, 0x0 } }, .{ 0xb4b, .{ 0xb47, 0xb3e, 0x0 } },   .{ 0xb4c, .{ 0xb47, 0xb57, 0x0 } }, .{ 0xb5c, .{ 0xb21, 0xb3c, 0x0 } }, .{ 0xb5d, .{ 0xb22, 0xb3c, 0x0 } }, .{ 0xbca, .{ 0xbc6, 0xbbe, 0x0 } },
+    .{ 0xbcb, .{ 0xbc7, 0xbbe, 0x0 } }, .{ 0xbcc, .{ 0xbc6, 0xbd7, 0x0 } },   .{ 0xc48, .{ 0xc46, 0xc56, 0x0 } }, .{ 0xcc0, .{ 0xcbf, 0xcd5, 0x0 } }, .{ 0xcc7, .{ 0xcc6, 0xcd5, 0x0 } }, .{ 0xcc8, .{ 0xcc6, 0xcd6, 0x0 } },
+    .{ 0xcca, .{ 0xcc6, 0xcc2, 0x0 } }, .{ 0xccb, .{ 0xcc6, 0xcc2, 0xcd5 } }, .{ 0xd4a, .{ 0xd46, 0xd3e, 0x0 } }, .{ 0xd4b, .{ 0xd47, 0xd3e, 0x0 } }, .{ 0xd4c, .{ 0xd46, 0xd57, 0x0 } }, .{ 0xdda, .{ 0xdd9, 0xdca, 0x0 } },
+    .{ 0xddc, .{ 0xdd9, 0xdcf, 0x0 } }, .{ 0xddd, .{ 0xdd9, 0xdcf, 0xdca } }, .{ 0xdde, .{ 0xdd9, 0xddf, 0x0 } },
+};
+
+pub const indic = [_]IndicRange{
+    .{ 0x900, .SM, .SMVD },            .{ 0x904, .V, .BASE_C },           .{ 0x915, .C, .BASE_C },           .{ 0x930, .Ra, .BASE_C },          .{ 0x931, .C, .BASE_C },           .{ 0x93a, .M, .AFTER_SUB },
+    .{ 0x93c, .N, .BELOW_C },          .{ 0x93d, .Symbol, .SMVD },        .{ 0x93e, .M, .AFTER_SUB },        .{ 0x93f, .M, .PRE_M },            .{ 0x940, .M, .AFTER_SUB },        .{ 0x94d, .H, .BELOW_C },
+    .{ 0x94e, .M, .PRE_M },            .{ 0x94f, .M, .AFTER_SUB },        .{ 0x950, .X, .END },              .{ 0x951, .A, .SMVD },             .{ 0x953, .SM, .SMVD },            .{ 0x955, .M, .AFTER_SUB },
+    .{ 0x958, .C, .BASE_C },           .{ 0x960, .V, .BASE_C },           .{ 0x962, .M, .AFTER_SUB },        .{ 0x964, .X, .END },              .{ 0x966, .PLACEHOLDER, .BASE_C }, .{ 0x970, .X, .END },
+    .{ 0x972, .V, .BASE_C },           .{ 0x978, .C, .BASE_C },           .{ 0x980, .PLACEHOLDER, .BASE_C }, .{ 0x981, .SM, .SMVD },            .{ 0x984, .X, .END },              .{ 0x985, .V, .BASE_C },
+    .{ 0x98d, .X, .END },              .{ 0x98f, .V, .BASE_C },           .{ 0x991, .X, .END },              .{ 0x993, .V, .BASE_C },           .{ 0x995, .C, .BASE_C },           .{ 0x9a9, .X, .END },
+    .{ 0x9aa, .C, .BASE_C },           .{ 0x9b0, .Ra, .BASE_C },          .{ 0x9b1, .X, .END },              .{ 0x9b2, .C, .BASE_C },           .{ 0x9b3, .X, .END },              .{ 0x9b6, .C, .BASE_C },
+    .{ 0x9ba, .X, .END },              .{ 0x9bc, .N, .BELOW_C },          .{ 0x9bd, .Symbol, .SMVD },        .{ 0x9be, .M, .AFTER_POST },       .{ 0x9bf, .M, .PRE_M },            .{ 0x9c0, .M, .AFTER_POST },
+    .{ 0x9c1, .M, .AFTER_SUB },        .{ 0x9c5, .X, .END },              .{ 0x9c7, .M, .PRE_M },            .{ 0x9c9, .X, .END },              .{ 0x9cb, .M, .AFTER_POST },       .{ 0x9cd, .H, .BELOW_C },
+    .{ 0x9ce, .C, .BASE_C },           .{ 0x9cf, .X, .END },              .{ 0x9d7, .M, .AFTER_POST },       .{ 0x9d8, .X, .END },              .{ 0x9dc, .C, .BASE_C },           .{ 0x9de, .X, .END },
+    .{ 0x9df, .C, .BASE_C },           .{ 0x9e0, .V, .BASE_C },           .{ 0x9e2, .M, .AFTER_SUB },        .{ 0x9e4, .X, .END },              .{ 0x9e6, .PLACEHOLDER, .BASE_C }, .{ 0x9f0, .Ra, .BASE_C },
+    .{ 0x9f1, .C, .BASE_C },           .{ 0x9f2, .X, .END },              .{ 0x9fc, .PLACEHOLDER, .BASE_C }, .{ 0x9fd, .X, .END },              .{ 0x9fe, .SM, .SMVD },            .{ 0x9ff, .X, .END },
+    .{ 0xa01, .SM, .SMVD },            .{ 0xa04, .X, .END },              .{ 0xa05, .V, .BASE_C },           .{ 0xa0b, .X, .END },              .{ 0xa0f, .V, .BASE_C },           .{ 0xa11, .X, .END },
+    .{ 0xa13, .V, .BASE_C },           .{ 0xa15, .C, .BASE_C },           .{ 0xa29, .X, .END },              .{ 0xa2a, .C, .BASE_C },           .{ 0xa30, .Ra, .BASE_C },          .{ 0xa31, .X, .END },
+    .{ 0xa32, .C, .BASE_C },           .{ 0xa34, .X, .END },              .{ 0xa35, .C, .BASE_C },           .{ 0xa37, .X, .END },              .{ 0xa38, .C, .BASE_C },           .{ 0xa3a, .X, .END },
+    .{ 0xa3c, .N, .BELOW_C },          .{ 0xa3d, .X, .END },              .{ 0xa3e, .M, .AFTER_POST },       .{ 0xa3f, .M, .PRE_M },            .{ 0xa40, .MPst, .AFTER_POST },    .{ 0xa41, .M, .AFTER_POST },
+    .{ 0xa43, .X, .END },              .{ 0xa47, .M, .AFTER_POST },       .{ 0xa49, .X, .END },              .{ 0xa4b, .M, .AFTER_POST },       .{ 0xa4d, .H, .BELOW_C },          .{ 0xa4e, .X, .END },
+    .{ 0xa51, .M, .BELOW_C },          .{ 0xa52, .X, .END },              .{ 0xa59, .C, .BASE_C },           .{ 0xa5d, .X, .END },              .{ 0xa5e, .C, .BASE_C },           .{ 0xa5f, .X, .END },
+    .{ 0xa66, .PLACEHOLDER, .BASE_C }, .{ 0xa70, .SM, .SMVD },            .{ 0xa72, .C, .BASE_C },           .{ 0xa74, .X, .END },              .{ 0xa75, .CM, .BASE_C },          .{ 0xa76, .X, .END },
+    .{ 0xa81, .SM, .SMVD },            .{ 0xa84, .X, .END },              .{ 0xa85, .V, .BASE_C },           .{ 0xa8e, .X, .END },              .{ 0xa8f, .V, .BASE_C },           .{ 0xa92, .X, .END },
+    .{ 0xa93, .V, .BASE_C },           .{ 0xa95, .C, .BASE_C },           .{ 0xaa9, .X, .END },              .{ 0xaaa, .C, .BASE_C },           .{ 0xab0, .Ra, .BASE_C },          .{ 0xab1, .X, .END },
+    .{ 0xab2, .C, .BASE_C },           .{ 0xab4, .X, .END },              .{ 0xab5, .C, .BASE_C },           .{ 0xaba, .X, .END },              .{ 0xabc, .N, .BELOW_C },          .{ 0xabd, .Symbol, .SMVD },
+    .{ 0xabe, .M, .AFTER_POST },       .{ 0xabf, .M, .PRE_M },            .{ 0xac0, .M, .AFTER_POST },       .{ 0xac5, .M, .AFTER_SUB },        .{ 0xac6, .X, .END },              .{ 0xac7, .M, .AFTER_SUB },
+    .{ 0xac9, .M, .AFTER_POST },       .{ 0xaca, .X, .END },              .{ 0xacb, .M, .AFTER_POST },       .{ 0xacd, .H, .BELOW_C },          .{ 0xace, .X, .END },              .{ 0xae0, .V, .BASE_C },
+    .{ 0xae2, .M, .AFTER_POST },       .{ 0xae4, .X, .END },              .{ 0xae6, .PLACEHOLDER, .BASE_C }, .{ 0xaf0, .X, .END },              .{ 0xaf9, .C, .BASE_C },           .{ 0xafa, .A, .SMVD },
+    .{ 0xafb, .SM, .SMVD },            .{ 0xafc, .A, .SMVD },             .{ 0xafd, .N, .ABOVE_C },          .{ 0xb00, .X, .END },              .{ 0xb01, .SM, .BEFORE_SUB },      .{ 0xb02, .SM, .SMVD },
+    .{ 0xb04, .X, .END },              .{ 0xb05, .V, .BASE_C },           .{ 0xb0d, .X, .END },              .{ 0xb0f, .V, .BASE_C },           .{ 0xb11, .X, .END },              .{ 0xb13, .V, .BASE_C },
+    .{ 0xb15, .C, .BASE_C },           .{ 0xb29, .X, .END },              .{ 0xb2a, .C, .BASE_C },           .{ 0xb30, .Ra, .BASE_C },          .{ 0xb31, .X, .END },              .{ 0xb32, .C, .BASE_C },
+    .{ 0xb34, .X, .END },              .{ 0xb35, .C, .BASE_C },           .{ 0xb3a, .X, .END },              .{ 0xb3c, .N, .BELOW_C },          .{ 0xb3d, .Symbol, .SMVD },        .{ 0xb3e, .M, .AFTER_POST },
+    .{ 0xb3f, .M, .AFTER_MAIN },       .{ 0xb40, .M, .AFTER_POST },       .{ 0xb41, .M, .AFTER_SUB },        .{ 0xb45, .X, .END },              .{ 0xb47, .M, .PRE_M },            .{ 0xb48, .M, .AFTER_MAIN },
+    .{ 0xb49, .X, .END },              .{ 0xb4b, .M, .AFTER_POST },       .{ 0xb4d, .H, .BELOW_C },          .{ 0xb4e, .X, .END },              .{ 0xb55, .M, .AFTER_MAIN },       .{ 0xb57, .M, .AFTER_POST },
+    .{ 0xb58, .X, .END },              .{ 0xb5c, .C, .BASE_C },           .{ 0xb5e, .X, .END },              .{ 0xb5f, .C, .BASE_C },           .{ 0xb60, .V, .BASE_C },           .{ 0xb62, .M, .AFTER_SUB },
+    .{ 0xb64, .X, .END },              .{ 0xb66, .PLACEHOLDER, .BASE_C }, .{ 0xb70, .X, .END },              .{ 0xb71, .C, .BASE_C },           .{ 0xb72, .X, .END },              .{ 0xb82, .SM, .SMVD },
+    .{ 0xb83, .X, .END },              .{ 0xb85, .V, .BASE_C },           .{ 0xb8b, .X, .END },              .{ 0xb8e, .V, .BASE_C },           .{ 0xb91, .X, .END },              .{ 0xb92, .V, .BASE_C },
+    .{ 0xb95, .C, .BASE_C },           .{ 0xb96, .X, .END },              .{ 0xb99, .C, .BASE_C },           .{ 0xb9b, .X, .END },              .{ 0xb9c, .C, .BASE_C },           .{ 0xb9d, .X, .END },
+    .{ 0xb9e, .C, .BASE_C },           .{ 0xba0, .X, .END },              .{ 0xba3, .C, .BASE_C },           .{ 0xba5, .X, .END },              .{ 0xba8, .C, .BASE_C },           .{ 0xbab, .X, .END },
+    .{ 0xbae, .C, .BASE_C },           .{ 0xbb0, .Ra, .BASE_C },          .{ 0xbb1, .C, .BASE_C },           .{ 0xbba, .X, .END },              .{ 0xbbe, .M, .AFTER_POST },       .{ 0xbc0, .M, .AFTER_SUB },
+    .{ 0xbc1, .M, .AFTER_POST },       .{ 0xbc3, .X, .END },              .{ 0xbc6, .M, .PRE_M },            .{ 0xbc9, .X, .END },              .{ 0xbca, .M, .AFTER_POST },       .{ 0xbcd, .H, .ABOVE_C },
+    .{ 0xbce, .X, .END },              .{ 0xbd7, .M, .AFTER_POST },       .{ 0xbd8, .X, .END },              .{ 0xbe6, .PLACEHOLDER, .BASE_C }, .{ 0xbf0, .X, .END },              .{ 0xc00, .SM, .SMVD },
+    .{ 0xc05, .V, .BASE_C },           .{ 0xc0d, .X, .END },              .{ 0xc0e, .V, .BASE_C },           .{ 0xc11, .X, .END },              .{ 0xc12, .V, .BASE_C },           .{ 0xc15, .C, .BASE_C },
+    .{ 0xc29, .X, .END },              .{ 0xc2a, .C, .BASE_C },           .{ 0xc30, .Ra, .BASE_C },          .{ 0xc31, .C, .BASE_C },           .{ 0xc3a, .X, .END },              .{ 0xc3c, .N, .BELOW_C },
+    .{ 0xc3d, .Symbol, .SMVD },        .{ 0xc3e, .M, .BEFORE_SUB },       .{ 0xc43, .M, .AFTER_SUB },        .{ 0xc45, .X, .END },              .{ 0xc46, .M, .BEFORE_SUB },       .{ 0xc49, .X, .END },
+    .{ 0xc4a, .M, .BEFORE_SUB },       .{ 0xc4d, .H, .ABOVE_C },          .{ 0xc4e, .X, .END },              .{ 0xc55, .M, .BEFORE_SUB },       .{ 0xc57, .X, .END },              .{ 0xc58, .C, .BASE_C },
+    .{ 0xc5b, .X, .END },              .{ 0xc5d, .C, .BASE_C },           .{ 0xc5e, .X, .END },              .{ 0xc60, .V, .BASE_C },           .{ 0xc62, .M, .BEFORE_SUB },       .{ 0xc64, .X, .END },
+    .{ 0xc66, .PLACEHOLDER, .BASE_C }, .{ 0xc70, .X, .END },              .{ 0xc80, .PLACEHOLDER, .BASE_C }, .{ 0xc81, .SM, .SMVD },            .{ 0xc84, .X, .END },              .{ 0xc85, .V, .BASE_C },
+    .{ 0xc8d, .X, .END },              .{ 0xc8e, .V, .BASE_C },           .{ 0xc91, .X, .END },              .{ 0xc92, .V, .BASE_C },           .{ 0xc95, .C, .BASE_C },           .{ 0xca9, .X, .END },
+    .{ 0xcaa, .C, .BASE_C },           .{ 0xcb0, .Ra, .BASE_C },          .{ 0xcb1, .C, .BASE_C },           .{ 0xcb4, .X, .END },              .{ 0xcb5, .C, .BASE_C },           .{ 0xcba, .X, .END },
+    .{ 0xcbc, .N, .BELOW_C },          .{ 0xcbd, .Symbol, .SMVD },        .{ 0xcbe, .M, .BEFORE_SUB },       .{ 0xcc3, .M, .AFTER_SUB },        .{ 0xcc5, .X, .END },              .{ 0xcc6, .M, .BEFORE_SUB },
+    .{ 0xcc7, .M, .AFTER_SUB },        .{ 0xcc9, .X, .END },              .{ 0xcca, .M, .AFTER_SUB },        .{ 0xccc, .M, .BEFORE_SUB },       .{ 0xccd, .H, .ABOVE_C },          .{ 0xcce, .X, .END },
+    .{ 0xcd5, .M, .AFTER_SUB },        .{ 0xcd7, .X, .END },              .{ 0xcdd, .C, .BASE_C },           .{ 0xcdf, .X, .END },              .{ 0xce0, .V, .BASE_C },           .{ 0xce2, .M, .BEFORE_SUB },
+    .{ 0xce4, .X, .END },              .{ 0xce6, .PLACEHOLDER, .BASE_C }, .{ 0xcf0, .X, .END },              .{ 0xcf1, .CS, .BASE_C },          .{ 0xcf3, .SM, .SMVD },            .{ 0xcf4, .X, .END },
+    .{ 0xd00, .SM, .SMVD },            .{ 0xd04, .PLACEHOLDER, .BASE_C }, .{ 0xd05, .V, .BASE_C },           .{ 0xd0d, .X, .END },              .{ 0xd0e, .V, .BASE_C },           .{ 0xd11, .X, .END },
+    .{ 0xd12, .V, .BASE_C },           .{ 0xd15, .C, .BASE_C },           .{ 0xd30, .Ra, .BASE_C },          .{ 0xd31, .C, .BASE_C },           .{ 0xd3b, .M, .AFTER_SUB },        .{ 0xd3d, .Symbol, .SMVD },
+    .{ 0xd3e, .M, .AFTER_POST },       .{ 0xd45, .X, .END },              .{ 0xd46, .M, .PRE_M },            .{ 0xd49, .X, .END },              .{ 0xd4a, .M, .AFTER_POST },       .{ 0xd4d, .H, .ABOVE_C },
+    .{ 0xd4e, .Repha, .ABOVE_C },      .{ 0xd4f, .X, .END },              .{ 0xd54, .C, .BASE_C },           .{ 0xd57, .M, .AFTER_POST },       .{ 0xd58, .X, .END },              .{ 0xd5f, .V, .BASE_C },
+    .{ 0xd62, .M, .AFTER_POST },       .{ 0xd64, .X, .END },              .{ 0xd66, .PLACEHOLDER, .BASE_C }, .{ 0xd70, .X, .END },              .{ 0xd7a, .C, .BASE_C },
 };

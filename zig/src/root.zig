@@ -102,6 +102,8 @@ test {
     _ = @import("line_break.zig");
     _ = bidi;
     _ = @import("shape.zig");
+    _ = @import("complex.zig");
+    _ = @import("OpenType.zig");
     _ = @import("gif.zig");
     _ = @import("jpeg.zig");
     _ = @import("nine_patch.zig");

@@ -7,6 +7,7 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const complex = @import("complex.zig");
 const Fallback = @import("Fallback.zig");
 const files = @import("files.zig");
 const shape = @import("shape.zig");
@@ -81,14 +82,51 @@ pub const Glyph = struct {
 pub const Metrics = struct { ascent: f32, descent: f32 };
 
 const Key = packed struct(u64) {
+    /// Or the number of a glyph in a face.
     codepoint: u21,
     /// In 1/64 pixel.
     size: u20,
     /// Horizontal position within the pixel, in quarters.
     phase: u2,
     font: Font,
-    _: u17 = 0,
+    face: u16 = 0,
+    is_glyph: bool = false,
 };
+
+/// Letters that change with their neighbors, as they are drawn.
+const Look = struct {
+    face: u16,
+    glyphs: []complex.Placed,
+};
+
+pub const Piece = struct {
+    /// In the text.
+    start: usize,
+    end: usize,
+    is_rtl: bool,
+    face: u16,
+    units_per_em: f32,
+    /// Valid until the next piece is asked for.
+    glyphs: []const complex.Placed,
+
+    /// Left and right of the characters between these bytes, from the left end.
+    pub fn sides(p: Piece, start: usize, end: usize, size: f32) [2]f32 {
+        var before: f32 = 0;
+        var inside: f32 = 0;
+        var total: f32 = 0;
+        for (p.glyphs) |g| {
+            total += g.advance;
+            const at = p.start + g.cluster;
+            if (at < start) before += g.advance else if (at < end) inside += g.advance;
+        }
+        const left = if (p.is_rtl) total - before - inside else before;
+        const scale = size / p.units_per_em;
+        return .{ left * scale, (left + inside) * scale };
+    }
+};
+
+/// How many pieces are remembered.
+const most_looks = 4096;
 
 const Face = struct { bytes: []u8, font: TrueType };
 
@@ -100,6 +138,8 @@ pub const Fonts = struct {
     /// The face to use when another one is missing.
     default_slot: usize = 0,
     glyphs: std.AutoHashMapUnmanaged(Key, Glyph) = .empty,
+    /// By font and text. Null if no font can do it, and then the characters are drawn one by one.
+    looks: std.StringHashMapUnmanaged(?Look) = .empty,
     raster: Raster = .{},
     /// All other fonts, for what the ones above do not have.
     fallback: Fallback,
@@ -130,6 +170,8 @@ pub const Fonts = struct {
         var it = f.glyphs.valueIterator();
         while (it.next()) |g| f.gpa.free(g.coverage);
         f.glyphs.deinit(f.gpa);
+        f.forgetLooks();
+        f.looks.deinit(f.gpa);
         f.raster.deinit(f.gpa);
         f.fallback.deinit();
         for (f.paths) |path| if (path) |p| f.gpa.free(p);
@@ -235,9 +277,94 @@ pub const Fonts = struct {
 
     /// Of the character at this byte, next to its neighbors. Moves on to the next one.
     pub fn widthAt(f: *Fonts, font: Font, size: f32, text: []const u8, at: *usize) error{OutOfMemory}!f32 {
+        if (try f.pieceAt(font, text, at.*)) |p| {
+            var it: Codepoints = .{ .bytes = text, .pos = at.* };
+            _ = it.next();
+            const left, const right = p.sides(at.*, it.pos, size);
+            at.* = it.pos;
+            return right - left;
+        }
         const s = try shape.at(f, font, text, at.*);
         at.* = s.next;
         return if (s.is_mark) 0 else if (s.code) |c| try f.advance(font, size, c) else 0;
+    }
+
+    /// The letters around this byte, if they have to be drawn together.
+    pub fn pieceAt(f: *Fonts, font: Font, text: []const u8, at: usize) error{OutOfMemory}!?Piece {
+        // Below U+0580 there are none.
+        if (text[at] < 0xd6) return null;
+        const p = complex.pieceAt(text, at) orelse return null;
+        const bytes = text[p.start..p.end];
+        var key: [512]u8 = undefined;
+        if (bytes.len >= key.len) return null;
+        const starts_word = p.start == 0 or complex.endsWord(text, p.start);
+        key[0] = @as(u8, @backingInt(font)) | @as(u8, @intFromBool(starts_word)) << 4;
+        @memcpy(key[1..][0..bytes.len], bytes);
+        const name = key[0 .. bytes.len + 1];
+        const maybe: ?Look = if (f.looks.get(name)) |known| known else look: {
+            if (f.looks.count() >= most_looks) f.forgetLooks();
+            const new = try f.findLook(font, bytes, p.script, starts_word);
+            errdefer if (new) |l| f.gpa.free(l.glyphs);
+            const copy = try f.gpa.dupe(u8, name);
+            errdefer f.gpa.free(copy);
+            try f.looks.put(f.gpa, copy, new);
+            break :look new;
+        };
+        const look = maybe orelse return null;
+        return .{
+            .start = p.start,
+            .end = p.end,
+            .is_rtl = p.script.isRtl(),
+            .face = look.face,
+            .units_per_em = f.numbered(look.face).units_per_em,
+            .glyphs = look.glyphs,
+        };
+    }
+
+    fn forgetLooks(f: *Fonts) void {
+        var it = f.looks.iterator();
+        while (it.next()) |entry| {
+            f.gpa.free(entry.key_ptr.*);
+            if (entry.value_ptr.*) |l| f.gpa.free(l.glyphs);
+        }
+        f.looks.clearRetainingCapacity();
+    }
+
+    /// Our own come first, then all others.
+    fn numbered(f: *Fonts, number: u16) *const TrueType {
+        return if (number < f.faces.len) &f.faces[number].?.font else &f.fallback.sources.items[number - f.faces.len].font.?;
+    }
+
+    /// From the first font that has all of the characters and knows the script.
+    fn findLook(f: *Fonts, font: Font, bytes: []const u8, script: complex.Script, starts_word: bool) error{OutOfMemory}!?Look {
+        var codes: [128]u21 = undefined;
+        var count: usize = 0;
+        var all: usize = 0;
+        var it: Codepoints = .{ .bytes = bytes };
+        while (it.next()) |c| {
+            all += 1;
+            if (isInvisible(c)) continue;
+            if (count == codes.len) return null;
+            codes[count] = c;
+            count += 1;
+        }
+        // A letter alone is itself in these.
+        if (all == 1 and (script == .hebrew or script == .thai or script == .lao)) return null;
+        const main: usize = @backingInt(font);
+        for ([_]usize{ if (try f.load(main)) main else f.default_slot, fallback_slot }) |slot| {
+            if (!try f.load(slot)) continue;
+            const own = &f.faces[slot].?.font;
+            for (codes[0..count]) |c| {
+                if (own.glyphIndex(c) == 0) break;
+            } else if (try complex.shape(f.gpa, own, bytes, script, starts_word)) |glyphs| return .{ .face = @intCast(slot), .glyphs = glyphs };
+        }
+        var from: usize = 0;
+        while (try f.fallback.findAll(codes[0..count], from)) |i| {
+            const number = std.math.cast(u16, i + f.faces.len) orelse return null;
+            if (try complex.shape(f.gpa, f.numbered(number), bytes, script, starts_word)) |glyphs| return .{ .face = number, .glyphs = glyphs };
+            from = i + 1;
+        }
+        return null;
     }
 
     pub fn advance(f: *Fonts, font: Font, size: f32, codepoint: u21) error{OutOfMemory}!f32 {
@@ -255,11 +382,28 @@ pub const Fonts = struct {
             .font = font,
         };
         if (f.glyphs.get(key)) |g| return g;
-        const found = try f.find(font, codepoint);
-        const glyph = if (isInvisible(codepoint)) Glyph{} else f.render(found, @as(f32, @floatFromInt(key.size)) / 64, phase) catch |err| switch (err) {
+        return f.remember(key, if (isInvisible(codepoint)) null else try f.find(font, codepoint));
+    }
+
+    /// One of a piece.
+    pub fn pieceBitmap(f: *Fonts, face_number: u16, size: f32, glyph: u16, phase: u2) error{OutOfMemory}!Glyph {
+        const key: Key = .{
+            .codepoint = glyph,
+            .size = @intFromFloat(std.math.clamp(size, 0, 4096) * 64),
+            .phase = phase,
+            .font = .helvetica,
+            .face = face_number,
+            .is_glyph = true,
+        };
+        if (f.glyphs.get(key)) |g| return g;
+        return f.remember(key, .{ .face = f.numbered(face_number), .glyph = glyph });
+    }
+
+    fn remember(f: *Fonts, key: Key, wanted: ?Found) error{OutOfMemory}!Glyph {
+        const glyph = if (wanted) |found| f.render(found, @as(f32, @floatFromInt(key.size)) / 64, key.phase) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.InvalidFont => Glyph{},
-        };
+        } else Glyph{};
         errdefer f.gpa.free(glyph.coverage);
         try f.glyphs.put(f.gpa, key, glyph);
         return glyph;

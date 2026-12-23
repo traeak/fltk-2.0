@@ -8,12 +8,18 @@
 
 const std = @import("std");
 const bidi = @import("bidi.zig");
+const complex = @import("complex.zig");
 const tables = @import("unicode_tables.zig");
 const text_fonts = @import("fonts.zig");
 const Codepoints = text_fonts.Codepoints;
 const Font = text_fonts.Font;
 const Fonts = text_fonts.Fonts;
 const Allocator = std.mem.Allocator;
+
+/// If the cursor cannot simply go from character to character in this, from left to right.
+pub fn isNeeded(text: []const u8) bool {
+    return bidi.isNeeded(text) or complex.isNeeded(text);
+}
 
 pub const Shown = struct {
     /// What is drawn for the character. Null for the second part of a ligature.

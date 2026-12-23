@@ -315,18 +315,37 @@ view and labels. Korean is divided at spaces.
 
 Text is stored in the order in which it is read, and shown with the Unicode bidirectional
 algorithm (src/bidi.zig passes all of Unicode's own tests for it). This is so in labels, the help view,
-text fields and the text display. Arabic letters join, also lam with alef, if the font has the forms
-for that in U+FB50 to U+FEFF.
+text fields and the text display. Arabic letters join, and marks such as Hebrew points and Arabic vowels go
+where the font wants them, see "Letters that change with their neighbors".
 
 - The first letter of a paragraph decides its direction. In pages for the help view `dir="rtl"` and
   `dir="ltr"` do.
 - Paragraphs from right to left are at the right in the help view, in text fields, and in a text display that
   wraps. Labels stay where their flags say.
 - The left and right keys go to the left and right on the screen. With control they go by words.
-- Marks such as Hebrew points and Arabic vowels are in the middle of their letter, at the height that the font
-  gives them.
 - In a widget of your own, `Canvas.drawTextLine` draws such text in its order and `Canvas.textWidth`
   measures it. `Canvas.drawText` does not change the order.
+
+## Letters that change with their neighbors
+
+In some scripts letters join, change places or carry marks. What that looks like is in the tables GSUB, GPOS and
+GDEF of a font, which src/OpenType.zig applies. src/complex.zig has the rules of the scripts: Arabic, N'Ko,
+Hebrew, Thai, Lao, Devanagari, Bengali, Gurmukhi, Gujarati, Oriya, Tamil, Telugu, Kannada and Malayalam. This
+needs no other library.
+
+- The text is taken in small pieces: a syllable, a letter with its marks, or Arabic letters that join. All
+  of a piece comes from one font. If the chosen one cannot do it then others are searched, as for
+  single characters.
+- The cursor goes from syllable to syllable. Backspace takes away one character of it, though.
+- An Arabic font without these tables is used with the ready-made joined characters in U+FB50 to U+FEFF, if it
+  has them, and its marks go to the middle of the letter.
+- Pieces do not know of each other, so a font cannot change the distance between two syllables or words.
+- Latin, Greek and Cyrillic text is drawn letter by letter as before, without ligatures and kerning.
+
+The results were compared with those of HarfBuzz for 7,000 to 53,000 words in each script, taken from the
+translations of programs, in one to seven fonts; for N'Ko only with random letters. They only differ for
+spellings that make no sense, and where a font puts several marks on a hamza that is a mark itself. src/testdata/shaping.py makes a small font with all kinds of
+tables, for the tests.
 
 `src/unicode_tables.py` makes src/unicode_tables.zig from the files of the Unicode Character Database.
 
@@ -442,9 +461,10 @@ other programs go away. Set your own handler after `fltk.init` to see them.
 - Dragging files or pictures out, and dragging to windows that only have an XdndProxy, such as
   some desktops.
 - Pictures as mouse cursors: there are only those in `platform.Cursor`.
-- Marks that move or change the letters around them, as in Hindi and Thai, and the exact places of
-  Hebrew and Arabic marks. This needs the tables GSUB and GPOS of fonts, as do Arabic fonts that have no
-  characters for the joined forms, whose letters stay apart.
+- Letters that change with their neighbors in the scripts that are not in the list above, such as Khmer, Burmese,
+  Sinhala and Tibetan, whose characters are drawn one by one; forms that a font has for one language only;
+  and in AnsiWidget, which draws every character by itself.
+- Kerning and ligatures in Latin text.
 - Widgets from right to left, such as menus and the columns of tables. AnsiWidget shows Hebrew and Arabic in
   the order in which they are stored.
 - Dividing lines in Thai and other languages that have no spaces and need a dictionary for that, and hyphens.
