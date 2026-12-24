@@ -281,6 +281,8 @@ pub const VTable = struct {
     /// leave the program; app then finds the window below the pointer itself. The
     /// result only counts for `move`.
     drag: ?*const fn (*anyopaque, Drag) Error!Below = null,
+    /// What a GpuView gives to the program. Null if there is nothing.
+    gpu: ?*const fn (*anyopaque) ?Gpu = null,
     /// The part of the screen around this point that menus may cover.
     screen: *const fn (*anyopaque, x: i32, y: i32) Rectangle,
     /// Dispatches what has arrived. If nothing has, waits until something
@@ -288,6 +290,51 @@ pub const VTable = struct {
     wait: *const fn (*anyopaque, timeout_ns: ?u64) Error!void,
     /// Ends a wait(), even one that starts later. Callable from any thread.
     wake: *const fn (*anyopaque) void,
+};
+
+/// Two ways for a program to draw with the graphics card. The places are in pixels.
+pub const Gpu = union(enum) {
+    /// The program draws a picture, and that becomes part of the surface of the window.
+    textures: struct {
+        open: *const fn (*anyopaque, width: u32, height: u32) Error!usize,
+        begin: *const fn (*anyopaque, id: usize) Error!Texture,
+        /// Waits until it is drawn, and copies it to these pixels, which are like those of a Surface.
+        finish: *const fn (*anyopaque, id: usize, pixels: []u32) Error!void,
+        close: *const fn (*anyopaque, id: usize) void,
+    },
+    /// The program draws on a window inside of the other one. It gets no events from the mouse and keys, these go to the
+    /// other one. When it has to be drawn again call redraw() of the view.
+    windows: struct {
+        /// Starts out hidden.
+        open: *const fn (*anyopaque, Handle, *@import("GpuView.zig")) Error!NativeWindow,
+        /// Only a part of it may be seen. Hidden if that is empty.
+        place: *const fn (*anyopaque, id: usize, whole: Rectangle, seen: Rectangle) void,
+        close: *const fn (*anyopaque, id: usize) void,
+    },
+
+    /// For SDL's GPU functions. Add render passes or copy passes to the commands, but do not submit them.
+    /// End all passes, even if something fails. The picture is opaque, whatever its alpha is.
+    pub const Texture = struct {
+        /// SDL_GPUDevice. The same for all views until fltk.deinit().
+        device: *anyopaque,
+        /// SDL_GPUCommandBuffer, a new one each time.
+        commands: *anyopaque,
+        /// SDL_GPUTexture. Its old contents are not there any more.
+        texture: *anyopaque,
+        /// SDL_GPUTextureFormat, for pipelines. Always B8G8R8A8_UNORM.
+        format: c_uint = 12,
+    };
+
+    /// For vkCreateXlibSurfaceKHR(), glXMakeCurrent() and others.
+    pub const NativeWindow = struct {
+        /// Display. The toolkit uses it, too, so only from the same thread. Do not take events from it.
+        display: *anyopaque,
+        /// Window.
+        id: usize,
+        /// Visual.
+        visual: *anyopaque,
+        depth: c_int,
+    };
 };
 
 /// What is dragged and dropped.

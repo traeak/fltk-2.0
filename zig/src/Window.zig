@@ -13,6 +13,7 @@ const Event = @import("event.zig").Event;
 const Canvas = @import("Canvas.zig");
 const Color = @import("color.zig").Color;
 const png = @import("png.zig");
+const GpuView = @import("GpuView.zig");
 const Group = @import("Group.zig");
 const Style = @import("Style.zig");
 const Surface = @import("Surface.zig");
@@ -269,6 +270,7 @@ fn close(w: *Window) void {
     _ = app.windows.orderedRemove(index);
     w.widget().throwFocus();
     w.widget().flags.invisible = true;
+    GpuView.closeIn(w);
     app.backend.vtable.destroy(app.backend.context, h);
     w.surface.deinit(app.gpa);
     w.redraw_area = .{};
@@ -392,6 +394,7 @@ pub fn flush(w: *Window) Error!void {
         w.system_rect = base.rect;
         app.backend.vtable.setRect(app.backend.context, h, base.rect);
     }
+    try GpuView.placeIn(w);
     try w.render();
     if (w.shape != null and (w.shape_changed or !w.shape_size.eql(w.surface.bounds()))) try w.sendShape(h);
     const dirty = w.surface.dirty.intersect(w.surface.bounds());

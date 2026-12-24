@@ -1354,6 +1354,7 @@ fn checkEveryWidget(change: ?struct { theme: *fltk.Theme, stays: bool }) ![]u32 
     const both: *fltk.ValueSlider = try .create(.horizontal, g, .{}, "Both:");
     const both_upright: *fltk.ValueSlider = try .create(.vertical, g, .{}, "");
     const clock: *fltk.Clock = try .create(g, .{}, "");
+    const gpu: *fltk.GpuView = try .create(g, .{}, "Nothing");
     const picture: *fltk.Picture = try .create(g, .{});
     try picture.setBytes(@embedFile("testdata/moving.gif"));
     // This compares what it draws at different times.
@@ -1398,6 +1399,7 @@ fn checkEveryWidget(change: ?struct { theme: *fltk.Theme, stays: bool }) ![]u32 
         fixed(both),
         fixed(both_upright),
         fixed(clock),
+        fixed(gpu),
         fixed(picture),
         fixed(light),
         fixed(flat),
@@ -1455,6 +1457,214 @@ fn checkEveryWidget(change: ?struct { theme: *fltk.Theme, stays: bool }) ![]u32 
     const top: usize = @intCast(clock.widget.rect.y);
     @memset(window.surface.pixels[top * row ..][0 .. row * @as(usize, @intCast(clock.widget.rect.h))], 0);
     return testing.allocator.dupe(u32, window.surface.pixels);
+}
+
+const Scene = struct {
+    drawn: u32 = 0,
+    closed: u32 = 0,
+    pushed: u32 = 0,
+    last: ?fltk.GpuView.Target = null,
+    fails: bool = false,
+    /// It must still be there when close() is called.
+    headless: *fltk.Headless,
+
+    fn draw(context: *anyopaque, _: *fltk.GpuView, target: fltk.GpuView.Target) app.Error!void {
+        const s: *Scene = @ptrCast(@alignCast(context));
+        s.drawn += 1;
+        s.last = target;
+        if (s.fails) return error.BackendFailed;
+    }
+    fn close(context: *anyopaque, _: *fltk.GpuView) void {
+        const s: *Scene = @ptrCast(@alignCast(context));
+        s.closed += 1;
+        std.debug.assert(0 < s.headless.gpu_open);
+    }
+    fn handle(context: *anyopaque, _: *fltk.GpuView, e: fltk.event.Event) bool {
+        const s: *Scene = @ptrCast(@alignCast(context));
+        if (e != .push) return false;
+        s.pushed += 1;
+        return true;
+    }
+    fn program(s: *Scene) fltk.GpuView.Program {
+        return .{ .context = s, .draw = draw, .close = close, .handle = handle };
+    }
+};
+
+test "a view whose picture comes from the graphics card" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    s.headless.gpu = .textures;
+    s.headless.gpu_color = 0x123456;
+    const window: *fltk.Window = try .create(200, 200, "test");
+    defer window.destroy();
+    const scroll: *fltk.ScrollGroup = try .create(&window.group, .init(0, 0, 100, 100), "");
+    const v: *fltk.GpuView = try .create(scroll.content, .init(0, 0, 60, 150), "");
+    var scene: Scene = .{ .headless = &s.headless };
+    v.setProgram(scene.program());
+    try window.show();
+    try app.check();
+    try expectEqual(1, scene.drawn);
+    try expectEqual(60, scene.last.?.width);
+    try expectEqual(150, scene.last.?.height);
+    try expectEqual(0x123456, window.surface.at(30, 50));
+    // What is beside it stays as it is, and scrolling does not draw the picture again.
+    try expect(window.surface.at(30, 150) != 0x123456);
+    scroll.area.scrollTo(0, 40);
+    try app.check();
+    try expectEqual(1, scene.drawn);
+    try expectEqual(0x123456, window.surface.at(30, 95));
+    s.headless.gpu_color = 0x654321;
+    v.redraw();
+    try app.check();
+    try expectEqual(2, scene.drawn);
+    try expectEqual(0x654321, window.surface.at(30, 50));
+    try mouse(&s, window, 30, 50, true);
+    try mouse(&s, window, 30, 50, false);
+    try expectEqual(1, scene.pushed);
+    // Only the size of the picture changes, so the program keeps what it has.
+    v.widget.resize(.init(0, 0, 50, 150));
+    try app.check();
+    try expectEqual(3, scene.drawn);
+    try expectEqual(50, scene.last.?.width);
+    try expectEqual(0, scene.closed);
+    try expectEqual(1, s.headless.gpu_open);
+    // More pixels.
+    s.headless.scale = 2;
+    window.widget().redraw();
+    try app.check();
+    try expectEqual(100, scene.last.?.width);
+    try expectEqual(0x654321, window.surface.at(60, 100));
+    // One to one, not made larger.
+    try expectEqual(2, v.opened.?.on.texture.pixels.scale);
+    // By itself, while it is seen.
+    v.every = 0.01;
+    v.redraw();
+    const before = scene.drawn;
+    for (0..200) |_| {
+        if (before + 3 <= scene.drawn) break;
+        try app.wait(0.02);
+    } else return error.TestUnexpectedResult;
+    v.every = null;
+    v.widget.hide();
+    try app.check();
+    const hidden = scene.drawn;
+    try app.wait(0.03);
+    try app.check();
+    try expectEqual(hidden, scene.drawn);
+    v.widget.show();
+    // With the window the graphics card is given back, and comes again.
+    window.hide();
+    try expectEqual(1, scene.closed);
+    try expectEqual(0, s.headless.gpu_open);
+    try window.show();
+    try app.check();
+    try expectEqual(1, s.headless.gpu_open);
+    try expect(hidden < scene.drawn);
+    // The program's own mistakes come out of wait().
+    scene.fails = true;
+    v.redraw();
+    try testing.expectError(error.BackendFailed, app.check());
+    v.widget.destroy();
+    try expectEqual(2, scene.closed);
+    try expectEqual(0, s.headless.gpu_open);
+}
+
+test "a view with a window of its own" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    s.headless.gpu = .windows;
+    const window: *fltk.Window = try .create(200, 200, "test");
+    defer window.destroy();
+    const tabs: *fltk.TabGroup = try .create(&window.group, .init(10, 0, 180, 190));
+    const page: *fltk.Group = try .create(&tabs.group, .init(0, 30, 180, 160), "One");
+    const other: *fltk.Group = try .create(&tabs.group, .init(0, 30, 180, 160), "Two");
+    const scroll: *fltk.ScrollGroup = try .create(page, .init(20, 10, 100, 100), "");
+    const v: *fltk.GpuView = try .create(scroll.content, .init(5, 0, 60, 150), "");
+    var scene: Scene = .{ .headless = &s.headless };
+    v.setProgram(scene.program());
+    try window.show();
+    try app.check();
+    const h = &s.headless;
+    const top = page.widget.rect.y + 10 + scroll.area.view.y;
+    const left = 10 + page.widget.rect.x + 20 + scroll.area.view.x + 5;
+    try expectEqual(fltk.Rectangle.init(left, top, 60, 150), h.gpu_whole);
+    try expectEqual(fltk.Rectangle.init(left, top, 60, scroll.area.view.h), h.gpu_seen);
+    try expectEqual(1, scene.drawn);
+    // It is cut off at the top. The system still has what was drawn, or asks for it.
+    scroll.area.scrollTo(0, 40);
+    try app.check();
+    try expectEqual(top - 40, h.gpu_whole.y);
+    try expectEqual(top, h.gpu_seen.y);
+    try expectEqual(1, scene.drawn);
+    v.widget.resize(.init(5, 0, 50, 150));
+    try app.check();
+    try expectEqual(2, scene.drawn);
+    try expectEqual(50, scene.last.?.width);
+    // Not over the scrollbar.
+    v.widget.resize(.init(5, 0, 300, 150));
+    try app.check();
+    try expect(scroll.area.view.w < 100);
+    try expectEqual(scroll.area.view.w - 5, h.gpu_seen.w);
+    try expectEqual(300, h.gpu_whole.w);
+    try expectEqual(3, scene.drawn);
+    // Hidden with its page, but the program keeps it.
+    tabs.setCurrent(&other.widget);
+    try app.check();
+    try expect(!page.widget.visible() and other.widget.visible());
+    try expect(h.gpu_seen.isEmpty());
+    v.redraw();
+    try app.check();
+    try expectEqual(3, scene.drawn);
+    try expectEqual(0, scene.closed);
+    // Also closed with the window if it cannot be seen.
+    window.hide();
+    try expectEqual(1, scene.closed);
+    try expectEqual(0, h.gpu_open);
+    try window.show();
+    try app.check();
+    try expectEqual(0, h.gpu_open);
+    tabs.setCurrent(&page.widget);
+    try app.check();
+    try expectEqual(1, h.gpu_open);
+    try expectEqual(4, scene.drawn);
+    // Taken out without being destroyed.
+    scroll.content.remove(&v.widget);
+    window.widget().redraw();
+    try app.check();
+    try expectEqual(2, scene.closed);
+    try expectEqual(0, h.gpu_open);
+    v.widget.destroy();
+}
+
+test "a view without a graphics card shows its label" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(200, 100, "test");
+    defer window.destroy();
+    const v: *fltk.GpuView = try .create(&window.group, .init(0, 0, 200, 100), "Nothing");
+    var scene: Scene = .{ .headless = &s.headless };
+    v.setProgram(scene.program());
+    try window.show();
+    try app.check();
+    try expect(v.is_unavailable);
+    try expectEqual(0, scene.drawn + scene.closed);
+    // White on black, with smooth edges.
+    var lightest: u32 = 0;
+    for (window.surface.pixels) |p| lightest = @max(lightest, p & 0xff);
+    try expect(150 < lightest);
+    // As large as it says, with the box.
+    v.natural = .{ .w = 90, .h = 70 };
+    const size = try v.widget.measure();
+    try expectEqual(90, size.w);
+    try expectEqual(70, size.h);
+    // Tried again for another program.
+    s.headless.gpu = .textures;
+    v.setProgram(scene.program());
+    try app.check();
+    try expectEqual(1, scene.drawn);
 }
 
 test "a smooth wheel gets as far as one with steps" {

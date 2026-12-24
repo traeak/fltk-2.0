@@ -5,12 +5,13 @@
 
 //! Shows windows with SDL 3, for Windows, macOS, Wayland and others. Use it with
 //! zig build -Dbackend=sdl3. Windows are drawn in memory as with any backend,
-//! so this needs neither SDL's renderer nor a GPU.
+//! so this needs neither SDL's renderer nor a GPU, except for a GpuView.
 
 const std = @import("std");
 const app = @import("app.zig");
 const event = @import("event.zig");
 const platform = @import("platform.zig");
+const GpuView = @import("GpuView.zig");
 const Rectangle = @import("geometry.zig").Rectangle;
 const Surface = @import("Surface.zig");
 const Window = @import("Window.zig");
@@ -39,6 +40,8 @@ picture_cursor: ?*sdl.Cursor = null,
 /// What another program drops, until all of it is there.
 dropped_files: std.ArrayList([]const u8) = .empty,
 dropped_text: std.ArrayList(u8) = .empty,
+/// Opened for the first GpuView.
+gpu_device: ?*anyopaque = null,
 /// When SDL last said that all keys were released, in nanoseconds.
 reset_time: u64 = 0,
 
@@ -107,6 +110,7 @@ pub fn create(gpa: std.mem.Allocator) app.InitError!platform.Backend {
         .setIcon = setIcon,
         .setTextSpot = setTextSpot,
         .endComposing = endComposing,
+        .gpu = gpuOf,
         .screen = screenAt,
         .wait = wait,
         .wake = wake,
@@ -124,6 +128,7 @@ fn deinit(context: *anyopaque) void {
     b.forgetDropped();
     b.dropped_files.deinit(b.gpa);
     b.dropped_text.deinit(b.gpa);
+    if (b.gpu_device) |d| sdl.SDL_DestroyGPUDevice(d);
     sdl.SDL_QuitSubSystem(sdl.INIT_VIDEO);
     b.gpa.destroy(b);
 }
@@ -239,6 +244,74 @@ fn unitsOf(b: *Sdl3, s: ?*const Shown) platform.Units {
 fn screenUnits(b: *Sdl3) platform.Units {
     for (b.shown.items) |*s| if (s.kind == .normal) return b.unitsOf(s);
     return b.unitsOf(null);
+}
+
+// Pictures from the graphics card. SDL cannot have these on a part of a window, nor on one whose pixels come
+// from memory. So they are copied.
+
+const Drawn = struct {
+    width: u32,
+    height: u32,
+    texture: *anyopaque,
+    /// To get the pixels back.
+    copy: *anyopaque,
+    commands: ?*anyopaque = null,
+};
+
+fn gpuOf(_: *anyopaque) ?platform.Gpu {
+    return .{ .textures = .{ .open = openTexture, .begin = beginTexture, .finish = finishTexture, .close = closeTexture } };
+}
+
+fn openTexture(context: *anyopaque, width: u32, height: u32) Error!usize {
+    const b = from(context);
+    if (b.gpu_device == null) b.gpu_device = sdl.SDL_CreateGPUDevice(GpuView.shader_formats, false, null);
+    const device = b.gpu_device orelse return error.BackendFailed;
+    const d = try b.gpa.create(Drawn);
+    errdefer b.gpa.destroy(d);
+    const texture = sdl.SDL_CreateGPUTexture(device, &.{ .width = width, .height = height }) orelse return error.BackendFailed;
+    errdefer sdl.SDL_ReleaseGPUTexture(device, texture);
+    const copy = sdl.SDL_CreateGPUTransferBuffer(device, &.{ .size = 4 * width * height }) orelse return error.BackendFailed;
+    d.* = .{ .width = width, .height = height, .texture = texture, .copy = copy };
+    return @intFromPtr(d);
+}
+
+fn beginTexture(context: *anyopaque, id: usize) Error!platform.Gpu.Texture {
+    const device = from(context).gpu_device.?;
+    const d: *Drawn = @ptrFromInt(id);
+    const commands = sdl.SDL_AcquireGPUCommandBuffer(device) orelse return error.BackendFailed;
+    d.commands = commands;
+    return .{ .device = device, .commands = commands, .texture = d.texture };
+}
+
+fn finishTexture(context: *anyopaque, id: usize, pixels: []u32) Error!void {
+    const device = from(context).gpu_device.?;
+    const d: *Drawn = @ptrFromInt(id);
+    const commands = d.commands.?;
+    d.commands = null;
+    const pass = sdl.SDL_BeginGPUCopyPass(commands) orelse {
+        _ = sdl.SDL_SubmitGPUCommandBuffer(commands);
+        return error.BackendFailed;
+    };
+    sdl.SDL_DownloadFromGPUTexture(
+        pass,
+        &.{ .texture = d.texture, .w = d.width, .h = d.height },
+        &.{ .transfer_buffer = d.copy, .pixels_per_row = d.width, .rows_per_layer = d.height },
+    );
+    sdl.SDL_EndGPUCopyPass(pass);
+    const fence = sdl.SDL_SubmitGPUCommandBufferAndAcquireFence(commands) orelse return error.BackendFailed;
+    defer sdl.SDL_ReleaseGPUFence(device, fence);
+    if (!sdl.SDL_WaitForGPUFences(device, true, &.{fence}, 1)) return error.BackendFailed;
+    const drawn = sdl.SDL_MapGPUTransferBuffer(device, d.copy, false) orelse return error.BackendFailed;
+    defer sdl.SDL_UnmapGPUTransferBuffer(device, d.copy);
+    for (pixels, drawn[0..pixels.len]) |*to, p| to.* = std.mem.littleToNative(u32, p) & 0xffffff;
+}
+
+fn closeTexture(context: *anyopaque, id: usize) void {
+    const b = from(context);
+    const d: *Drawn = @ptrFromInt(id);
+    sdl.SDL_ReleaseGPUTexture(b.gpu_device.?, d.texture);
+    sdl.SDL_ReleaseGPUTransferBuffer(b.gpu_device.?, d.copy);
+    b.gpa.destroy(d);
 }
 
 // Windows
@@ -1099,6 +1172,49 @@ const sdl = struct {
         wheel: MouseWheelEvent,
         padding: [128]u8,
     };
+
+    const GpuTextureInfo = extern struct {
+        type: c_uint = 0,
+        /// B8G8R8A8_UNORM
+        format: c_uint = 12,
+        /// COLOR_TARGET
+        usage: u32 = 2,
+        width: u32,
+        height: u32,
+        layers: u32 = 1,
+        levels: u32 = 1,
+        samples: c_uint = 0,
+        props: PropertiesId = 0,
+    };
+    const GpuTransferBufferInfo = extern struct {
+        /// DOWNLOAD
+        usage: c_uint = 1,
+        size: u32,
+        props: PropertiesId = 0,
+    };
+    const GpuTransfer = extern struct { transfer_buffer: *anyopaque, offset: u32 = 0, pixels_per_row: u32, rows_per_layer: u32 };
+    const GpuRegion = extern struct { texture: *anyopaque, level: u32 = 0, layer: u32 = 0, x: u32 = 0, y: u32 = 0, z: u32 = 0, w: u32, h: u32, d: u32 = 1 };
+    comptime {
+        // As in SDL_gpu.h.
+        std.debug.assert(@sizeOf(GpuTextureInfo) == 36 and @sizeOf(GpuTransferBufferInfo) == 12);
+        if (@sizeOf(usize) == 8) std.debug.assert(@sizeOf(GpuTransfer) == 24 and @sizeOf(GpuRegion) == 40);
+    }
+    extern fn SDL_CreateGPUDevice(u32, bool, ?[*:0]const u8) ?*anyopaque;
+    extern fn SDL_DestroyGPUDevice(*anyopaque) void;
+    extern fn SDL_CreateGPUTexture(*anyopaque, *const GpuTextureInfo) ?*anyopaque;
+    extern fn SDL_ReleaseGPUTexture(*anyopaque, *anyopaque) void;
+    extern fn SDL_CreateGPUTransferBuffer(*anyopaque, *const GpuTransferBufferInfo) ?*anyopaque;
+    extern fn SDL_ReleaseGPUTransferBuffer(*anyopaque, *anyopaque) void;
+    extern fn SDL_AcquireGPUCommandBuffer(*anyopaque) ?*anyopaque;
+    extern fn SDL_BeginGPUCopyPass(*anyopaque) ?*anyopaque;
+    extern fn SDL_DownloadFromGPUTexture(*anyopaque, *const GpuRegion, *const GpuTransfer) void;
+    extern fn SDL_EndGPUCopyPass(*anyopaque) void;
+    extern fn SDL_SubmitGPUCommandBuffer(*anyopaque) bool;
+    extern fn SDL_SubmitGPUCommandBufferAndAcquireFence(*anyopaque) ?*anyopaque;
+    extern fn SDL_WaitForGPUFences(*anyopaque, bool, [*]const *anyopaque, u32) bool;
+    extern fn SDL_ReleaseGPUFence(*anyopaque, *anyopaque) void;
+    extern fn SDL_MapGPUTransferBuffer(*anyopaque, *anyopaque, bool) ?[*]u32;
+    extern fn SDL_UnmapGPUTransferBuffer(*anyopaque, *anyopaque) void;
 
     extern fn SDL_SetHint([*:0]const u8, [*:0]const u8) bool;
     extern fn SDL_SetMainReady() void;

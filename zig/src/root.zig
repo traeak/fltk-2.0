@@ -9,6 +9,8 @@ pub const app = @import("app.zig");
 pub const init = app.init;
 pub const deinit = app.deinit;
 pub const run = app.run;
+/// What was chosen with -Dbackend.
+pub const backend = @import("build_options").backend;
 
 pub const Widget = @import("Widget.zig");
 pub const Group = @import("Group.zig");
@@ -58,6 +60,8 @@ pub const MovingImage = @import("MovingImage.zig");
 /// Also moving ones.
 pub const Picture = @import("Picture.zig");
 pub const WizardGroup = @import("WizardGroup.zig");
+/// For drawing with Vulkan and the like.
+pub const GpuView = @import("GpuView.zig");
 /// Rows and columns, see Group.setLayout.
 pub const layout = @import("Layout.zig");
 pub const Menu = @import("Menu.zig");

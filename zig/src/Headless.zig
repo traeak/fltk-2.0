@@ -43,6 +43,14 @@ icon_size: Rectangle = .{},
 /// What setShape() was last called with. The pixels are ours.
 mask: platform.Mask = .{ .width = 0, .height = 0, .pixels = &.{} },
 
+/// Which kind a GpuView gets. Nothing is drawn; textures end up in gpu_color.
+gpu: ?std.meta.Tag(platform.Gpu) = null,
+gpu_color: u32 = 0,
+gpu_open: usize = 0,
+/// Where the last window of a view was put.
+gpu_whole: Rectangle = .{},
+gpu_seen: Rectangle = .{},
+
 const Posted = struct { window: *Window, incoming: platform.Incoming };
 
 pub fn init(gpa: std.mem.Allocator, io: std.Io) Headless {
@@ -56,6 +64,7 @@ pub fn backend(h: *Headless) platform.Backend {
         .create = create,
         .destroy = destroy,
         .show = ignore,
+        .gpu = gpuOf,
         .setTitle = setTitle,
         .setLimits = setLimits,
         .setRect = setRect,
@@ -163,6 +172,35 @@ fn present(context: *anyopaque, _: platform.Handle, _: *const Surface, r: Rectan
     const h = from(context);
     h.presented = r;
     h.present_count += 1;
+}
+
+fn gpuOf(context: *anyopaque) ?platform.Gpu {
+    return switch (from(context).gpu orelse return null) {
+        .textures => .{ .textures = .{ .open = openTexture, .begin = beginTexture, .finish = finishTexture, .close = closeGpu } },
+        .windows => .{ .windows = .{ .open = openView, .place = placeView, .close = closeGpu } },
+    };
+}
+fn openTexture(context: *anyopaque, _: u32, _: u32) Error!usize {
+    from(context).gpu_open += 1;
+    return 1;
+}
+fn beginTexture(context: *anyopaque, _: usize) Error!platform.Gpu.Texture {
+    return .{ .device = context, .commands = context, .texture = context };
+}
+fn finishTexture(context: *anyopaque, _: usize, pixels: []u32) Error!void {
+    @memset(pixels, from(context).gpu_color);
+}
+fn openView(context: *anyopaque, _: platform.Handle, _: *@import("GpuView.zig")) Error!platform.Gpu.NativeWindow {
+    from(context).gpu_open += 1;
+    return .{ .display = context, .id = 1, .visual = context, .depth = 24 };
+}
+fn placeView(context: *anyopaque, _: usize, whole: Rectangle, seen: Rectangle) void {
+    const h = from(context);
+    h.gpu_whole = whole;
+    h.gpu_seen = seen;
+}
+fn closeGpu(context: *anyopaque, _: usize) void {
+    from(context).gpu_open -= 1;
 }
 
 fn wait(context: *anyopaque, timeout_ns: ?u64) Error!void {

@@ -20,6 +20,13 @@ const ScrollGroup = @This();
 
 const Error = Widget.Error;
 
+/// The part of the group that its content can be seen in. Null if the first is no ScrollGroup, or the other not its content.
+pub fn viewOf(w: *Widget, child: *Widget) ?Rectangle {
+    if (w.vtable != &vtable) return null;
+    const s = from(w);
+    return if (child == &s.content.widget) s.area.view else null;
+}
+
 /// As much of the content is shown if there is no reason for another size.
 /// To change it for one group set "wanted" of its widget.
 pub var default_view: Widget.Size = .{ .w = 300, .h = 150 };

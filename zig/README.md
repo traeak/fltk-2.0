@@ -314,6 +314,38 @@ The X11 backend needs libXcursor for that, and shows the default one without it.
 inactive and so on, and `TiledImage` repeats one, as a background for example. Both take
 any symbol, and can be used for `Widget.image` and as a box. See examples/pictures.zig.
 
+## Drawing with the graphics card
+
+A `GpuView` is a widget whose picture the program draws itself, for instance in 3D. It takes part in layouts like any
+other, and `natural` is the size that it asks for:
+
+```zig
+const view: *fltk.GpuView = try .create(&window.group, .{}, "No graphics card");
+view.setProgram(.{ .context = &scene, .draw = draw, .close = close });
+
+fn draw(context: *anyopaque, _: *fltk.GpuView, target: fltk.GpuView.Target) fltk.app.Error!void {
+    switch (target.on) {
+        // SDL 3: SDL_BeginGPURenderPass(t.commands, ... t.texture ...) and so on.
+        .texture => |t| ...,
+        // X11: vkCreateXlibSurfaceKHR() with w.display and w.id the first time, or glXMakeCurrent().
+        .window => |w| ...,
+    }
+}
+```
+
+- `draw` is called when the view is first seen, when its size changes and after `view.redraw()`. With `every` it is
+  called again after so many seconds, but only while the view can be seen.
+- `close` has to release what was made with the target. After it the window is gone. `handle` gets the events.
+- With SDL 3 the program uses SDL's GPU functions, which work with Vulkan, Direct3D 12 and Metal. The picture is
+  copied into the window, as SDL can only show a whole window from the graphics card. That takes time for each picture, and
+  the program waits until it is drawn. The view can be cut off and covered like any widget.
+- With X11 the program gets a window of its own, without any copies. Other widgets cannot be on top of it, but
+  menus and tooltips can. It is cut off by a `ScrollGroup`, but not by the header of a `Table` or `Browser` that it is in.
+- The toolkit does not need Vulkan or OpenGL, and has no declarations for them. `fltk.backend` tells which backend was built.
+- If there is nothing to draw with, `is_unavailable` is set and the view shows its label.
+
+`zig build run-gpu` shows how it works with both, but only fills the view with a color.
+
 ## Lists and trees
 
 A `Browser` shows rows of text, also with columns and a header (`setColumns`), or
@@ -696,8 +728,8 @@ goes before both. It is never less than 1.
 
 ## Backends
 
-src/platform.zig is all that a backend has to implement: fifteen functions, six optional
-ones for the scale, shapes, states such as fullscreen, icons, the place of the text cursor and dragging to other programs, plus a call to `app.dispatch` for each
+src/platform.zig is all that a backend has to implement: fifteen functions, some optional
+ones for the scale, shapes, states such as fullscreen, icons, input methods, dragging to other programs and the graphics card, plus a call to `app.dispatch` for each
 event and to `app.dragOver`, `app.dragLeave` and `app.dropped` for what comes from them. There are X11 (src/X11.zig), SDL 3
 (src/Sdl3.zig) and one without a screen (src/Headless.zig) for tests and
 pictures. Others can be passed to `fltk.init` without changing the library. One that can wait for
@@ -724,7 +756,7 @@ other programs go away. Set your own handler after `fltk.init` to see them.
 - There are Widget, Group, ScrollGroup, TabGroup, TiledGroup,
   WizardGroup, Window, Button (also as a check, radio, light, highlight, repeat or
   return button), Input (also as an output field or for digits), ValueInput, ValueOutput,
-  ValueSlider, Slider, Scrollbar, Dial, ThumbWheel, Clock, Picture, ProgressBar, ComboBox,
+  ValueSlider, Slider, Scrollbar, Dial, ThumbWheel, Clock, Picture, GpuView, ProgressBar, ComboBox,
   PackedGroup, BarGroup, StatusBar, Browser, Table, TextDisplay (also as an editor), Menu,
   which is a menu bar, a choice, a menu button, a cycle button or a context menu,
   HelpView, FileInput, AnsiWidget, ColorMap, Label, and the choosers above.
@@ -743,5 +775,6 @@ other programs go away. Set your own handler after `fltk.init` to see them.
 - Emoji in colors, and bold or italic letters from fallback fonts, which are always regular.
 
 Left out on purpose: SystemMenuBar, which only does something on macOS and is
-called a proof of concept in its own source; forms and GLUT compatibility, OpenGL, old X11 features,
+called a proof of concept in its own source; forms and GLUT compatibility, the OpenGL widgets (see
+[GpuView](#drawing-with-the-graphics-card) instead), old X11 features,
 plugins, and the themes of FLTK 2, which are compiled code or .scheme files; [Themes](#themes) are something else.

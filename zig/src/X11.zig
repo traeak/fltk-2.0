@@ -10,6 +10,7 @@ const std = @import("std");
 const app = @import("app.zig");
 const event = @import("event.zig");
 const platform = @import("platform.zig");
+const GpuView = @import("GpuView.zig");
 const files = @import("files.zig");
 const Rectangle = @import("geometry.zig").Rectangle;
 const Surface = @import("Surface.zig");
@@ -30,6 +31,7 @@ units: platform.Units,
 /// Written to by wake().
 pipe: [2]std.c.fd_t,
 shown: std.ArrayList(Shown) = .empty,
+views: std.ArrayList(View) = .empty,
 /// Never visible. Owns the copied text and receives the pasted.
 clip_window: x.Id,
 copied: std.EnumArray(event.Clipboard, std.ArrayList(u8)) = .initFill(.empty),
@@ -299,6 +301,7 @@ pub fn create(gpa: std.mem.Allocator) app.InitError!platform.Backend {
         .setTextSpot = setTextSpot,
         .endComposing = endComposing,
         .drag = drag,
+        .gpu = gpuOf,
         .screen = screenAt,
         .wait = wait,
         .wake = wake,
@@ -336,6 +339,7 @@ fn deinit(context: *anyopaque) void {
     for (b.pipe) |fd| _ = std.c.close(fd);
     for (b.shown.items) |*s| s.composed.deinit(b.gpa);
     b.shown.deinit(b.gpa);
+    b.views.deinit(b.gpa);
     for (&b.copied.values) |*text| text.deinit(b.gpa);
     b.pasting.bytes.deinit(b.gpa);
     b.dropping.bytes.deinit(b.gpa);
@@ -347,6 +351,55 @@ fn deinit(context: *anyopaque) void {
 const window_events: c_long = x.ExposureMask | x.StructureNotifyMask | x.FocusChangeMask | x.KeyPressMask |
     x.KeyReleaseMask | x.ButtonPressMask | x.ButtonReleaseMask | x.EnterWindowMask |
     x.LeaveWindowMask | x.PointerMotionMask | x.PropertyChangeMask;
+
+/// For a GpuView: two windows, as the inner one may be cut off.
+const View = struct { outer: x.Id, inner: x.Id, view: *GpuView };
+
+fn gpuOf(_: *anyopaque) ?platform.Gpu {
+    return .{ .windows = .{ .open = openView, .place = placeView, .close = closeView } };
+}
+
+fn openView(context: *anyopaque, handle: platform.Handle, view: *GpuView) Error!platform.Gpu.NativeWindow {
+    const b = from(context);
+    try b.views.ensureUnusedCapacity(b.gpa, 1);
+    var attributes: x.SetWindowAttributes = .{ .bit_gravity = x.NorthWestGravity, .override_redirect = 0, .event_mask = 0 };
+    const outer = x.XCreateWindow(b.display, @backingInt(handle), 0, 0, 1, 1, 0, b.depth, x.InputOutput, b.visual, x.CWEventMask, &attributes);
+    if (outer == 0) return error.BackendFailed;
+    attributes.event_mask = x.ExposureMask;
+    // Black until the first picture is there, instead of what was in this place before.
+    const inner = x.XCreateWindow(b.display, outer, 0, 0, 1, 1, 0, b.depth, x.InputOutput, b.visual, x.CWBackPixel | x.CWEventMask, &attributes);
+    if (inner == 0) {
+        _ = x.XDestroyWindow(b.display, outer);
+        return error.BackendFailed;
+    }
+    _ = x.XMapRaised(b.display, inner);
+    b.views.appendAssumeCapacity(.{ .outer = outer, .inner = inner, .view = view });
+    return .{ .display = b.display, .id = inner, .visual = b.visual, .depth = b.depth };
+}
+
+fn placeView(context: *anyopaque, id: usize, whole: Rectangle, seen: Rectangle) void {
+    const b = from(context);
+    for (b.views.items) |v| if (v.inner == id) {
+        if (seen.isEmpty()) {
+            _ = x.XUnmapWindow(b.display, v.outer);
+        } else {
+            _ = x.XMoveResizeWindow(b.display, v.inner, whole.x - seen.x, whole.y - seen.y, size(whole.w), size(whole.h));
+            _ = x.XMoveResizeWindow(b.display, v.outer, seen.x, seen.y, size(seen.w), size(seen.h));
+            _ = x.XMapRaised(b.display, v.outer);
+        }
+        // Vulkan may ask for the size by another way than this one.
+        _ = x.XSync(b.display, 0);
+    };
+}
+
+fn closeView(context: *anyopaque, id: usize) void {
+    const b = from(context);
+    for (b.views.items, 0..) |v, i| if (v.inner == id) {
+        _ = b.views.swapRemove(i);
+        _ = x.XDestroyWindow(b.display, v.outer);
+        return;
+    };
+}
 
 fn createWindow(context: *anyopaque, options: platform.Options) Error!platform.Handle {
     const b = from(context);
@@ -966,6 +1019,10 @@ fn dispatch(b: *X11, e: *x.Event) void {
         return;
     }
     if (e.any.window == b.clip_window) return b.dispatchClipboard(e);
+    if (e.type == x.Expose) for (b.views.items) |v| if (v.inner == e.any.window) {
+        if (e.expose.count == 0) v.view.redraw();
+        return;
+    };
     const shown = b.find(e.any.window) orelse return;
     switch (e.type) {
         x.MotionNotify => b.time = e.motion.time,
@@ -2017,6 +2074,7 @@ const x = struct {
 
     const InputOutput = 1;
     const NorthWestGravity = 1;
+    const CWBackPixel = 1 << 1;
     const CWBitGravity = 1 << 4;
     const CWOverrideRedirect = 1 << 9;
     const CWEventMask = 1 << 11;
@@ -2042,6 +2100,8 @@ const x = struct {
     extern fn XCreateWindow(*Display, Id, c_int, c_int, c_uint, c_uint, c_uint, c_int, c_uint, *Visual, c_ulong, *SetWindowAttributes) Id;
     extern fn XDestroyWindow(*Display, Id) c_int;
     extern fn XMapRaised(*Display, Id) c_int;
+    extern fn XUnmapWindow(*Display, Id) c_int;
+    extern fn XSync(*Display, Bool) c_int;
     extern fn XIconifyWindow(*Display, Id, c_int) c_int;
     extern fn XGetDefault(*Display, [*:0]const u8, [*:0]const u8) ?[*:0]const u8;
     extern fn XResizeWindow(*Display, Id, c_uint, c_uint) c_int;
