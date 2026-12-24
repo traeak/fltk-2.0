@@ -118,6 +118,9 @@ pub fn main(process: std.process.Init) !void {
     sample = try .create(g, .{}, "");
     sample.wanted.h = 40;
     try sample.setStyle(.box, &fltk.boxes.rounded_shadow.symbol);
+    // The mouse pointer over it is a small lamp that points with its middle.
+    const pointer: fltk.CursorPicture = .{ .image = on.image, .x = side / 2, .y = side / 2, .density = 1.5 };
+    sample.cursor = .{ .picture = &pointer };
     const button: *fltk.Button = try .create(g, .{}, "&Choose a color...");
     button.widget.setCallback(choose, null);
     map = try .create(g, .{}, "");

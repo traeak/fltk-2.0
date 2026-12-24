@@ -33,7 +33,9 @@ is_wayland: bool,
 /// The keys that are down, by scancode.
 held: std.StaticBitSet(512) = .empty,
 /// Made when they are first needed.
-cursors: std.EnumArray(platform.Cursor, ?*sdl.Cursor) = .initFill(null),
+cursors: std.EnumArray(platform.Cursor.Kind, ?*sdl.Cursor) = .initFill(null),
+/// Made from the last picture.
+picture_cursor: ?*sdl.Cursor = null,
 /// What another program drops, until all of it is there.
 dropped_files: std.ArrayList([]const u8) = .empty,
 dropped_text: std.ArrayList(u8) = .empty,
@@ -137,15 +139,24 @@ fn get(b: *Sdl3, handle: platform.Handle) ?*Shown {
 
 /// SDL has one for all windows. This is called again when the pointer comes
 /// back or goes to another window.
-fn setCursor(context: *anyopaque, _: platform.Handle, cursor: platform.Cursor) void {
+fn setCursor(context: *anyopaque, handle: platform.Handle, cursor: platform.Cursor) void {
     const b = from(context);
+    if (cursor == .picture) picture: {
+        const new = (b.pictureCursor(b.get(handle), cursor.picture) catch null) orelse break :picture;
+        _ = sdl.SDL_SetCursor(new);
+        _ = sdl.SDL_ShowCursor();
+        // Not before the other one is shown.
+        if (b.picture_cursor) |old| sdl.SDL_DestroyCursor(old);
+        b.picture_cursor = new;
+        return;
+    }
     if (cursor == .none) {
         _ = sdl.SDL_HideCursor();
         return;
     }
     const kept = b.cursors.getPtr(cursor);
     if (kept.* == null) kept.* = sdl.SDL_CreateSystemCursor(switch (cursor) {
-        .default, .arrow, .help, .none => sdl.CURSOR_DEFAULT,
+        .default, .arrow, .help, .none, .picture => sdl.CURSOR_DEFAULT,
         .insert => sdl.CURSOR_TEXT,
         .wait => sdl.CURSOR_WAIT,
         .cross => sdl.CURSOR_CROSSHAIR,
@@ -159,6 +170,35 @@ fn setCursor(context: *anyopaque, _: platform.Handle, cursor: platform.Cursor) v
     });
     if (kept.*) |c| _ = sdl.SDL_SetCursor(c);
     _ = sdl.SDL_ShowCursor();
+}
+
+/// SDL wants it in the size of its places, and another one with all pixels if there are more of them.
+fn pictureCursor(b: *Sdl3, s: ?*const Shown, picture: *const platform.CursorPicture) error{OutOfMemory}!?*sdl.Cursor {
+    const places = b.unitsOf(s).scale;
+    const pixels = scaleOf(b, if (s) |shown| @fromBackingInt(@intCast(shown.id)) else null);
+    const p = try picture.scaled(b.gpa, places);
+    defer p.image.deinit(b.gpa);
+    const surface = copyOf(p.image) orelse return null;
+    defer sdl.SDL_DestroySurface(surface);
+    if (places == pixels) return sdl.SDL_CreateColorCursor(surface, @intCast(p.x), @intCast(p.y));
+    const sharp = try picture.scaled(b.gpa, pixels);
+    defer sharp.image.deinit(b.gpa);
+    const other = copyOf(sharp.image) orelse return null;
+    defer sdl.SDL_DestroySurface(other);
+    _ = sdl.SDL_AddSurfaceAlternateImage(surface, other);
+    return sdl.SDL_CreateColorCursor(surface, @intCast(p.x), @intCast(p.y));
+}
+
+/// One that SDL may keep for longer than the image is there.
+fn copyOf(image: @import("image.zig").Image) ?*sdl.WindowSurface {
+    const surface = surfaceOf(image) orelse return null;
+    defer sdl.SDL_DestroySurface(surface);
+    return sdl.SDL_DuplicateSurface(surface);
+}
+
+/// Only valid as long as the image is.
+fn surfaceOf(image: @import("image.zig").Image) ?*sdl.WindowSurface {
+    return sdl.SDL_CreateSurfaceFrom(@intCast(image.width), @intCast(image.height), sdl.PIXELFORMAT_RGBA32, image.rgba.ptr, @intCast(image.width * 4));
 }
 
 // Scale
@@ -332,7 +372,7 @@ fn endComposing(context: *anyopaque, handle: platform.Handle) error{OutOfMemory}
 
 fn setIcon(context: *anyopaque, handle: platform.Handle, icon: *const @import("image.zig").Image) Error!void {
     const s = from(context).get(handle) orelse return;
-    const surface = sdl.SDL_CreateSurfaceFrom(@intCast(icon.width), @intCast(icon.height), sdl.PIXELFORMAT_RGBA32, icon.rgba.ptr, @intCast(icon.width * 4)) orelse return error.OutOfMemory;
+    const surface = surfaceOf(icon.*) orelse return error.OutOfMemory;
     defer sdl.SDL_DestroySurface(surface);
     // Not every system has icons.
     _ = sdl.SDL_SetWindowIcon(s.sdl_window, surface);
@@ -1106,6 +1146,7 @@ const sdl = struct {
     extern fn SDL_UpdateWindowSurfaceRects(*sdl.Window, *const Rect, c_int) bool;
     extern fn SDL_CreateSurfaceFrom(c_int, c_int, c_uint, *anyopaque, c_int) ?*WindowSurface;
     extern fn SDL_DestroySurface(*WindowSurface) void;
+    extern fn SDL_DuplicateSurface(*WindowSurface) ?*WindowSurface;
     extern fn SDL_SetSurfaceBlendMode(*WindowSurface, u32) bool;
     extern fn SDL_SetWindowShape(*sdl.Window, *WindowSurface) bool;
     extern fn SDL_GetSurfaceProperties(*WindowSurface) PropertiesId;
@@ -1126,6 +1167,9 @@ const sdl = struct {
     extern fn SDL_GetMouseFocus() ?*sdl.Window;
     extern fn SDL_CreateSystemCursor(c_uint) ?*Cursor;
     extern fn SDL_SetCursor(*Cursor) bool;
+    extern fn SDL_CreateColorCursor(*WindowSurface, c_int, c_int) ?*Cursor;
+    extern fn SDL_DestroyCursor(*Cursor) void;
+    extern fn SDL_AddSurfaceAlternateImage(*WindowSurface, *WindowSurface) bool;
     extern fn SDL_ShowCursor() bool;
     extern fn SDL_HideCursor() bool;
     extern fn SDL_CaptureMouse(bool) bool;

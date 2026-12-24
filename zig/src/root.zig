@@ -100,6 +100,8 @@ pub const event = @import("event.zig");
 pub const Event = event.Event;
 pub const platform = @import("platform.zig");
 pub const Cursor = platform.Cursor;
+/// For a mouse pointer of the program's own.
+pub const CursorPicture = platform.CursorPicture;
 pub const Headless = @import("Headless.zig");
 
 test {

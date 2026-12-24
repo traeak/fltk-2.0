@@ -2092,6 +2092,80 @@ test "the mouse pointer" {
     cursor.* = .default;
     try moveTo(&s, window, 200, 50);
     try expectEqual(.cross, cursor.*);
+
+    // One of the program's own, and then another one.
+    var rgba: [16]u8 = @splat(255);
+    const pictures: [2]fltk.CursorPicture = @splat(.{ .image = .{ .width = 2, .height = 2, .rgba = &rgba }, .x = 0, .y = 1 });
+    for (&pictures) |*p| {
+        window.widget().setCursor(.{ .picture = p });
+        try expect(cursor.* == .picture and cursor.picture == p);
+    }
+    // Only told when it is another one.
+    cursor.* = .wait;
+    try moveTo(&s, window, 202, 50);
+    try expectEqual(.wait, cursor.*);
+    const empty: fltk.CursorPicture = .{ .image = .{ .width = 0, .height = 0, .rgba = &.{} }, .x = 0, .y = 0 };
+    window.widget().setCursor(.{ .picture = &empty });
+    try expectEqual(.default, cursor.*);
+    window.widget().setCursor(.{ .picture = &pictures[0] });
+    try expect(cursor.* == .picture);
+    window.widget().setCursor(null);
+    try expectEqual(.default, cursor.*);
+}
+
+test "sizes of a picture for the mouse pointer" {
+    const gpa = testing.allocator;
+    // Red, half of a green that cannot be seen, blue and white.
+    var four = [_]u8{ 255, 0, 0, 255, 0, 255, 0, 0, 0, 0, 255, 255, 255, 255, 255, 255 };
+    const p: fltk.CursorPicture = .{ .image = .{ .width = 2, .height = 2, .rgba = &four }, .x = 1, .y = 0 };
+    const same = try p.scaled(gpa, 1);
+    defer same.image.deinit(gpa);
+    try testing.expectEqualSlices(u8, &four, same.image.rgba);
+    try expect(same.x == 1 and same.y == 0);
+
+    const twice = try p.scaled(gpa, 2);
+    defer twice.image.deinit(gpa);
+    try expect(twice.image.width == 4 and twice.image.height == 4);
+    // The middle of the old pixel.
+    try expect(twice.x == 3 and twice.y == 1);
+    for (0..4) |y| for (0..4) |x| {
+        const old = four[4 * (y / 2 * 2 + x / 2) ..][0..4];
+        const new = twice.image.rgba[4 * (y * 4 + x) ..][0..4];
+        try expectEqual(old[3], new[3]);
+        if (old[3] != 0) try testing.expectEqualSlices(u8, old, new);
+    };
+
+    // The green does not shine through.
+    const sharp: fltk.CursorPicture = .{ .image = p.image, .x = 1, .y = 1, .density = 2 };
+    const half = try sharp.scaled(gpa, 1);
+    defer half.image.deinit(gpa);
+    try testing.expectEqualSlices(u8, &.{ 170, 85, 170, 191 }, half.image.rgba);
+    try expect(half.x == 0 and half.y == 0);
+    const middle = try sharp.scaled(gpa, 3);
+    defer middle.image.deinit(gpa);
+    try expectEqual(3, middle.image.width);
+    try testing.expectEqualSlices(u8, four[0..4], middle.image.rgba[0..4]);
+    try testing.expectEqualSlices(u8, four[12..16], middle.image.rgba[32..36]);
+    try testing.expectEqualSlices(u8, &.{ 255, 0, 0 }, middle.image.rgba[4..7]);
+    try expect(126 < middle.image.rgba[7] and middle.image.rgba[7] < 129);
+
+    // Half of the pixel in the middle for each.
+    var grays = [_]u8{ 0, 0, 0, 255, 90, 90, 90, 255, 255, 255, 255, 255 };
+    const three: fltk.CursorPicture = .{ .image = .{ .width = 3, .height = 1, .rgba = &grays }, .x = 0, .y = 0, .density = 1.5 };
+    const two = try three.scaled(gpa, 1);
+    defer two.image.deinit(gpa);
+    try testing.expectEqualSlices(u8, &.{ 30, 30, 30, 255, 200, 200, 200, 255 }, two.image.rgba);
+
+    // Never too large, and the shape stays.
+    const wide = try gpa.alloc(u8, 1000 * 100 * 4);
+    defer gpa.free(wide);
+    @memset(wide, 255);
+    const large: fltk.CursorPicture = .{ .image = .{ .width = 1000, .height = 100, .rgba = wide }, .x = 999, .y = 5000 };
+    const smaller = try large.scaled(gpa, 3);
+    defer smaller.image.deinit(gpa);
+    try expect(smaller.image.width == 256 and smaller.image.height == 26);
+    try expect(smaller.x == 255 and smaller.y == 25);
+    for (smaller.image.rgba) |v| try expectEqual(255, v);
 }
 
 fn tipText() ?[]const u8 {

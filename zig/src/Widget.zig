@@ -140,7 +140,7 @@ shortcuts: std.ArrayList(event.Shortcut) = .empty,
 /// text must stay valid. Also for what is inside, unless that has its own.
 tooltip: []const u8 = "",
 /// Also for what is inside. Change it with setCursor(), or just set it while
-/// handling an event.
+/// handling an event. It can be a picture that stays in its place.
 cursor: ?platform.Cursor = null,
 /// Where a PackedGroup puts it.
 side: Side = .top,

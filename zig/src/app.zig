@@ -773,13 +773,14 @@ pub fn setCursor(cursor: ?platform.Cursor) void {
 pub fn updateCursor() void {
     const window = pointer_window orelse return;
     const handle = window.handle orelse return;
-    const cursor = cursor_override orelse if (grabbed)
+    var cursor = cursor_override orelse if (grabbed)
         .default
     else if (drag) |d|
         @as(platform.Cursor, if (d.accepted) .hand else .no)
     else
         cursorOf(pushed_widget orelse below_mouse);
-    if (shown_cursor) |s| if (s.window == window and s.cursor == cursor) return;
+    if (cursor == .picture and cursor.picture.isEmpty()) cursor = .default;
+    if (shown_cursor) |s| if (s.window == window and s.cursor.eql(cursor)) return;
     shown_cursor = .{ .window = window, .cursor = cursor };
     backend.vtable.setCursor(backend.context, handle, cursor);
 }

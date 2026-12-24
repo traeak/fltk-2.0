@@ -16,6 +16,7 @@
 
 const std = @import("std");
 const Rectangle = @import("geometry.zig").Rectangle;
+const Image = @import("image.zig").Image;
 const Surface = @import("Surface.zig");
 const Window = @import("Window.zig");
 const event = @import("event.zig");
@@ -43,7 +44,7 @@ pub const Kind = enum {
 
 /// What the mouse pointer looks like. Those that a system does not have become
 /// something similar.
-pub const Cursor = enum {
+pub const Cursor = union(enum) {
     /// What the system uses for windows.
     default,
     arrow,
@@ -62,6 +63,102 @@ pub const Cursor = enum {
     no,
     /// Nothing is shown.
     none,
+    /// One of the program's own. It must stay in its place while it is used. If it changes there, that is seen
+    /// when the pointer comes back.
+    picture: *const CursorPicture,
+
+    pub const Kind = std.meta.Tag(Cursor);
+
+    pub fn eql(a: Cursor, b: Cursor) bool {
+        return std.meta.eql(a, b);
+    }
+};
+
+/// Up to 256 pixels wide and high on the screen; what is larger is made smaller.
+pub const CursorPicture = struct {
+    image: Image,
+    /// The pixel of the picture that points at something, from the top left.
+    x: u32,
+    y: u32,
+    /// Pixels of the picture per unit, as in ImageSymbol. With 2 it is sharp on screens that have twice as many.
+    density: f32 = 1,
+
+    const most = 256;
+
+    /// Then the default one is shown.
+    pub fn isEmpty(p: *const CursorPicture) bool {
+        return p.image.width == 0 or p.image.height == 0 or !(0 < p.density);
+    }
+
+    /// For backends: as large as it is with so many pixels per unit. Free the image.
+    pub fn scaled(p: *const CursorPicture, gpa: std.mem.Allocator, scale: f32) error{OutOfMemory}!CursorPicture {
+        const from = p.image;
+        std.debug.assert(!p.isEmpty());
+        const largest: f32 = @floatFromInt(@max(from.width, from.height));
+        const factor = @min(scale / p.density, most / largest);
+        const to: Image = to: {
+            const width = lengthOf(from.width, factor);
+            const height = lengthOf(from.height, factor);
+            break :to .{ .width = width, .height = height, .rgba = try gpa.alloc(u8, @as(usize, width) * height * 4) };
+        };
+        if (to.width == from.width and to.height == from.height) {
+            @memcpy(to.rgba, from.rgba[0..to.rgba.len]);
+        } else for (0..to.height) |y| for (0..to.width) |x| {
+            to.rgba[4 * (y * to.width + x) ..][0..4].* = average(from, Span.of(x, to.width, from.width), Span.of(y, to.height, from.height));
+        };
+        return .{ .image = to, .x = moved(p.x, from.width, to.width), .y = moved(p.y, from.height, to.height), .density = scale };
+    }
+
+    fn lengthOf(pixels: u32, factor: f32) u32 {
+        return @intFromFloat(std.math.clamp(@round(@as(f32, @floatFromInt(pixels)) * factor), 1, most));
+    }
+
+    /// Goes by the middle of the pixel, and is always inside.
+    fn moved(at: u32, from: u32, to: u32) u32 {
+        return @intCast((2 * @as(u64, @min(at, from - 1)) + 1) * to / (2 * @as(u64, from)));
+    }
+
+    /// The part of the old pixels that a new one covers.
+    const Span = struct {
+        start: f32,
+        end: f32,
+
+        fn of(i: usize, to: u32, from: u32) Span {
+            const size = @as(f32, @floatFromInt(from)) / @as(f32, @floatFromInt(to));
+            const start = @as(f32, @floatFromInt(i)) * size;
+            return .{ .start = start, .end = @min(start + size, @as(f32, @floatFromInt(from))) };
+        }
+        fn first(s: Span) usize {
+            return @intFromFloat(s.start);
+        }
+        fn weight(s: Span, i: usize) f32 {
+            const at: f32 = @floatFromInt(i);
+            return @max(0, @min(s.end, at + 1) - @max(s.start, at));
+        }
+    };
+
+    fn average(from: Image, across: Span, down: Span) [4]u8 {
+        var sum: [4]f32 = @splat(0);
+        var area: f32 = 0;
+        var y = down.first();
+        while (y < from.height and @as(f32, @floatFromInt(y)) < down.end) : (y += 1) {
+            var x = across.first();
+            while (x < from.width and @as(f32, @floatFromInt(x)) < across.end) : (x += 1) {
+                const s = from.rgba[4 * (y * from.width + x) ..][0..4];
+                const part = across.weight(x) * down.weight(y);
+                // What cannot be seen has no color.
+                const alpha = part * @as(f32, @floatFromInt(s[3]));
+                for (0..3) |i| sum[i] += alpha * @as(f32, @floatFromInt(s[i]));
+                sum[3] += alpha;
+                area += part;
+            }
+        }
+        if (sum[3] <= 0) return @splat(0);
+        var pixel: [4]u8 = undefined;
+        for (0..3) |i| pixel[i] = @intFromFloat(std.math.clamp(@round(sum[i] / sum[3]), 0, 255));
+        pixel[3] = @intFromFloat(std.math.clamp(@round(sum[3] / area), 0, 255));
+        return pixel;
+    }
 };
 
 pub const Options = struct {
@@ -163,7 +260,7 @@ pub const VTable = struct {
     /// that or ends it, send grab_lost once the user turns to something else.
     grab: *const fn (*anyopaque, ?Handle) void,
     /// For when the pointer is over this window. Takes effect at once, even if
-    /// the program does not wait for events soon.
+    /// the program does not wait for events soon. Do not keep a picture.
     setCursor: *const fn (*anyopaque, Handle, Cursor) void,
     /// Leaves out the other pixels of the window, also for the mouse. The mask is as
     /// large as the surface is going to be. Copy it. Null if the system cannot do

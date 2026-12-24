@@ -301,6 +301,15 @@ logo.release(); // After the button is gone.
 uses are kept up to 32 MB (`most_unused`). Unlike in FLTK 2 a picture that is in use is never dropped to save memory.
 HelpView and the choosers read their pictures by themselves.
 
+The mouse pointer can be a picture, too. `x` and `y` are the pixel that points, and `density` is as in `ImageSymbol`:
+
+```zig
+const brush: fltk.CursorPicture = .{ .image = image, .x = 3, .y = 28 };
+canvas.setCursor(.{ .picture = &brush });
+```
+
+The X11 backend needs libXcursor for that, and shows the default one without it. Pointers do not move by themselves.
+
 `StateImage` (MultiImage in FLTK 2) shows another symbol while a widget is on, pushed,
 inactive and so on, and `TiledImage` repeats one, as a background for example. Both take
 any symbol, and can be used for `Widget.image` and as a box. See examples/pictures.zig.
@@ -668,7 +677,6 @@ other programs go away. Set your own handler after `fltk.init` to see them.
   often 16 MB) to other programs. Pasting and dropping has no such limit.
 - Dragging files or pictures out, and dragging to windows that only have an XdndProxy, such as
   some desktops.
-- Pictures as mouse cursors: there are only those in `platform.Cursor`.
 - Letters that change with their neighbors in the scripts that are not in the list above, such as Khmer, Burmese,
   Sinhala and Tibetan, whose characters are drawn one by one; forms that a font has for one language only;
   and in AnsiWidget, which draws every character by itself.

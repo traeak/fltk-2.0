@@ -73,7 +73,9 @@ shape_function: ?*const x.ShapeCombineMask = null,
 monitors_function: ??*const x.XineramaQueryScreens = null,
 
 /// Made when they are first needed.
-cursors: std.EnumArray(platform.Cursor, x.Id) = .initFill(0),
+cursors: std.EnumArray(platform.Cursor.Kind, x.Id) = .initFill(0),
+/// Opened for the first picture. Null inside if there is no libXcursor.
+picture_functions: ??x.Xcursor = null,
 
 /// The rectangle is as the toolkit knows it.
 const Shown = struct {
@@ -1436,6 +1438,14 @@ fn grab(context: *anyopaque, handle: ?platform.Handle) void {
 
 fn setCursor(context: *anyopaque, handle: platform.Handle, cursor: platform.Cursor) void {
     const b = from(context);
+    if (cursor == .picture) {
+        const id = b.pictureCursor(cursor.picture) catch 0;
+        _ = x.XDefineCursor(b.display, @backingInt(handle), id);
+        // The window keeps it.
+        if (id != 0) _ = x.XFreeCursor(b.display, id);
+        _ = x.XFlush(b.display);
+        return;
+    }
     const kept = b.cursors.getPtr(cursor);
     if (kept.* == 0 and cursor != .default) kept.* = b.makeCursor(cursor);
     // Zero stands for that of the parent.
@@ -1443,10 +1453,41 @@ fn setCursor(context: *anyopaque, handle: platform.Handle, cursor: platform.Curs
     _ = x.XFlush(b.display);
 }
 
-fn makeCursor(b: *X11, cursor: platform.Cursor) x.Id {
+/// Zero if this system has no such cursors.
+fn pictureCursor(b: *X11, picture: *const platform.CursorPicture) error{OutOfMemory}!x.Id {
+    const functions = b.picture_functions orelse find: {
+        b.picture_functions = @as(?x.Xcursor, null);
+        var library = for ([_][]const u8{ "libXcursor.so.1", "libXcursor.so" }) |name| {
+            break std.DynLib.open(name) catch continue;
+        } else return 0;
+        b.picture_functions = @as(?x.Xcursor, .{
+            .create = library.lookup(*const x.XcursorImageCreate, "XcursorImageCreate") orelse return 0,
+            .load = library.lookup(*const x.XcursorImageLoadCursor, "XcursorImageLoadCursor") orelse return 0,
+            .destroy = library.lookup(*const x.XcursorImageDestroy, "XcursorImageDestroy") orelse return 0,
+        });
+        break :find b.picture_functions.?;
+    } orelse return 0;
+    const p = try picture.scaled(b.gpa, b.units.scale);
+    defer p.image.deinit(b.gpa);
+    const image = functions.create(@intCast(p.image.width), @intCast(p.image.height)) orelse return error.OutOfMemory;
+    defer functions.destroy(image);
+    image.xhot = p.x;
+    image.yhot = p.y;
+    for (image.pixels[0 .. p.image.rgba.len / 4], 0..) |*to, i| {
+        const s = p.image.rgba[4 * i ..][0..4];
+        to.* = @as(u32, s[3]) << 24 | premultiplied(s[0], s[3]) << 16 | premultiplied(s[1], s[3]) << 8 | premultiplied(s[2], s[3]);
+    }
+    return functions.load(b.display, image);
+}
+
+fn premultiplied(v: u8, alpha: u8) u32 {
+    return (@as(u32, v) * alpha + 127) / 255;
+}
+
+fn makeCursor(b: *X11, cursor: platform.Cursor.Kind) x.Id {
     // The names are those in X11/cursorfont.h. Themes replace them.
     const shape: c_uint = switch (cursor) {
-        .default => return 0,
+        .default, .picture => return 0,
         .arrow => 68, // left_ptr
         .cross => 130, // tcross
         .wait => 150, // watch
@@ -2012,6 +2053,12 @@ const x = struct {
     extern fn XCreateBitmapFromData(*Display, Id, [*]const u8, c_uint, c_uint) Id;
     extern fn XFreePixmap(*Display, Id) c_int;
     extern fn XDefineCursor(*Display, Id, Id) c_int;
+    extern fn XFreeCursor(*Display, Id) c_int;
+    const XcursorImage = extern struct { version: c_uint, size: c_uint, width: c_uint, height: c_uint, xhot: c_uint, yhot: c_uint, delay: c_uint, pixels: [*]c_uint };
+    const XcursorImageCreate = fn (c_int, c_int) callconv(.c) ?*XcursorImage;
+    const XcursorImageLoadCursor = fn (*Display, *const XcursorImage) callconv(.c) Id;
+    const XcursorImageDestroy = fn (*XcursorImage) callconv(.c) void;
+    const Xcursor = struct { create: *const XcursorImageCreate, load: *const XcursorImageLoadCursor, destroy: *const XcursorImageDestroy };
     extern fn XQueryKeymap(*Display, *[32]u8) c_int;
     const IM = opaque {};
     const IC = opaque {};
