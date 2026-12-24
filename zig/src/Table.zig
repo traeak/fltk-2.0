@@ -29,6 +29,7 @@ const Scrollbar = @import("Scrollbar.zig");
 const Style = @import("Style.zig");
 const Widget = @import("Widget.zig");
 const boxes = @import("boxes.zig");
+const files = @import("files.zig");
 const label_text = @import("label.zig");
 const walk = @import("walk.zig");
 const Table = @This();
@@ -70,6 +71,8 @@ pub const Source = struct {
         /// false if it cannot be used: then the user may go on, or press escape. This may add, remove
         /// or sort rows, but not destroy the table. The text is only valid during the call.
         edit: ?*const fn (*anyopaque, row: usize, column: usize, text: []const u8) Error!bool = null,
+        /// For the columns whose "sort" is .compare. Which of two rows comes first if the order is ascending.
+        compare: ?*const fn (*anyopaque, a: usize, b: usize, column: usize) std.math.Order = null,
         /// For the columns that have "widgets" set.
         widgets: ?*const Widgets = null,
     };
@@ -110,8 +113,22 @@ pub const Column = struct {
     accepts: Input.Accepts = .anything,
     /// There are widgets in the cells, if the source has some.
     widgets: bool = false,
+    /// If a click on the header sorts the rows by this column, and a second one the other way round. The
+    /// table does that by itself. It only shows the rows in another order: their numbers stay what they are
+    /// for the source.
+    sort: Sort = .none,
 
     pub const Alignment = enum { left, center, right };
+    pub const Sort = enum {
+        none,
+        /// By Cell.text, with "a2" before "a10", and empty ones at the end.
+        text,
+        /// By the first number in Cell.edit_text or else Cell.text, such as "-5" or "1.5 km". Those
+        /// without a number are at the end.
+        number,
+        /// Asks Source.VTable.compare, which has to be there.
+        compare,
+    };
 };
 
 pub const Reason = enum {
@@ -137,8 +154,8 @@ row_height: ?i32 = null,
 multiple: bool = false,
 /// Behind every second row.
 stripe_color: ?Color = null,
-/// If a click on a header changes "sorted", with an arrow in the header. The program sorts its rows
-/// in the callback, and then calls rowsChanged().
+/// If the program sorts the rows itself. A click on a header changes "sorted" and shows an arrow there. The
+/// program sorts in the callback, and then calls rowsChanged(). Else see Column.sort.
 sorts: bool = false,
 /// Change it with setSorted().
 sorted: ?Sorted = null,
@@ -153,6 +170,10 @@ chosen_column: usize = 0,
 /// The row with the focus. If only one can be selected, it is this.
 current: ?usize = null,
 looks: []Look = &.{},
+/// The row at each place from the top, and the place of each row, if the table sorts them.
+order: []u32 = &.{},
+places: []u32 = &.{},
+must_sort: bool = false,
 /// How many rows there are, and how many of them can be shown.
 count: usize = 0,
 shown: usize = 0,
@@ -185,6 +206,7 @@ const Look = struct {
     accepts: Input.Accepts,
     widgets: bool,
     fits_widgets: bool,
+    sort: Column.Sort,
 };
 
 const Pooled = struct {
@@ -230,6 +252,8 @@ fn destroy(w: *Widget) void {
     const t = from(w);
     t.heads.deinit();
     app.gpa.free(t.looks);
+    app.gpa.free(t.order);
+    app.gpa.free(t.places);
     t.selection.deinit(app.gpa);
     t.pool.deinit(app.gpa);
     t.retired.deinit(app.gpa);
@@ -272,6 +296,7 @@ fn setCount(t: *Table, n: usize) void {
     t.first_visible = null;
     t.must_measure = true;
     t.must_measure_widgets = true;
+    t.must_sort = true;
     t.group.widget.relayout();
     t.group.widget.redraw();
 }
@@ -321,7 +346,23 @@ pub fn rowsRemoved(t: *Table, at: usize, n: usize) Error!void {
             t.current = row - gone;
         } else {
             // The focus stays near. But if it is the selection then that is gone.
-            t.current = if (t.multiple and old > gone) @min(start, old - gone - 1) else null;
+            t.current = if (!t.multiple) null else near: {
+                const at_place = t.placeOfRow(row);
+                var i = at_place + 1;
+                const next = while (i < old) : (i += 1) {
+                    const other = t.rowAt(i);
+                    if (other < start or other >= start + gone) break other;
+                } else previous: {
+                    i = at_place;
+                    while (i > 0) {
+                        i -= 1;
+                        const other = t.rowAt(i);
+                        if (other < start or other >= start + gone) break :previous other;
+                    }
+                    break :near null;
+                };
+                break :near if (next >= start) next - gone else next;
+            };
         }
     };
     t.count = old - gone;
@@ -346,6 +387,107 @@ fn heightOf(t: *const Table, row: usize) i32 {
     };
 }
 
+// Sorting. The marks for walk.zig have the place of a row from the top, all else has its number.
+
+/// The row that is shown at this place, counted from the top and with those that are hidden.
+pub fn rowAt(t: *const Table, place: usize) usize {
+    // Else it is about to be sorted again.
+    return if (t.order.len == t.count and place < t.count) t.order[place] else place;
+}
+
+/// The other way round.
+pub fn placeOfRow(t: *const Table, row: usize) usize {
+    return if (t.places.len == t.count and row < t.count) t.places[row] else row;
+}
+
+fn rowOf(t: *const Table, m: walk.Mark) usize {
+    return t.rowAt(m.indexes[0]);
+}
+
+const Keys = struct {
+    source: Source,
+    by: Sorted,
+    /// One of them has something for each row, or neither.
+    numbers: []const f64 = &.{},
+    texts: []const []const u8 = &.{},
+
+    fn less(k: Keys, a: u32, b: u32) bool {
+        const order: std.math.Order = if (k.numbers.len > 0) numbers: {
+            const x = k.numbers[a];
+            const y = k.numbers[b];
+            if (std.math.isNan(x) != std.math.isNan(y)) return std.math.isNan(y);
+            break :numbers if (std.math.isNan(x)) .eq else std.math.order(x, y);
+        } else if (k.texts.len > 0) texts: {
+            const x = k.texts[a];
+            const y = k.texts[b];
+            if ((x.len == 0) != (y.len == 0)) return y.len == 0;
+            break :texts files.order(x, y);
+        } else k.source.vtable.compare.?(k.source.context, a, b, k.by.column);
+        // Rows that are equal stay as they are in the source.
+        if (order == .eq) return a < b;
+        return (order == .lt) != k.by.descending;
+    }
+};
+
+fn sortRows(t: *Table) Error!void {
+    const by = t.sorted;
+    const how: Column.Sort = if (by) |s| (if (s.column < t.looks.len) t.looks[s.column].sort else .none) else .none;
+    const keeps = how == .none or t.source == null or t.count > std.math.maxInt(u32);
+    const n = if (keeps) 0 else t.count;
+    const order = try app.gpa.alloc(u32, n);
+    errdefer app.gpa.free(order);
+    const places = try app.gpa.alloc(u32, n);
+    errdefer app.gpa.free(places);
+    if (n > 0) {
+        const s = t.source.?;
+        var arena: std.heap.ArenaAllocator = .init(app.gpa);
+        defer arena.deinit();
+        var keys: Keys = .{ .source = s, .by = by.? };
+        switch (how) {
+            .none, .compare => {},
+            .text => {
+                const texts = try arena.allocator().alloc([]const u8, n);
+                for (texts, 0..) |*text, row| text.* = try arena.allocator().dupe(u8, (try s.vtable.cell(s.context, row, by.?.column)).text);
+                keys.texts = texts;
+            },
+            .number => {
+                const numbers = try arena.allocator().alloc(f64, n);
+                for (numbers, 0..) |*number, row| {
+                    const cell = try s.vtable.cell(s.context, row, by.?.column);
+                    number.* = firstNumber(cell.edit_text orelse cell.text);
+                }
+                keys.numbers = numbers;
+            },
+        }
+        for (order, 0..) |*row, i| row.* = @intCast(i);
+        std.sort.pdq(u32, order, keys, Keys.less);
+        for (order, 0..) |row, place| places[row] = @intCast(place);
+    }
+    app.gpa.free(t.order);
+    app.gpa.free(t.places);
+    t.order = order;
+    t.places = places;
+    t.must_sort = false;
+}
+
+/// NaN if there is none.
+fn firstNumber(text: []const u8) f64 {
+    var start: usize = 0;
+    while (start < text.len and !std.ascii.isDigit(text[start])) start += 1;
+    if (start == text.len) return std.math.nan(f64);
+    var end = start;
+    while (end < text.len and std.ascii.isDigit(text[end])) end += 1;
+    if (end + 1 < text.len and text[end] == '.' and std.ascii.isDigit(text[end + 1])) {
+        end += 1;
+        while (end < text.len and std.ascii.isDigit(text[end])) end += 1;
+    }
+    if (start > 0 and text[start - 1] == '.') start -= 1;
+    // In "2020-10" it is no sign, but then that is not the first number.
+    const is_negative = std.mem.endsWith(u8, text[0..start], "-") or std.mem.endsWith(u8, text[0..start], "\u{2212}");
+    const v = std.fmt.parseFloat(f64, text[start..end]) catch return std.math.nan(f64);
+    return if (is_negative) -v else v;
+}
+
 /// How the functions in walk.zig see it.
 const Rows = struct {
     t: *const Table,
@@ -357,7 +499,7 @@ const Rows = struct {
         return r.t.uniformHeight();
     }
     pub fn row(r: Rows, path: []const u32) error{}!walk.Row {
-        return .{ .height = r.t.heightOf(path[0]) };
+        return .{ .height = r.t.heightOf(r.t.rowAt(path[0])) };
     }
 };
 
@@ -368,13 +510,15 @@ fn walked(t: *const Table) Rows {
 /// Where a row is. Null if it is not shown.
 fn find(t: *const Table, row: usize) ?walk.Mark {
     const all = t.walked();
-    if (row >= t.shown) return null;
-    if (all.uniform() != null) return try walk.locate(all, .init(&.{@intCast(row)}));
+    if (row >= t.count) return null;
+    const place = t.placeOfRow(row);
+    if (place >= t.shown) return null;
+    if (all.uniform() != null) return try walk.locate(all, .init(&.{@intCast(place)}));
     // Not from the top, as it is probably near.
     var m = t.first_visible orelse try walk.first(all) orelse return null;
-    while (m.indexes[0] < row) m = try walk.next(all, m) orelse return null;
-    while (m.indexes[0] > row) m = try walk.previous(all, m) orelse return null;
-    return if (m.indexes[0] == row) m else null;
+    while (m.indexes[0] < place) m = try walk.next(all, m) orelse return null;
+    while (m.indexes[0] > place) m = try walk.previous(all, m) orelse return null;
+    return if (m.indexes[0] == place) m else null;
 }
 
 fn seek(t: *const Table, y: i32) ?walk.Mark {
@@ -397,7 +541,7 @@ pub fn reveal(t: *Table, row: usize) void {
 }
 
 fn show(t: *Table, m: walk.Mark) void {
-    t.area.reveal(.init(t.area.x, m.y, 0, t.heightOf(m.indexes[0])));
+    t.area.reveal(.init(t.area.x, m.y, 0, t.heightOf(t.rowOf(m))));
 }
 
 // Columns
@@ -410,7 +554,7 @@ pub fn setColumns(t: *Table, columns: []const Column) Error!void {
     const plain = try app.gpa.alloc(Columns.Column, columns.len);
     defer app.gpa.free(plain);
     for (columns, looks, plain) |column, *look, *p| {
-        look.* = .{ .alignment = column.alignment, .color = column.color, .text_color = column.text_color, .editable = column.editable, .accepts = column.accepts, .widgets = column.widgets, .fits_widgets = column.widgets and column.width == 0 };
+        look.* = .{ .alignment = column.alignment, .color = column.color, .text_color = column.text_color, .editable = column.editable, .accepts = column.accepts, .widgets = column.widgets, .fits_widgets = column.widgets and column.width == 0, .sort = column.sort };
         p.* = .{ .label = column.label, .width = column.width, .grow = column.grow };
     }
     try t.retirePool();
@@ -443,10 +587,14 @@ pub fn columnWidth(t: *const Table, column: usize) i32 {
     return t.heads.list[column].width;
 }
 
-/// Shows the arrow, and nothing else. The order of the rows is up to the program.
+/// Shows the arrow, and sorts the rows if the column has a "sort". Null for the order that they have in the
+/// source. Does not call back.
 pub fn setSorted(t: *Table, sorted: ?Sorted) void {
     t.sorted = sorted;
     t.heads.arrow = if (sorted) |s| .{ .column = s.column, .direction = if (s.descending) .down else .up } else null;
+    t.must_sort = true;
+    t.must_measure = true;
+    t.group.widget.relayout();
     t.group.widget.redraw();
 }
 
@@ -455,7 +603,7 @@ fn headerClicked(w: *Widget, data: ?*anyopaque) void {
     // The rows may be sorted now. Headers do not take the focus, so it could still be open.
     t.leaveEditor() catch |err| return app.fail(err);
     t.chosen_column = t.heads.indexOf(w) orelse return;
-    if (t.sorts) {
+    if (t.sorts or t.looks[t.chosen_column].sort != .none) {
         const again = if (t.sorted) |s| s.column == t.chosen_column and !s.descending else false;
         t.setSorted(.{ .column = t.chosen_column, .descending = again });
     }
@@ -592,6 +740,8 @@ fn handleEditorKey(t: *Table) Error!bool {
         .up, .down => {
             if (several_lines) return false;
             if (!try t.stopEdit(true)) return true;
+            // This may have changed the rows.
+            try t.layoutNow();
             const here = t.find(t.current orelse place.row) orelse return true;
             const all = t.walked();
             const to = (if (key == .up) try walk.previous(all, here) else try walk.next(all, here)) orelse here;
@@ -604,7 +754,7 @@ fn handleEditorKey(t: *Table) Error!bool {
 
 /// Also if the cell cannot be edited. This may call back, so do nothing after it.
 fn goOn(t: *Table, to: walk.Mark, column: usize) Error!void {
-    const row: usize = to.indexes[0];
+    const row = t.rowOf(to);
     const changed = t.selectOnly(row);
     t.show(to);
     _ = try t.startEdit(row, column);
@@ -615,6 +765,7 @@ fn goOn(t: *Table, to: walk.Mark, column: usize) Error!void {
 fn editNext(t: *Table, back: bool) Error!void {
     const place = t.editing.?;
     if (!try t.stopEdit(true)) return;
+    try t.layoutNow();
     const s = t.source orelse return;
     const all = t.walked();
     var m = t.find(t.current orelse place.row) orelse return;
@@ -625,7 +776,8 @@ fn editNext(t: *Table, back: bool) Error!void {
     for (0..1000) |_| {
         while (next >= 0 and next < columns) : (next += step) {
             const column: usize = @intCast(next);
-            if (!t.looks[column].editable or t.hasWidget(m.indexes[0], column) or (try s.vtable.cell(s.context, m.indexes[0], column)).read_only) continue;
+            const row = t.rowOf(m);
+            if (!t.looks[column].editable or t.hasWidget(row, column) or (try s.vtable.cell(s.context, row, column)).read_only) continue;
             return t.goOn(m, column);
         }
         m = (if (back) try walk.previous(all, m) else try walk.next(all, m)) orelse return;
@@ -637,7 +789,7 @@ fn editNext(t: *Table, back: bool) Error!void {
 fn cellRect(t: *const Table, m: walk.Mark, column: usize) Rectangle {
     var x = t.area.view.x - t.area.x;
     for (t.heads.list[0..column]) |c| x += c.width;
-    return .init(x, t.area.view.y + m.y - t.area.y, t.heads.list[column].width, t.heightOf(m.indexes[0]));
+    return .init(x, t.area.view.y + m.y - t.area.y, t.heads.list[column].width, t.heightOf(t.rowOf(m)));
 }
 
 fn showCell(t: *Table, m: walk.Mark, column: usize) void {
@@ -792,7 +944,7 @@ fn placeWidgets(t: *Table) Error!void {
         var it = t.first_visible;
         while (it) |m| : (it = try walk.next(all, m)) {
             if (m.y >= bottom) break;
-            const row: usize = m.indexes[0];
+            const row = t.rowOf(m);
             for (t.looks, 0..) |look, column| {
                 if (!look.widgets or !t.hasWidget(row, column)) continue;
                 const p = t.pooledFor(row, column) orelse if (takes) try t.sparePooled(column) else continue;
@@ -953,7 +1105,10 @@ pub fn setCurrent(t: *Table, row: ?usize) void {
 fn selectRange(t: *Table, a: usize, b: usize, on: bool) bool {
     const uniform = t.uniformHeight() != null;
     var changed = false;
-    for (@min(a, b)..@max(a, b) + 1) |row| {
+    const first_place = t.placeOfRow(a);
+    const last_place = t.placeOfRow(b);
+    for (@min(first_place, last_place)..@max(first_place, last_place) + 1) |place| {
+        const row = t.rowAt(place);
         if (t.selection.isSet(row) == on or (!uniform and t.heightOf(row) == 0)) continue;
         t.selection.setValue(row, on);
         changed = true;
@@ -962,7 +1117,7 @@ fn selectRange(t: *Table, a: usize, b: usize, on: bool) bool {
     return changed;
 }
 
-/// The first selected row that is not before this one. For going through all of them:
+/// The first selected row whose number is not lower than this. For going through all of them:
 /// `var it = t.nextSelected(0); while (it) |row| : (it = t.nextSelected(row + 1))`.
 pub fn nextSelected(t: *const Table, start: usize) ?usize {
     if (!t.multiple) return if (t.current) |row| (if (row >= start) row else null) else null;
@@ -977,14 +1132,17 @@ pub fn nextSelected(t: *const Table, start: usize) ?usize {
     return null;
 }
 
-/// The cells of the selected rows, with tabs between them and a line for each row, as
+/// The cells of the selected rows in the order in which they are shown, with tabs between them and a line for each row, as
 /// spreadsheets take it. The caller frees it.
 pub fn selectedText(t: *const Table, gpa: std.mem.Allocator) Error![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(gpa);
     const s = t.source orelse return out.toOwnedSlice(gpa);
-    var it = t.nextSelected(0);
-    while (it) |row| : (it = t.nextSelected(row + 1)) {
+    const is_sorted = t.order.len > 0 and t.order.len == t.count and t.multiple;
+    var next = if (is_sorted) 0 else t.nextSelected(0) orelse t.count;
+    while (next < t.count) : (next = if (is_sorted) next + 1 else t.nextSelected(next + 1) orelse t.count) {
+        const row = if (is_sorted) t.rowAt(next) else next;
+        if (!t.isSelected(row)) continue;
         for (0..t.looks.len) |column| {
             if (column > 0) try out.append(gpa, '\t');
             const start = out.items.len;
@@ -1023,6 +1181,7 @@ fn layout(w: *Widget) Error!void {
     if (t.must_measure) t.checkPool();
     try t.measureWidgets();
     if (t.must_measure) {
+        if (t.must_sort) try t.sortRows();
         t.must_measure = false;
         t.measureRows();
     }
@@ -1060,14 +1219,14 @@ fn measureRows(t: *Table) void {
         return;
     }
     var y: i32 = 0;
-    for (0..t.shown) |row| {
-        const h = t.heightOf(row);
+    for (0..t.shown) |place| {
+        const h = t.heightOf(t.rowAt(place));
         if (h > highest - y) {
-            t.shown = row;
+            t.shown = place;
             break;
         }
         if (h > 0 and y <= t.area.y) {
-            t.first_visible = .init(&.{@intCast(row)});
+            t.first_visible = .init(&.{@intCast(place)});
             t.first_visible.?.y = y;
         }
         y += h;
@@ -1196,7 +1355,7 @@ fn pushed(t: *Table) void {
         if (!adds and t.selectOnly(null)) t.tell(.selected);
         return;
     };
-    const here: usize = there.indexes[0];
+    const here = t.rowOf(there);
     const column = t.heads.atMouse(&t.area);
     // Only the second click on the same row is a double click.
     if (t.current != here) app.current.clicks = 0;
@@ -1218,7 +1377,7 @@ fn pushed(t: *Table) void {
 fn dragged(t: *Table) void {
     const start = t.current orelse return;
     const there = t.rowAtMouse() orelse t.last() orelse return;
-    const to: usize = there.indexes[0];
+    const to = t.rowOf(there);
     if (to == start) return;
     app.current.clicks = 0;
     const changed = if (t.multiple) t.selectRange(start, to, t.push == .select) else t.selectOnly(to);
@@ -1253,7 +1412,7 @@ fn handleKey(t: *Table) app.Error!bool {
             _ = t.setSelected(here, !t.isSelected(here));
         } else if (c == 'a' and m.ctrl) {
             // All, or none with shift.
-            if (t.count == 0 or !t.selectRange(0, t.count - 1, !m.shift)) return true;
+            if (t.count == 0 or !t.selectRange(t.rowAt(0), t.rowAt(t.count - 1), !m.shift)) return true;
         } else return false;
         t.tellAndFinish();
         return true;
@@ -1299,10 +1458,10 @@ fn handleKey(t: *Table) app.Error!bool {
     };
     // At the end it stays here, instead of moving the focus to other widgets.
     const target = to orelse return true;
-    const row: usize = target.indexes[0];
+    const row = t.rowOf(target);
     var changed = false;
     if (t.multiple and m.shift) {
-        changed = t.selectRange(if (here) |v| v.indexes[0] else row, row, true);
+        changed = t.selectRange(if (here) |v| t.rowOf(v) else row, row, true);
         t.setCurrent(row);
     } else if (t.multiple and m.ctrl) {
         t.setCurrent(row);
@@ -1389,11 +1548,11 @@ fn drawRows(t: *Table, c: *Canvas) Error!void {
     while (it) |m| : (it = try walk.next(t.walked(), m)) {
         const y = view.y + m.y - t.area.y;
         if (y >= view.bottom()) break;
-        const row: usize = m.indexes[0];
+        const row = t.rowOf(m);
         const line: Rectangle = .init(view.x, y, view.w, t.heightOf(row));
         if (!c.isVisible(line)) continue;
         const selected = t.isSelected(row);
-        const behind: ?Color = if (selected) w.style.get(.selection_color) else if (row % 2 == 1) t.stripe_color else null;
+        const behind: ?Color = if (selected) w.style.get(.selection_color) else if (m.indexes[0] % 2 == 1) t.stripe_color else null;
         if (behind) |color| {
             c.color = color;
             c.fillRect(line);

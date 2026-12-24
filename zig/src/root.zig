@@ -54,6 +54,8 @@ pub const ValueSlider = @import("ValueSlider.zig");
 pub const Dial = @import("Dial.zig");
 pub const ThumbWheel = @import("ThumbWheel.zig");
 pub const Clock = @import("Clock.zig");
+/// Also moving ones.
+pub const Picture = @import("Picture.zig");
 pub const WizardGroup = @import("WizardGroup.zig");
 /// Rows and columns, see Group.setLayout.
 pub const layout = @import("Layout.zig");
@@ -86,6 +88,8 @@ pub const Font = @import("fonts.zig").Font;
 pub const Canvas = @import("Canvas.zig");
 pub const Surface = @import("Surface.zig");
 pub const png = @import("png.zig");
+/// For the frames of a GIF.
+pub const gif = @import("gif.zig");
 /// Reads PNG, GIF and JPEG.
 pub const image = @import("image.zig");
 

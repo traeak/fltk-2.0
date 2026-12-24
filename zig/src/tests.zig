@@ -1354,6 +1354,10 @@ fn checkEveryWidget(change: ?struct { theme: *fltk.Theme, stays: bool }) ![]u32 
     const both: *fltk.ValueSlider = try .create(.horizontal, g, .{}, "Both:");
     const both_upright: *fltk.ValueSlider = try .create(.vertical, g, .{}, "");
     const clock: *fltk.Clock = try .create(g, .{}, "");
+    const picture: *fltk.Picture = try .create(g, .{});
+    try picture.setBytes(@embedFile("testdata/moving.gif"));
+    // This compares what it draws at different times.
+    picture.pause();
     const light: *fltk.Button = try .createLight(g, .{}, "Light");
     const flat: *fltk.Button = try .createHighlight(g, .{}, "Flat");
     const again: *fltk.Button = try .createRepeat(g, .{}, "Again");
@@ -1394,6 +1398,7 @@ fn checkEveryWidget(change: ?struct { theme: *fltk.Theme, stays: bool }) ![]u32 
         fixed(both),
         fixed(both_upright),
         fixed(clock),
+        fixed(picture),
         fixed(light),
         fixed(flat),
         fixed(again),
@@ -9029,4 +9034,358 @@ test "a table with widgets in its cells" {
     try t.setSource(null);
     try app.check();
     try expectEqual(0, t.pool.items.len + t.retired.items.len);
+}
+
+/// Rows with a name and a number, and a third column that only the source can compare.
+const SortTable = struct {
+    const Row = struct { name: []const u8, amount: []const u8, rank: u8 };
+
+    list: std.ArrayList(Row) = .empty,
+    has_heights: bool = false,
+    edited: ?usize = null,
+
+    fn from(context: *anyopaque) *SortTable {
+        return @ptrCast(@alignCast(context));
+    }
+    fn rows(context: *anyopaque) usize {
+        return from(context).list.items.len;
+    }
+    fn cell(context: *anyopaque, row: usize, column: usize) error{OutOfMemory}!fltk.Table.Cell {
+        const r = from(context).list.items[row];
+        return switch (column) {
+            0 => .{ .text = r.name },
+            1 => .{ .text = r.amount },
+            else => .{ .text = "?" },
+        };
+    }
+    fn height(_: *anyopaque, row: usize) i32 {
+        // The third one is hidden.
+        return if (row == 2) 0 else 10 + 5 * @as(i32, @intCast(row));
+    }
+    fn compare(context: *anyopaque, a: usize, b: usize, _: usize) std.math.Order {
+        const list = from(context).list.items;
+        return std.math.order(list[a].rank, list[b].rank);
+    }
+    fn edit(context: *anyopaque, row: usize, _: usize, _: []const u8) error{OutOfMemory}!bool {
+        from(context).edited = row;
+        return true;
+    }
+    fn shown(t: *const fltk.Table, wanted: []const usize) !void {
+        try expectEqual(wanted.len, t.count);
+        for (wanted, 0..) |row, place| {
+            errdefer std.debug.print("place {d}\n", .{place});
+            try expectEqual(row, t.rowAt(place));
+            try expectEqual(place, t.placeOfRow(row));
+        }
+    }
+    const even: fltk.Table.Source.VTable = .{ .rows = rows, .cell = cell, .compare = compare, .edit = edit };
+    const uneven: fltk.Table.Source.VTable = .{ .rows = rows, .cell = cell, .compare = compare, .edit = edit, .height = height };
+};
+
+test "a table that sorts its rows" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(320, 240, "test");
+    defer window.destroy();
+    var m: SortTable = .{};
+    defer m.list.deinit(testing.allocator);
+    try m.list.appendSlice(testing.allocator, &.{
+        .{ .name = "b", .amount = "12 km", .rank = 2 },
+        .{ .name = "a10", .amount = "none", .rank = 1 },
+        .{ .name = "", .amount = "\u{2212}3.5 km", .rank = 2 },
+        .{ .name = "A2", .amount = "12", .rank = 0 },
+        .{ .name = "c", .amount = "$ 1.25", .rank = 9 },
+    });
+    const t: *fltk.Table = try .create(&window.group, .init(0, 0, 300, 200), "");
+    try t.setColumns(&.{
+        .{ .label = "Name", .width = 90, .sort = .text, .editable = true },
+        .{ .label = "Amount", .width = 90, .sort = .number },
+        .{ .label = "Rank", .width = 50, .sort = .compare },
+        .{ .label = "Not", .width = 40 },
+    });
+    t.row_height = 20;
+    t.multiple = true;
+    try t.setSource(.{ .context = &m, .vtable = &SortTable.even });
+    t.group.widget.setCallback(countCall, null);
+    try window.show();
+    try s.headless.post(window, .focus_in);
+    try app.check();
+    try SortTable.shown(t, &.{ 0, 1, 2, 3, 4 });
+    const x = t.area.view.x;
+    const top = t.area.view.y;
+    const head = t.heads.strip.y + 5;
+
+    // Empty ones and those without a number are always at the end.
+    calls = 0;
+    try single(&s, window, x + 20, head, .{});
+    try app.check();
+    try expectEqual(1, calls);
+    try expect(t.reason == .column);
+    try SortTable.shown(t, &.{ 3, 1, 0, 4, 2 });
+    try single(&s, window, x + 20, head, .{});
+    try app.check();
+    try SortTable.shown(t, &.{ 4, 0, 1, 3, 2 });
+    try single(&s, window, x + 100, head, .{});
+    try app.check();
+    // Equal ones stay as they were, also the other way round.
+    try SortTable.shown(t, &.{ 2, 4, 0, 3, 1 });
+    try single(&s, window, x + 100, head, .{});
+    try app.check();
+    try SortTable.shown(t, &.{ 0, 3, 4, 2, 1 });
+    // One that does not sort changes nothing.
+    try single(&s, window, x + 250, head, .{});
+    try app.check();
+    try expectEqual(fltk.Table.Sorted{ .column = 1, .descending = true }, t.sorted.?);
+    t.setSorted(.{ .column = 2 });
+    try app.check();
+    try SortTable.shown(t, &.{ 3, 1, 0, 2, 4 });
+
+    // Clicks and keys go by what is seen, and tell the numbers of the source.
+    try single(&s, window, x + 5, top + 30, .{});
+    try expectEqual(1, t.current.?);
+    try single(&s, window, x + 5, top + 70, .{ .shift = true });
+    var buffer: [8]usize = undefined;
+    try testing.expectEqualSlices(usize, &.{ 0, 1, 2 }, rowsSelected(t, &buffer));
+    // Copied as they are shown.
+    const text = try t.selectedText(testing.allocator);
+    defer testing.allocator.free(text);
+    try expectText("a10\tnone\t?\t?\nb\t12 km\t?\t?\n\t\u{2212}3.5 km\t?\t?\n", text);
+    try press(&s, window, .down, "");
+    try expectEqual(4, t.current.?);
+    try press(&s, window, .home, "");
+    try expectEqual(3, t.current.?);
+    try hold(&s, window, .char('a'), .{ .ctrl = true });
+    try expectEqual(5, rowsSelected(t, &buffer).len);
+
+    // The selected ones stay so in another order.
+    _ = t.selectOnly(4);
+    t.setSorted(.{ .column = 0, .descending = true });
+    try app.check();
+    try SortTable.shown(t, &.{ 4, 0, 1, 3, 2 });
+    try expect(t.isSelected(4) and t.current.? == 4);
+    try expectEqual(1, rowsSelected(t, &buffer).len);
+
+    // Editing, and going on to the row that is seen below.
+    try expect(try t.startEdit(0, 0));
+    try app.check();
+    try expectEqual(top + 20, t.editor.?.widget.rect.y);
+    try press(&s, window, @fromBackingInt('z'), "z");
+    try press(&s, window, .down, "");
+    try expectEqual(0, m.edited.?);
+    try expectEqual(fltk.Table.Place{ .row = 1, .column = 0 }, t.editing.?);
+    try press(&s, window, .tab, "");
+    try expectEqual(fltk.Table.Place{ .row = 3, .column = 0 }, t.editing.?);
+    try press(&s, window, .escape, "");
+
+    // Changes are only sorted in when the program says so.
+    m.list.items[0].name = "zebra";
+    try app.check();
+    try SortTable.shown(t, &.{ 4, 0, 1, 3, 2 });
+    try t.rowsChanged();
+    try app.check();
+    try SortTable.shown(t, &.{ 0, 4, 1, 3, 2 });
+    try m.list.insert(testing.allocator, 1, .{ .name = "k", .amount = "", .rank = 5 });
+    try t.rowsInserted(1, 1);
+    try app.check();
+    try SortTable.shown(t, &.{ 0, 1, 5, 2, 4, 3 });
+    // The focus stays near to where the removed row was seen.
+    _ = t.selectOnly(5);
+    _ = m.list.orderedRemove(5);
+    try t.rowsRemoved(5, 1);
+    try app.check();
+    try SortTable.shown(t, &.{ 0, 1, 2, 4, 3 });
+    try expectEqual(2, t.current.?);
+    _ = t.selectOnly(3);
+    _ = m.list.orderedRemove(3);
+    try t.rowsRemoved(3, 1);
+    try app.check();
+    try expectEqual(3, t.current.?);
+
+    // Rows of different heights, one of them hidden.
+    try t.setSource(.{ .context = &m, .vtable = &SortTable.uneven });
+    try app.check();
+    try SortTable.shown(t, &.{ 0, 1, 2, 3 });
+    t.setSorted(.{ .column = 0 });
+    try app.check();
+    try SortTable.shown(t, &.{ 3, 2, 1, 0 });
+    try single(&s, window, x + 5, top + 26, .{});
+    try expectEqual(1, t.current.?);
+    try single(&s, window, x + 5, top + 24, .{});
+    try expectEqual(3, t.current.?);
+    try press(&s, window, .end, "");
+    try expectEqual(0, t.current.?);
+    // And back to the order of the source, or no rows at all.
+    t.setSorted(null);
+    try app.check();
+    try SortTable.shown(t, &.{ 0, 1, 2, 3 });
+    t.setSorted(.{ .column = 1 });
+    m.list.clearRetainingCapacity();
+    try t.rowsChanged();
+    try app.check();
+    try expectEqual(0, t.count);
+}
+
+test "widgets in the cells of a sorted table" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(440, 220, "test");
+    defer window.destroy();
+    var o: Orders = .{};
+    defer o.list.deinit(testing.allocator);
+    try o.start(&window.group, .init(10, 10, 420, 200), 50);
+    const t = o.table;
+    for (0..50) |i| o.list.items[i].name = @intCast('A' + i);
+    var columns = Orders.columns;
+    columns[0].sort = .text;
+    try t.setColumns(&columns);
+    try window.show();
+    try s.headless.post(window, .focus_in);
+    try app.check();
+    const field = o.part(1, 1).?;
+    try expect(field.takeFocus());
+    try press(&s, window, @fromBackingInt('x'), "x");
+    t.setSorted(.{ .column = 0, .descending = true });
+    try app.check();
+    // It went along with its row, which is out of sight now.
+    try expectEqual(1, t.placeOf(field).?.row);
+    try expect(app.focus() == field and field.rect.bottom() <= 0);
+    app.setFocus(&t.group.widget);
+    try expectEqual('x', o.list.items[1].text);
+    const first = t.rowAt(0);
+    try expect(first != 0);
+    try o.click(&s, t.widgetAt(first, 2).?);
+    try expect(o.list.items[first].is_paid);
+    try expectEqual(first, t.current.?);
+}
+
+test "a picture that moves" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(200, 100, "test");
+    defer window.destroy();
+    const p: *fltk.Picture = try .create(&window.group, .init(10, 10, 60, 40));
+    const w = &p.widget;
+    w.setCallback(countCall, null);
+    const Do = struct {
+        /// As when the time is over.
+        fn tick(picture: *fltk.Picture) !void {
+            picture.widget.removeTimeout();
+            _ = picture.widget.handle(.timeout);
+            try app.check();
+        }
+        fn index(picture: *fltk.Picture) usize {
+            return picture.content.moving.frames.index;
+        }
+    };
+    try expectEqual(fltk.Widget.Size{ .w = 0, .h = 0 }, try w.measure());
+    try p.setBytes(@embedFile("testdata/moving.gif"));
+    try expectEqual(fltk.Widget.Size{ .w = 24, .h = 16 }, try w.measure());
+    try expect(!p.is_waiting);
+    calls = 0;
+    try window.show();
+    try app.check();
+    // In the middle, in its own size.
+    const row = window.surface.width;
+    try expectEqual(0xdc1e1e, window.surface.pixels[22 * row + 28] & 0xffffff);
+    try expectEqual(window.surface.pixels[21 * row + 28], window.surface.pixels[22 * row + 27]);
+    try expect(p.is_waiting);
+    // By itself, after about 50 ms.
+    const start = app.now();
+    while (Do.index(p) == 0) try app.wait(null);
+    try expect(app.now() - start > 40 * std.time.ns_per_ms);
+    try expectEqual(1, Do.index(p));
+    // Drawing it again does not make it wait longer.
+    const due = p.due.?;
+    w.redraw();
+    try app.check();
+    if (Do.index(p) == 1 and p.is_waiting) try expectEqual(due, p.due.?);
+
+    // Nothing happens while it is hidden, or if it is outside of what is seen.
+    try app.check();
+    w.hide();
+    try Do.tick(p);
+    try expect(!p.is_waiting);
+    const hidden_at = Do.index(p);
+    w.show();
+    try app.check();
+    try expect(p.is_waiting and Do.index(p) == hidden_at);
+    w.resize(.init(10, 500, 60, 40));
+    w.redraw();
+    try app.check();
+    try Do.tick(p);
+    try expect(!p.is_waiting);
+    w.resize(.init(10, 10, 60, 40));
+    w.redraw();
+    try app.check();
+    try expect(p.is_waiting);
+
+    // It stays while it is paused, but can go by hand.
+    p.pause();
+    try app.check();
+    const paused_at = Do.index(p);
+    try Do.tick(p);
+    try expect(Do.index(p) == paused_at and !p.is_waiting);
+    try expect(try p.step());
+    try app.check();
+    try expect(Do.index(p) == paused_at + 1 and !p.is_waiting);
+    try p.restart();
+    try p.play();
+    try app.check();
+    // Three times, as the file says. The last frame stays.
+    for (0..2) |_| {
+        for (0..6) |i| {
+            try expectEqual(i, Do.index(p));
+            try Do.tick(p);
+        }
+    }
+    for (0..6) |_| try Do.tick(p);
+    try expectEqual(1, calls);
+    try expect(p.isAtEnd() and Do.index(p) == 5 and !p.is_waiting);
+    w.redraw();
+    try app.check();
+    try expect(!p.is_waiting);
+    // Again from the start.
+    try p.play();
+    try app.check();
+    try expect(Do.index(p) == 0 and p.is_waiting);
+    p.repeats = .{ .times = 0 };
+    for (0..6) |_| try Do.tick(p);
+    try expect(p.isAtEnd() and calls == 2);
+    p.repeats = .forever;
+    try p.play();
+    try app.check();
+    for (0..6) |_| try Do.tick(p);
+    try expect(!p.isAtEnd() and p.is_waiting);
+
+    // What is behind it is seen where a frame leaves it free, and no old frame.
+    const moved = try testing.allocator.dupe(u32, window.surface.pixels);
+    defer testing.allocator.free(moved);
+    window.widget().redraw();
+    try app.check();
+    try testing.expectEqualSlices(u32, moved, window.surface.pixels);
+
+    // A bad file changes nothing. One with a single frame does not move, and other files work, too.
+    try testing.expectError(error.UnknownFormat, p.setBytes("nothing"));
+    try testing.expectError(error.InvalidGif, p.setBytes("GIF89a"));
+    try expectEqual(24, p.image().?.width);
+    for ([_][]const u8{ @embedFile("testdata/plain.gif"), @embedFile("testdata/plain.png") }) |bytes| {
+        try p.setBytes(bytes);
+        try app.check();
+        try expect(p.content == .still and !p.is_waiting);
+        try expect(!try p.step());
+    }
+    try p.setBytes(@embedFile("testdata/moving.gif"));
+    try app.check();
+    p.clear();
+    try app.check();
+    try expect(p.image() == null and !p.is_waiting);
+    // It may be destroyed while it waits.
+    try p.setBytes(@embedFile("testdata/moving.gif"));
+    try app.check();
+    try expect(p.is_waiting);
+    w.destroy();
+    try app.check();
 }

@@ -3,7 +3,7 @@
 // Licensed under the FLTK Library License (GNU LGPL v2 with exceptions);
 // see COPYING at the top of the repository.
 
-//! Reads GIF pictures. Of an animation this is the first frame.
+//! Reads GIF pictures, also those that move: see Frames.
 
 const std = @import("std");
 const image = @import("image.zig");
@@ -15,71 +15,209 @@ pub fn sizeOf(data: []const u8) ?image.Size {
     return .{ .width = std.mem.readInt(u16, data[6..8], .little), .height = std.mem.readInt(u16, data[8..10], .little) };
 }
 
-/// If the file ends too early the rest of the picture is transparent.
+/// The first frame. If the file ends too early the rest of the picture is transparent.
 pub fn decode(gpa: std.mem.Allocator, data: []const u8) Error!image.Image {
-    if (data.len < 13 or !std.mem.startsWith(u8, data, "GIF8")) return error.InvalidGif;
-    var width: u32 = sizeOf(data).?.width;
-    var height: u32 = sizeOf(data).?.height;
-    var pos: usize = 13;
-    const global = try colors(data, &pos, data[10]);
-    var transparent: ?u8 = null;
-    while (true) {
-        switch (try byteAt(data, pos)) {
-            '!' => {
-                const kind = try byteAt(data, pos + 1);
-                pos += 2;
-                if (kind == 0xf9 and try byteAt(data, pos) >= 4 and try byteAt(data, pos + 1) & 1 != 0) transparent = try byteAt(data, pos + 4);
-                while (true) {
-                    const n = try byteAt(data, pos);
-                    pos += @as(usize, n) + 1;
-                    if (n == 0) break;
+    const frames: Frames = try .init(gpa, data);
+    // Nothing was saved yet, as only a second frame needs that.
+    defer gpa.free(frames.saved);
+    return frames.image;
+}
+
+/// Goes through the frames of a GIF. Each is drawn over what the ones before have left, so there is
+/// only one picture in memory, or two for some files.
+pub const Frames = struct {
+    gpa: std.mem.Allocator,
+    /// The file. Not owned.
+    data: []const u8,
+    /// The frame as it is to be shown. The next one changes it.
+    image: image.Image,
+    /// Which one it is, from 0.
+    index: usize = 0,
+    /// How long to show it, in hundredths of a second.
+    delay: u16 = 0,
+    /// How often all of it is shown after the first time, or null for forever.
+    repeats: ?u16 = 0,
+
+    global: []const u8,
+    first: usize,
+    pos: usize,
+    /// What to do with this frame before the next one.
+    disposal: Disposal = .keep,
+    place: Place = .{},
+    /// What was there before this frame, if that has to come back.
+    saved: []u8 = &.{},
+
+    const Disposal = enum { keep, clear, restore };
+    const Place = struct { left: usize = 0, top: usize = 0, w: usize = 0, h: usize = 0 };
+
+    pub fn init(gpa: std.mem.Allocator, data: []const u8) Error!Frames {
+        if (data.len < 13 or !std.mem.startsWith(u8, data, "GIF8")) return error.InvalidGif;
+        const size = sizeOf(data).?;
+        var pos: usize = 13;
+        const global = try colors(data, &pos, data[10]);
+        var f: Frames = .{
+            .gpa = gpa,
+            .data = data,
+            .image = .{ .width = size.width, .height = size.height, .rgba = &.{} },
+            .global = global,
+            .first = pos,
+            .pos = pos,
+        };
+        errdefer f.deinit();
+        if (!try f.read()) return error.InvalidGif;
+        return f;
+    }
+
+    pub fn deinit(f: *Frames) void {
+        f.image.deinit(f.gpa);
+        f.gpa.free(f.saved);
+    }
+
+    /// False if that was the last one, or if what follows is damaged. Then the picture stays as it is.
+    pub fn next(f: *Frames) error{OutOfMemory}!bool {
+        const there = f.read() catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => false,
+        };
+        if (there) f.index += 1;
+        return there;
+    }
+
+    /// Back to the first one.
+    pub fn restart(f: *Frames) error{OutOfMemory}!void {
+        f.pos = f.first;
+        f.index = 0;
+        f.disposal = .keep;
+        @memset(f.image.rgba, 0);
+        // It could be read before.
+        _ = f.read() catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => {},
+        };
+    }
+
+    /// False at the end of the file. Changes nothing in the picture if there is an error.
+    fn read(f: *Frames) Error!bool {
+        const data = f.data;
+        var pos = f.pos;
+        var transparent: ?u8 = null;
+        var delay: u16 = 0;
+        var disposal: Disposal = .keep;
+        while (true) {
+            switch (try byteAt(data, pos)) {
+                '!' => {
+                    const kind = try byteAt(data, pos + 1);
+                    pos += 2;
+                    if (kind == 0xf9 and try byteAt(data, pos) >= 4) {
+                        const flags = try byteAt(data, pos + 1);
+                        delay = @as(u16, try byteAt(data, pos + 3)) << 8 | try byteAt(data, pos + 2);
+                        transparent = if (flags & 1 != 0) try byteAt(data, pos + 4) else null;
+                        disposal = switch (flags >> 2 & 7) {
+                            2 => .clear,
+                            3 => .restore,
+                            else => .keep,
+                        };
+                    }
+                    if (kind == 0xff and std.mem.startsWith(u8, data[@min(pos, data.len)..], "\x0bNETSCAPE2.0\x03\x01")) {
+                        const n = @as(u16, try byteAt(data, pos + 15)) << 8 | try byteAt(data, pos + 14);
+                        f.repeats = if (n == 0) null else n;
+                    }
+                    pos = afterBlocks(data, pos) orelse return error.InvalidGif;
+                },
+                ',' => break,
+                ';' => return false,
+                else => return error.InvalidGif,
+            }
+        }
+        if (data.len < pos + 11) return error.InvalidGif;
+        const frame = data[pos + 1 ..][0..8];
+        const flags = data[pos + 9];
+        const place: Place = .{
+            .left = std.mem.readInt(u16, frame[0..2], .little),
+            .top = std.mem.readInt(u16, frame[2..4], .little),
+            .w = std.mem.readInt(u16, frame[4..6], .little),
+            .h = std.mem.readInt(u16, frame[6..8], .little),
+        };
+        pos += 10;
+        const own = try colors(data, &pos, flags);
+        const table = if (own.len > 0) own else f.global;
+        const w = place.w;
+        const h = place.h;
+        const i = &f.image;
+        if (i.rgba.len == 0) {
+            // Some leave out the size of the screen.
+            if (i.width == 0) i.width = @intCast(place.left + w);
+            if (i.height == 0) i.height = @intCast(place.top + h);
+            if (i.width == 0 or i.height == 0) return error.InvalidGif;
+            if ((image.Size{ .width = i.width, .height = i.height }).isTooLarge()) return error.UnsupportedGif;
+        }
+        if (w == 0 or h == 0) return error.InvalidGif;
+        if (w * h > image.most_pixels) return error.UnsupportedGif;
+        const least = try byteAt(data, pos);
+        if (least < 1 or least > 8) return error.InvalidGif;
+
+        const pixels = try f.gpa.alloc(u8, w * h);
+        defer f.gpa.free(pixels);
+        const count = unpack(data[pos + 1 ..], @intCast(least), pixels);
+        if (i.rgba.len == 0) {
+            i.rgba = try f.gpa.alloc(u8, @as(usize, i.width) * i.height * 4);
+            @memset(i.rgba, 0);
+        }
+        if (disposal == .restore and f.saved.len == 0) f.saved = try f.gpa.alloc(u8, i.rgba.len);
+
+        f.dispose();
+        if (disposal == .restore) @memcpy(f.saved, i.rgba);
+        f.draw(place, pixels[0..count], table, transparent, flags & 0x40 != 0);
+        f.place = place;
+        f.disposal = disposal;
+        f.delay = delay;
+        f.pos = afterBlocks(data, pos + 1) orelse data.len;
+        return true;
+    }
+
+    fn dispose(f: *Frames) void {
+        const i = &f.image;
+        switch (f.disposal) {
+            .keep => {},
+            .clear => {
+                const right = @min(i.width, f.place.left + f.place.w);
+                if (f.place.left >= right) return;
+                for (f.place.top..@max(f.place.top, @min(i.height, f.place.top + f.place.h))) |y| {
+                    @memset(i.rgba[4 * (y * i.width + f.place.left) .. 4 * (y * i.width + right)], 0);
                 }
             },
-            ',' => break,
-            // Such as the end, without a picture before it.
-            else => return error.InvalidGif,
+            .restore => @memcpy(i.rgba, f.saved),
         }
     }
-    if (data.len < pos + 11) return error.InvalidGif;
-    const frame = data[pos + 1 ..][0..8];
-    const flags = data[pos + 9];
-    const left: usize = std.mem.readInt(u16, frame[0..2], .little);
-    const top: usize = std.mem.readInt(u16, frame[2..4], .little);
-    const w: usize = std.mem.readInt(u16, frame[4..6], .little);
-    const h: usize = std.mem.readInt(u16, frame[6..8], .little);
-    pos += 10;
-    const own = try colors(data, &pos, flags);
-    const table = if (own.len > 0) own else global;
-    // Some leave out the size of the screen.
-    if (width == 0) width = @intCast(left + w);
-    if (height == 0) height = @intCast(top + h);
-    const size: image.Size = .{ .width = width, .height = height };
-    if (width == 0 or height == 0 or w == 0 or h == 0) return error.InvalidGif;
-    if (size.isTooLarge() or w * h > image.most_pixels) return error.UnsupportedGif;
-    const least = try byteAt(data, pos);
-    if (least < 1 or least > 8) return error.InvalidGif;
 
-    const pixels = try gpa.alloc(u8, w * h);
-    defer gpa.free(pixels);
-    const count = unpack(data[pos + 1 ..], @intCast(least), pixels);
-
-    const rgba = try gpa.alloc(u8, @as(usize, width) * height * 4);
-    @memset(rgba, 0);
-    var rows: Rows = .{ .height = h, .interlaced = flags & 0x40 != 0 };
-    var at: usize = 0;
-    while (at < count) : (at += w) {
-        const y = top + rows.next();
-        if (y >= height) continue;
-        for (pixels[at..@min(at + w, count)], left..) |index, x| {
-            if (x >= width) break;
-            if (index == transparent) continue;
-            const c = 3 * @as(usize, index);
-            // Black, if it is not in the table.
-            const color: [3]u8 = if (c + 3 <= table.len) table[c..][0..3].* else .{ 0, 0, 0 };
-            rgba[(y * width + x) * 4 ..][0..4].* = color ++ [1]u8{255};
+    fn draw(f: *Frames, place: Place, pixels: []const u8, table: []const u8, transparent: ?u8, interlaced: bool) void {
+        const i = &f.image;
+        var rows: Rows = .{ .height = place.h, .interlaced = interlaced };
+        var at: usize = 0;
+        while (at < pixels.len) : (at += place.w) {
+            const y = place.top + rows.next();
+            if (y >= i.height) continue;
+            for (pixels[at..@min(at + place.w, pixels.len)], place.left..) |index, x| {
+                if (x >= i.width) break;
+                if (index == transparent) continue;
+                const c = 3 * @as(usize, index);
+                // Black, if it is not in the table.
+                const color: [3]u8 = if (c + 3 <= table.len) table[c..][0..3].* else .{ 0, 0, 0 };
+                i.rgba[(y * i.width + x) * 4 ..][0..4].* = color ++ [1]u8{255};
+            }
         }
     }
-    return .{ .width = width, .height = height, .rgba = rgba };
+};
+
+/// Where the blocks that begin here end. Null if the file ends before that.
+fn afterBlocks(data: []const u8, start: usize) ?usize {
+    var pos = start;
+    while (pos < data.len) {
+        const n = data[pos];
+        pos += @as(usize, n) + 1;
+        if (n == 0) return pos;
+    }
+    return null;
 }
 
 fn byteAt(data: []const u8, pos: usize) Error!u8 {

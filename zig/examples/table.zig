@@ -4,7 +4,7 @@
 // see COPYING at the top of the repository.
 
 //! Three tables: one that can be sorted and edited, with a color for each column, one with widgets in its
-//! cells, and one with a million rows. Double click a number in the first one, or press F2.
+//! cells, and one with a million rows. A click on a header sorts most of the columns. Double click a number in the first one, or press F2.
 
 const std = @import("std");
 const fltk = @import("fltk");
@@ -15,7 +15,7 @@ const grow = fltk.layout.grow;
 
 const Planet = struct { name: []const u8, kilometers: u32, moons: u16, degrees: i16 };
 
-/// The rows of the first table, in the order in which it shows them.
+/// The rows of the first table, which sorts them when it shows them.
 const Planets = struct {
     list: [8]Planet = .{
         .{ .name = "Mercury", .kilometers = 4_879, .moons = 0, .degrees = 167 },
@@ -62,28 +62,10 @@ const Planets = struct {
         }
         return true;
     }
-    fn less(by: fltk.Table.Sorted, a: Planet, b: Planet) bool {
-        const x, const y = if (by.descending) .{ b, a } else .{ a, b };
-        return switch (by.column) {
-            0 => std.mem.lessThan(u8, x.name, y.name),
-            1 => x.kilometers < y.kilometers,
-            2 => x.moons < y.moons,
-            else => x.degrees < y.degrees,
-        };
-    }
     const vtable: fltk.Table.Source.VTable = .{ .rows = rows, .cell = cell, .edit = edit };
 };
 
 var planets: Planets = .{};
-
-fn planetsCallback(w: *fltk.Widget, data: ?*anyopaque) void {
-    const t: *fltk.Table = @ptrCast(@alignCast(data.?));
-    if (t.reason != .column) return;
-    std.mem.sort(Planet, &planets.list, t.sorted.?, Planets.less);
-    // The numbers of the rows mean other planets now.
-    _ = t.selectOnly(null);
-    w.redraw();
-}
 
 /// The rows of the second table, with widgets that belong to whatever row is in sight.
 const Downloads = struct {
@@ -91,7 +73,15 @@ const Downloads = struct {
     list: std.ArrayList(File) = .empty,
     text: [40]u8 = undefined,
 
-    const File = struct { number: u32, is_wanted: bool = true, speed: u8 = 1 };
+    const File = struct {
+        number: u32,
+        is_wanted: bool = true,
+        speed: u8 = 1,
+
+        fn done(f: File) u32 {
+            return f.number * 37 % 101;
+        }
+    };
     const count = 1000;
 
     fn from(context: ?*anyopaque) *Downloads {
@@ -103,8 +93,12 @@ const Downloads = struct {
     fn cell(context: *anyopaque, row: usize, i: usize) error{OutOfMemory}!fltk.Table.Cell {
         const d = from(context);
         const file = d.list.items[row];
-        if (i != 1) return .{};
-        return .{ .text = std.fmt.bufPrint(&d.text, "picture{d}.png", .{file.number}) catch unreachable };
+        // What a widget shows is only told for sorting and copying.
+        return .{ .text = switch (i) {
+            1 => std.fmt.bufPrint(&d.text, "picture{d}.png", .{file.number}) catch unreachable,
+            2 => std.fmt.bufPrint(&d.text, "{d}", .{file.done()}) catch unreachable,
+            else => "",
+        } };
     }
     fn create(context: *anyopaque, group: *fltk.Group, i: usize) error{OutOfMemory}!*fltk.Widget {
         switch (i) {
@@ -130,7 +124,7 @@ const Downloads = struct {
         const file = from(context).list.items[row];
         switch (i) {
             0 => _ = w.setState(file.is_wanted),
-            2 => @as(*fltk.ProgressBar, @alignCast(@fieldParentPtr("widget", w))).setValue(@floatFromInt(file.number * 37 % 101)),
+            2 => @as(*fltk.ProgressBar, @alignCast(@fieldParentPtr("widget", w))).setValue(@floatFromInt(file.done())),
             3 => @as(*fltk.Menu, @alignCast(@fieldParentPtr("group", w.asGroup().?))).setValue(file.speed),
             else => {},
         }
@@ -190,14 +184,12 @@ pub fn main(process: std.process.Init) !void {
 
     const first: *fltk.Table = try .create(&window.group, .{}, "");
     try first.setColumns(&.{
-        .{ .label = "Planet", .width = 90, .grow = 1, .color = .rgb(235, 235, 245) },
-        .{ .label = "Diameter", .width = 90, .alignment = .right, .editable = true, .accepts = .integer },
-        .{ .label = "Moons", .width = 70, .alignment = .right, .color = .rgb(230, 245, 230), .text_color = .rgb(0, 90, 0), .editable = true, .accepts = .integer },
-        .{ .label = "Temperature", .width = 100, .alignment = .right, .text_color = .rgb(190, 40, 0), .editable = true, .accepts = .integer },
+        .{ .label = "Planet", .width = 90, .grow = 1, .color = .rgb(235, 235, 245), .sort = .text },
+        .{ .label = "Diameter", .width = 90, .alignment = .right, .editable = true, .accepts = .integer, .sort = .number },
+        .{ .label = "Moons", .width = 70, .alignment = .right, .color = .rgb(230, 245, 230), .text_color = .rgb(0, 90, 0), .editable = true, .accepts = .integer, .sort = .number },
+        .{ .label = "Temperature", .width = 100, .alignment = .right, .text_color = .rgb(190, 40, 0), .editable = true, .accepts = .integer, .sort = .number },
     });
-    first.sorts = true;
     first.rows = 8;
-    first.group.widget.setCallback(planetsCallback, first);
     try first.setSource(.{ .context = &planets, .vtable = &Planets.vtable });
 
     var downloads: Downloads = .{ .table = try .create(&window.group, .{}, "") };
@@ -207,8 +199,8 @@ pub fn main(process: std.process.Init) !void {
     // Those without a width are as wide as their widgets.
     try middle.setColumns(&.{
         .{ .label = "Load", .widgets = true, .alignment = .center },
-        .{ .label = "File", .width = 100, .grow = 1 },
-        .{ .label = "Done", .width = 100, .widgets = true },
+        .{ .label = "File", .width = 100, .grow = 1, .sort = .text },
+        .{ .label = "Done", .width = 100, .widgets = true, .sort = .number },
         .{ .label = "Speed", .widgets = true },
         .{ .label = "", .widgets = true },
     });
@@ -218,10 +210,10 @@ pub fn main(process: std.process.Init) !void {
     var numbers: Numbers = .{};
     const second: *fltk.Table = try .create(&window.group, .{}, "");
     try second.setColumns(&.{
-        .{ .label = "Number", .width = 80, .alignment = .right },
-        .{ .label = "Square", .width = 100, .grow = 1, .alignment = .right },
+        .{ .label = "Number", .width = 80, .alignment = .right, .sort = .number },
+        .{ .label = "Square", .width = 100, .grow = 1, .alignment = .right, .sort = .number },
         .{ .label = "Cube", .width = 140, .grow = 1, .alignment = .right },
-        .{ .label = "Kind", .width = 60, .alignment = .center },
+        .{ .label = "Kind", .width = 60, .alignment = .center, .sort = .text },
     });
     second.multiple = true;
     second.stripe_color = .rgb(240, 244, 250);
@@ -230,7 +222,6 @@ pub fn main(process: std.process.Init) !void {
     try window.group.setLayout(column(&.{ fixed(first), fixed(middle), grow(second) }), .{});
     if (common.isPicture()) {
         _ = middle.selectOnly(1);
-        std.mem.sort(Planet, &planets.list, fltk.Table.Sorted{ .column = 1, .descending = true }, Planets.less);
         first.setSorted(.{ .column = 1, .descending = true });
         for ([_]usize{ 2, 3, 6 }) |row| _ = second.setSelected(row, true);
     }

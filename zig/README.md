@@ -271,6 +271,17 @@ follows from its content and not from its name. Photos are turned upright as the
 data says. GIF and JPEG files that are damaged or cut off show as much as could be read.
 Pictures with more than 40 million pixels are refused. Nine-patches are PNG only.
 
+`Picture` is a widget that shows such a file, smaller if there is less room, and plays a GIF that moves:
+
+```zig
+const picture: *fltk.Picture = try .create(&window.group, .{});
+try picture.setBytes(@embedFile("moving.gif"));
+```
+
+`pause`, `play`, `step` and `restart` control it, and `repeats` says how often if not as the file does. It calls back
+at the end. It reads one frame at a time, so long ones need no more memory, and it only wakes the program while it
+can be seen. Without a widget `fltk.gif.Frames` gives the frames. See examples/moving.zig.
+
 `StateImage` (MultiImage in FLTK 2) shows another symbol while a widget is on, pushed,
 inactive and so on, and `TiledImage` repeats one, as a background for example. Both take
 any symbol, and can be used for `Widget.image` and as a box. See examples/pictures.zig.
@@ -335,8 +346,15 @@ try table.setSource(.{ .context = &data, .vtable = &.{ .rows = rows, .cell = cel
   selection colors.
 - All rows have one height, or the source has a `height` for each; 0 hides a row. Then the table asks for all
   heights when the rows changed. It shows up to 2^30 pixels, which is 67 million rows of 16 pixels.
-- The edges in the header can be dragged. With `sorts` a click on a header sets `sorted` and shows an
-  arrow there. The program then sorts its rows, in the callback for the reason `.column`.
+- The edges in the header can be dragged.
+- A column with a `sort` is sorted by a click on its header, and the other way round by a second one: by `.text`, with
+  "a2" before "a10", by the `.number` in it, such as 1.5 in "1.5 km", or with the `compare` of the source.
+  `setSorted` does it from the program, and with null brings back the order of the source.
+- The table sorts only what it shows. All rows keep their numbers, so `cell`, `edit` and the selection need not know
+  about it. `rowAt` and `placeOfRow` tell where a row is. A change to a cell is only sorted in after `rowsChanged`.
+- Sorting asks for one cell of every row. If the program can do better, such as with a database, set `sorts`:
+  then a click only sets `sorted` and shows the arrow, and the program sorts its rows in the callback for
+  the reason `.column`.
 - One row can be selected, or several with `multiple`: with shift, ctrl, ctrl+A and the paging keys. Ctrl+C copies
   them, with tabs between the cells. `nextSelected` goes through them.
 - The table knows selected rows by their numbers. So call `rowsInserted` or `rowsRemoved` when some
@@ -603,11 +621,11 @@ other programs go away. Set your own handler after `fltk.init` to see them.
 - There are Widget, Group, ScrollGroup, TabGroup, TiledGroup,
   WizardGroup, Window, Button (also as a check, radio, light, highlight, repeat or
   return button), Input (also as an output field or for digits), ValueInput, ValueOutput,
-  ValueSlider, Slider, Scrollbar, Dial, ThumbWheel, Clock, ProgressBar, ComboBox,
+  ValueSlider, Slider, Scrollbar, Dial, ThumbWheel, Clock, Picture, ProgressBar, ComboBox,
   PackedGroup, BarGroup, StatusBar, Browser, Table, TextDisplay (also as an editor), Menu,
   which is a menu bar, a choice, a menu button, a cycle button or a context menu,
   HelpView, FileInput, AnsiWidget, ColorMap, Label, and the choosers above.
-- Images other than PNG, GIF and JPEG, such as BMP and XPM; moving GIFs, which stay at their
+- Images other than PNG, GIF and JPEG, such as BMP and XPM; GIFs that move outside of a `Picture`, as they stay at their
   first frame; and SharedImage.
 - The choosers of the system, such as the one of Windows.
 - Widgets of different heights in rows that come from a `source`, unless the program tells the `height` of

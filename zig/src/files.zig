@@ -112,7 +112,8 @@ pub fn lessThan(a: []const u8, b: []const u8) bool {
     return order(a, b) == .lt;
 }
 
-fn order(a: []const u8, b: []const u8) std.math.Order {
+/// The same for sorting. Only equal if they are the same.
+pub fn order(a: []const u8, b: []const u8) std.math.Order {
     var i: usize = 0;
     var j: usize = 0;
     while (i < a.len and j < b.len) {

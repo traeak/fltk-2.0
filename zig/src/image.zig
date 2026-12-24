@@ -119,6 +119,46 @@ test "GIF pictures" {
     try expectLike("frames.gif", "frames.png", 0);
 }
 
+test "GIF pictures that move" {
+    const gpa = testing.allocator;
+    // Each frame as ImageMagick shows it, one below the other. They leave what was there before in every
+    // way that there is.
+    const wanted = try png.decode(gpa, @embedFile("testdata/moving.png"));
+    defer wanted.deinit(gpa);
+    var frames: gif.Frames = try .init(gpa, @embedFile("testdata/moving.gif"));
+    defer frames.deinit();
+    const size = frames.image.rgba.len;
+    for (0..2) |_| {
+        for ([_]u16{ 5, 0, 7, 3, 300, 2 }, 0..) |delay, i| {
+            errdefer std.debug.print("frame {d}\n", .{i});
+            if (i > 0) try testing.expect(try frames.next());
+            try testing.expectEqual(i, frames.index);
+            try testing.expectEqual(delay, frames.delay);
+            for (0..size / 4) |n| {
+                const a = frames.image.rgba[4 * n ..][0..4];
+                const b = wanted.rgba[i * size + 4 * n ..][0..4];
+                if (a[3] != 0 or b[3] != 0) try testing.expectEqualSlices(u8, b, a);
+            }
+        }
+        try testing.expect(!try frames.next());
+        try testing.expectEqual(2, frames.repeats.?);
+        try frames.restart();
+    }
+}
+
+test "a GIF begins again without what the last frame left" {
+    const gpa = testing.allocator;
+    // Its first frame does not cover all of it.
+    var frames: gif.Frames = try .init(gpa, @embedFile("testdata/frames.gif"));
+    defer frames.deinit();
+    const first = try gpa.dupe(u8, frames.image.rgba);
+    defer gpa.free(first);
+    try testing.expect(try frames.next());
+    try testing.expect(!std.mem.eql(u8, first, frames.image.rgba));
+    try frames.restart();
+    try testing.expectEqualSlices(u8, first, frames.image.rgba);
+}
+
 test "JPEG pictures" {
     // The same picture stored in another way has the same pixels.
     inline for (.{
@@ -164,7 +204,7 @@ test "damaged pictures" {
     const gpa = testing.allocator;
     var prng: std.Random.DefaultPrng = .init(6);
     const random = prng.random();
-    inline for (.{ "interlaced.png", "gray4_interlaced.png", "alpha16_interlaced.png", "plain.gif", "frames.gif", "420.jpg", "restart.jpg", "progressive.jpg", "cmyk.jpg", "plain.png" }) |name| {
+    inline for (.{ "interlaced.png", "gray4_interlaced.png", "alpha16_interlaced.png", "plain.gif", "frames.gif", "moving.gif", "420.jpg", "restart.jpg", "progressive.jpg", "cmyk.jpg", "plain.png" }) |name| {
         const good = @embedFile("testdata/" ++ name);
         for (0..150) |round| {
             const copy = try gpa.dupe(u8, good);
@@ -177,6 +217,11 @@ test "damaged pictures" {
             const image = decode(gpa, part) catch continue;
             try testing.expectEqual(@as(usize, image.width) * image.height * 4, image.rgba.len);
             image.deinit(gpa);
+            if (formatOf(part) != .gif) continue;
+            var frames: gif.Frames = try .init(gpa, part);
+            defer frames.deinit();
+            while (try frames.next()) {}
+            try frames.restart();
         }
     }
 }

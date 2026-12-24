@@ -12,6 +12,7 @@ const Canvas = @import("Canvas.zig");
 const Group = @import("Group.zig");
 const Style = @import("Style.zig");
 const Widget = @import("Widget.zig");
+const Picture = @import("Picture.zig");
 const files = @import("files.zig");
 const label_text = @import("label.zig");
 const images = @import("image.zig");
@@ -126,7 +127,7 @@ fn draw(w: *Widget, c: *Canvas) Error!void {
         try label_text.drawText(c, p.info, .init(r.x, r.bottom() - line, r.w, line), .{ .raw_label = true });
         r.h -= line + 3;
     }
-    if (p.picture) |image| return drawSmall(c, image, r);
+    if (p.picture) |image| return Picture.drawIn(c, image, r);
     c.font = w.style.get(.text_font);
     c.size = w.style.get(.text_size);
     var y = r.y;
@@ -137,56 +138,4 @@ fn draw(w: *Widget, c: *Canvas) Error!void {
         if (y + line > r.bottom()) break;
         try label_text.drawText(c, std.mem.trimEnd(u8, text, "\r"), .init(r.x, y, r.w, line), .{ .raw_label = true, .align_left = true });
     }
-}
-
-/// Never larger than it is.
-fn drawSmall(c: *Canvas, image: images.Image, r: Rectangle) Error!void {
-    const iw: i64 = image.width;
-    const ih: i64 = image.height;
-    if (iw == 0 or ih == 0 or r.w <= 0 or r.h <= 0) return;
-    var w = iw;
-    var h = ih;
-    if (w > r.w) {
-        w = r.w;
-        h = @max(1, @divTrunc(ih * w, iw));
-    }
-    if (h > r.h) {
-        h = r.h;
-        w = @max(1, @divTrunc(iw * h, ih));
-    }
-    const place: Rectangle = .init(r.x + @divTrunc(r.w - @as(i32, @intCast(w)), 2), r.y + @divTrunc(r.h - @as(i32, @intCast(h)), 2), @intCast(w), @intCast(h));
-    // As many pixels as there are, if the picture has them.
-    const d = c.transform(place);
-    if (d.w > iw or d.h > ih) return c.drawImageIn(image.rgba, image.width, place);
-    w = d.w;
-    h = d.h;
-    const small = try app.gpa.alloc([4]u8, @intCast(w * h));
-    defer app.gpa.free(small);
-    for (small, 0..) |*pixel, i| {
-        const x = @mod(@as(i64, @intCast(i)), w);
-        const y = @divTrunc(@as(i64, @intCast(i)), w);
-        pixel.* = average(image, @divTrunc(x * iw, w), @divTrunc(y * ih, h), @divTrunc((x + 1) * iw, w), @divTrunc((y + 1) * ih, h));
-    }
-    c.drawImageIn(std.mem.sliceAsBytes(small), @intCast(w), place);
-}
-
-/// Looks at no more than 4 by 4 places in there.
-fn average(image: images.Image, x0: i64, y0: i64, x1: i64, y1: i64) [4]u8 {
-    const nx = std.math.clamp(x1 - x0, 1, 4);
-    const ny = std.math.clamp(y1 - y0, 1, 4);
-    var sum: [4]u32 = @splat(0);
-    var j: i64 = 0;
-    while (j < ny) : (j += 1) {
-        var i: i64 = 0;
-        while (i < nx) : (i += 1) {
-            const x = x0 + @divTrunc(i * @max(1, x1 - x0), nx);
-            const y = y0 + @divTrunc(j * @max(1, y1 - y0), ny);
-            const s = image.rgba[@intCast(4 * (y * image.width + x))..][0..4];
-            for (0..3) |k| sum[k] += @as(u32, s[k]) * s[3];
-            sum[3] += s[3];
-        }
-    }
-    const a = sum[3];
-    if (a == 0) return @splat(0);
-    return .{ @intCast(sum[0] / a), @intCast(sum[1] / a), @intCast(sum[2] / a), @intCast(a / @as(u32, @intCast(nx * ny))) };
 }
