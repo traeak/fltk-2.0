@@ -43,6 +43,10 @@ surface: Surface = .{},
 restyled: u32 = 0,
 /// Has to be drawn even though no widget changed.
 redraw_area: Rectangle = .{},
+/// See Canvas.drawAgain().
+later: std.ArrayList(Canvas.Later) = .empty,
+/// When the timeout for the first of them is.
+wakes_at: ?i96 = null,
 /// What the backend was told last, or told us.
 system_rect: Rectangle = .{},
 
@@ -268,6 +272,9 @@ fn close(w: *Window) void {
     app.backend.vtable.destroy(app.backend.context, h);
     w.surface.deinit(app.gpa);
     w.redraw_area = .{};
+    w.later.clearAndFree(app.gpa);
+    if (w.wakes_at != null) app.removeTimeout(.{ .function = laterIsNow, .data = w });
+    w.wakes_at = null;
 }
 
 pub fn isShown(w: *const Window) bool {
@@ -416,6 +423,7 @@ fn render(w: *Window) error{OutOfMemory}!void {
     if (!base.damage.any() and w.redraw_area.isEmpty()) return;
     var canvas: Canvas = .init(app.gpa, &w.surface, &app.fonts);
     defer canvas.deinit();
+    canvas.later = &w.later;
     const all = base.damage.all;
     if (base.damage.any()) {
         try base.draw(&canvas);
@@ -429,4 +437,30 @@ fn render(w: *Window) error{OutOfMemory}!void {
         base.damage = .{};
     }
     w.redraw_area = .{};
+    try w.waitForLater();
+}
+
+fn waitForLater(w: *Window) error{OutOfMemory}!void {
+    var first: ?i96 = null;
+    for (w.later.items) |l| first = @min(first orelse l.at, l.at);
+    if (w.wakes_at == first) return;
+    const callback: app.Callback = .{ .function = laterIsNow, .data = w };
+    app.removeTimeout(callback);
+    w.wakes_at = null;
+    if (first) |at| try app.addTimeoutAt(at, callback);
+    w.wakes_at = first;
+}
+
+fn laterIsNow(data: ?*anyopaque) void {
+    const w: *Window = @ptrCast(@alignCast(data.?));
+    w.wakes_at = null;
+    const now = app.now();
+    var i = w.later.items.len;
+    while (0 < i) {
+        i -= 1;
+        if (now < w.later.items[i].at) continue;
+        w.redraw_area = w.redraw_area.merge(w.later.swapRemove(i).area);
+        app.damaged = true;
+    }
+    w.waitForLater() catch |err| app.fail(err);
 }

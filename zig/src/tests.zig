@@ -10286,3 +10286,265 @@ test "a row becomes higher when a part of it is shown" {
     try expectEqual(high, far.rect.h);
     try expect(far.rect.bottom() <= b.area.view.bottom());
 }
+
+const moving_gif = @embedFile("testdata/moving.gif");
+
+/// Those in which something will be drawn again by itself.
+fn windowsWaiting() usize {
+    var n: usize = 0;
+    for (app.windows.items) |w| n += @intFromBool(w.wakes_at != null);
+    return n;
+}
+
+test "a symbol that moves, wherever it is shown" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    var symbol: fltk.ImageSymbol = try .initMoving(moving_gif);
+    defer symbol.deinit(testing.allocator);
+    const m = symbol.moving.?;
+    m.repeats = .forever;
+    const other: *fltk.Window = try .create(60, 40, "other");
+    defer other.destroy();
+    const far: *fltk.Button = try .create(&other.group, .init(4, 4, 40, 30), "");
+    far.widget.image = &symbol.symbol;
+    const window: *fltk.Window = try .create(200, 200, "test");
+    defer window.destroy();
+    const button: *fltk.Button = try .create(&window.group, .init(0, 0, 40, 30), "");
+    button.widget.image = &symbol.symbol;
+    const tiled: fltk.TiledImage = .init(&symbol.symbol);
+    const box: *fltk.Widget = try .create(&window.group, .init(50, 50, 72, 48), "");
+    try box.setStyle(.box, &tiled.symbol);
+    const states: fltk.StateImage = .init(&symbol.symbol, &.{});
+    const browser: *fltk.Browser = try .create(&window.group, .init(0, 110, 200, 80), "");
+    (try browser.add("row")).image = &states.symbol;
+    try expectEqual(0, windowsWaiting());
+    try window.show();
+    try other.show();
+    try app.check();
+    const Do = struct {
+        fn next(moving: *fltk.MovingImage) !void {
+            const old = moving.content.moving.frames.index;
+            while (moving.content.moving.frames.index == old) try app.wait(null);
+            // The other window may be drawn a moment later.
+            try app.check();
+        }
+        /// Everything looks as if it was all drawn just now.
+        fn compare(w: *fltk.Window, picture: *fltk.MovingImage) !void {
+            const at = picture.content.moving.frames.index;
+            const pixels = try testing.allocator.dupe(u32, w.surface.pixels);
+            defer testing.allocator.free(pixels);
+            w.widget().redraw();
+            try w.flush();
+            // Or else it was too slow for this.
+            if (picture.content.moving.frames.index != at) return;
+            try testing.expectEqualSlices(u32, pixels, w.surface.pixels);
+        }
+    };
+    const start = app.now();
+    try Do.next(m);
+    try expect(40 * std.time.ns_per_ms < app.now() - start);
+    for (0..7) |_| {
+        try Do.next(m);
+        try Do.compare(window, m);
+        try Do.compare(other, m);
+    }
+    // One timeout for each window, though there are several places.
+    try app.check();
+    try expectEqual(2, windowsWaiting());
+    // If one is drawn for another reason just when the time is over, all others still follow.
+    while (!m.isDue()) {}
+    const due_at = m.content.moving.frames.index;
+    button.widget.redraw();
+    try window.flush();
+    try expect(m.content.moving.frames.index != due_at);
+    try app.check();
+    try Do.compare(window, m);
+    try Do.compare(other, m);
+    // Only what moves is drawn again.
+    window.surface.pixels[199 * window.surface.width + 45] = 0x123456;
+    try Do.next(m);
+    try expectEqual(0x123456, window.surface.pixels[199 * window.surface.width + 45]);
+
+    // Nothing happens where it cannot be seen.
+    other.hide();
+    box.hide();
+    browser.group.widget.hide();
+    button.widget.resize(.init(0, 500, 40, 30));
+    try app.check();
+    while (0 < windowsWaiting()) try app.wait(null);
+    const stays = m.content.moving.frames.index;
+    window.widget().redraw();
+    try app.check();
+    try expectEqual(0, windowsWaiting());
+    try expectEqual(stays, m.content.moving.frames.index);
+    button.widget.resize(.init(0, 0, 40, 30));
+    window.widget().redraw();
+    try app.check();
+    try expectEqual(1, windowsWaiting());
+    try Do.next(m);
+
+    // One that is destroyed while it waits.
+    const short: *fltk.Window = try .create(60, 40, "short");
+    const third = fltk.Button.create(&short.group, .init(4, 4, 40, 30), "") catch |err| {
+        short.destroy();
+        return err;
+    };
+    third.widget.image = &symbol.symbol;
+    short.show() catch |err| {
+        short.destroy();
+        return err;
+    };
+    try app.check();
+    try expectEqual(2, windowsWaiting());
+    short.destroy();
+    for (0..3) |_| try Do.next(m);
+
+    // At the end it stays there.
+    m.repeats = .{ .times = 0 };
+    try m.restart();
+    while (!m.isAtEnd()) try app.wait(null);
+    try app.check();
+    while (0 < windowsWaiting()) try app.wait(null);
+    try expectEqual(5, m.content.moving.frames.index);
+
+    // On something that is no window it only shows the frame.
+    m.repeats = .forever;
+    try m.restart();
+    var surface: fltk.Surface = .{};
+    defer surface.deinit(testing.allocator);
+    try surface.resize(testing.allocator, 30, 30);
+    var c: fltk.Canvas = .init(testing.allocator, &surface, &app.fonts);
+    defer c.deinit();
+    try symbol.symbol.draw(&c, .init(0, 0, 30, 30));
+    try expect(m.due == null);
+    // The windows may be destroyed while they wait.
+    window.widget().redraw();
+    try app.check();
+    try expectEqual(1, windowsWaiting());
+}
+
+test "a part of a window is drawn again later" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    for ([_]f32{ 1, 1.5, 2 }) |scale| {
+        var surface: fltk.Surface = .{ .scale = scale };
+        defer surface.deinit(testing.allocator);
+        try surface.resize(testing.allocator, fltk.Surface.count(100, scale), fltk.Surface.count(100, scale));
+        var c: fltk.Canvas = .init(testing.allocator, &surface, &app.fonts);
+        defer c.deinit();
+        var later: std.ArrayList(fltk.Canvas.Later) = .empty;
+        defer later.deinit(testing.allocator);
+        try c.drawAgain(.init(0, 0, 9, 9), 5);
+        c.later = &later;
+        try c.pushClip(.init(0, 0, 50, 50));
+        c.translate(10, 20);
+        try c.drawAgain(.init(2, 4, 100, 6), 5);
+        try expectEqual(1, later.items.len);
+        try expectEqual(fltk.Rectangle.init(12, 24, 38, 6), later.items[0].area);
+        try c.drawAgain(.init(60, 0, 9, 9), 5);
+        try c.drawAgain(.init(1, 10, 2, 2), 5);
+        try c.drawAgain(.init(1, 10, 2, 2), 6);
+        try expectEqual(2, later.items.len);
+        try expectEqual(fltk.Rectangle.init(11, 24, 39, 8), later.items[0].area);
+        try expectEqual(6, later.items[1].at);
+    }
+}
+
+test "pictures by name" {
+    const Shared = fltk.SharedImage;
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const plain = @embedFile("testdata/plain.png");
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.png", .data = plain });
+    try tmp.dir.writeFile(io, .{ .sub_path = "bad.png", .data = "nothing" });
+    const root = try std.fs.path.join(testing.allocator, &.{ ".zig-cache", "tmp", &tmp.sub_path });
+    defer testing.allocator.free(root);
+    Shared.directory = root;
+
+    const a: *Shared = try .get("a.png");
+    const width = a.symbol.image.width;
+    // The same file, also with another name for it and after it is gone.
+    try tmp.dir.deleteFile(io, "a.png");
+    try expectEqual(a, try Shared.get("./a.png"));
+    try expectEqual(2, a.users);
+    try testing.expectError(error.FileNotFound, a.reload());
+    try expectEqual(width, a.symbol.image.width);
+    try testing.expectError(error.FileNotFound, Shared.get("none.png"));
+    // Is tried again.
+    try testing.expectError(error.UnknownFormat, Shared.get("bad.png"));
+    try tmp.dir.writeFile(io, .{ .sub_path = "bad.png", .data = plain });
+    (try Shared.get("bad.png")).release();
+
+    // From the program. The bytes only matter the first time.
+    const b: *Shared = try .getBytes("b", plain);
+    try expectEqual(b, try Shared.getBytes("b", "nothing"));
+    try expectEqual(b, try Shared.get("b"));
+    try testing.expectError(error.UnknownFormat, Shared.getBytes("c", "nothing"));
+    try b.reload();
+    b.release();
+    b.release();
+    b.release();
+    var buffer: [10]u8 = undefined;
+    for (0..100) |i| _ = try Shared.getBytes(try std.fmt.bufPrint(&buffer, "n{d}", .{i}), plain);
+    try expectEqual(a, try Shared.get("a.png"));
+
+    // All who show it see another content.
+    const window: *fltk.Window = try .create(100, 100, "test");
+    defer window.destroy();
+    const button: *fltk.Button = try .create(&window.group, .{}, "");
+    button.widget.image = &a.symbol.symbol;
+    try window.group.setLayout(layout.column(&.{layout.fixed(button)}), .{ .border = 0 });
+    try window.show();
+    try app.check();
+    const before = button.widget.rect.h;
+    a.symbol.moving.?.repeats = .forever;
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.png", .data = moving_gif });
+    try a.reload();
+    try app.check();
+    try expectEqual(24, a.symbol.image.width);
+    try expect(a.symbol.moving.?.repeats == .forever);
+    try expect(button.widget.rect.h != before);
+    try expectEqual(1, windowsWaiting());
+
+    // With the same size only the picture is another one.
+    const measured = app.restyled;
+    try a.reload();
+    try expectEqual(measured, app.restyled);
+    try app.check();
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.png", .data = plain });
+    try a.reload();
+    try expect(measured != app.restyled);
+    try app.check();
+    try expectEqual(before, button.widget.rect.h);
+
+    // Unused ones stay while there is room, and the one that was used last the longest.
+    for ([_][]const u8{ "n0", "n1", "n2" }) |name| {
+        const n: *Shared = try .getBytes(name, "nothing");
+        n.release();
+        n.release();
+    }
+    (try Shared.getBytes("n0", "nothing")).release();
+    const n0: *Shared = try .getBytes("n0", "nothing");
+    n0.release();
+    Shared.freeUnused(n0.symbol.image.rgba.len + 200);
+    try expectEqual(n0, try Shared.getBytes("n0", "nothing"));
+    n0.release();
+    try testing.expectError(error.UnknownFormat, Shared.getBytes("n1", "nothing"));
+    try testing.expectError(error.UnknownFormat, Shared.getBytes("n2", "nothing"));
+    try testing.expectError(error.UnknownFormat, Shared.getBytes("b", "nothing"));
+    // Those in use stay in any case.
+    Shared.freeUnused(0);
+    try testing.expectError(error.UnknownFormat, Shared.getBytes("n0", "nothing"));
+    try expectEqual(width, a.symbol.image.width);
+    _ = try Shared.getBytes("n3", "nothing");
+    // With no room at all they are gone at once.
+    Shared.most_unused = 0;
+    (try Shared.getBytes("last", plain)).release();
+    try testing.expectError(error.UnknownFormat, Shared.getBytes("last", "nothing"));
+}

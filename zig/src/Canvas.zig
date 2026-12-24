@@ -48,12 +48,18 @@ line_width: f32 = 0,
 /// Leaves out the line below the shortcut letter in labels.
 hide_shortcuts: bool = false,
 
+/// Of the window that is drawn, see drawAgain().
+later: ?*std.ArrayList(Later) = null,
+
 /// Already transformed.
 points: std.ArrayList(Point) = .empty,
 /// Where in `points` each finished part of the path ends.
 ends: std.ArrayList(usize) = .empty,
 raster: Raster = .{},
 coverage: std.ArrayList(u8) = .empty,
+
+/// A part of a window, in units, and when it has to be drawn again.
+pub const Later = struct { area: Rectangle, at: i96 };
 
 pub const Matrix = struct {
     a: f32 = 1,
@@ -152,6 +158,27 @@ pub fn popClip(c: *Canvas) void {
 }
 pub fn isVisible(c: *const Canvas, r: Rectangle) bool {
     return !c.clip.intersect(c.transform(r)).isEmpty();
+}
+
+/// For what changes with time, such as a moving picture: what can be seen of the rectangle now is drawn
+/// again at that time of app.now(), with all that is behind and above it. As only drawing asks for this, it ends
+/// when the rectangle cannot be seen anymore. Does nothing if this is no window.
+pub fn drawAgain(c: *Canvas, r: Rectangle, at: i96) Error!void {
+    const list = c.later orelse return;
+    const v = c.transform(r).intersect(c.clip);
+    if (v.isEmpty()) return;
+    const left = c.unitsBelow(v.x);
+    const top = c.unitsBelow(v.y);
+    const area: Rectangle = .init(left, top, -c.unitsBelow(-v.right()) - left, -c.unitsBelow(-v.bottom()) - top);
+    for (list.items) |*l| if (l.at == at) {
+        l.area = l.area.merge(area);
+        return;
+    };
+    try list.append(c.gpa, .{ .area = area, .at = at });
+}
+
+fn unitsBelow(c: *const Canvas, pixels: i32) i32 {
+    return @intFromFloat(@floor(@as(f32, @floatFromInt(pixels)) / c.density));
 }
 
 // Style

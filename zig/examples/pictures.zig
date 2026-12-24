@@ -3,7 +3,7 @@
 // Licensed under the FLTK Library License (GNU LGPL v2 with exceptions);
 // see COPYING at the top of the repository.
 
-//! Pictures that depend on the state of a widget, a tiled background, labels that
+//! Pictures that depend on the state of a widget, one that moves, a tiled background, labels that
 //! belong to another widget, and the color map. The right mouse button opens a menu
 //! with a title.
 
@@ -91,6 +91,13 @@ pub fn main(process: std.process.Init) !void {
     const g = &window.group;
     try g.widget.setStyle(.box, &background.symbol);
 
+    // Every widget that asks for this name gets the same one, which is read once.
+    const ball: *fltk.SharedImage = try .getBytes("moving.gif", @embedFile("moving.gif"));
+    // Its 120 pixels are shown as 32.
+    ball.symbol.density = 3.75;
+    const moving: *fltk.Button = try .create(g, .{}, "");
+    moving.widget.image = &ball.symbol.symbol;
+
     var lamps: [3]*fltk.Button = undefined;
     for (&lamps, 0..) |*l, i| {
         l.* = try .create(g, .{}, "");
@@ -123,7 +130,7 @@ pub fn main(process: std.process.Init) !void {
 
     try g.setLayout(stack(&.{ fixed(row(&.{
         grow(column(&.{
-            fixed(row(&.{ fixed(lamps[0]), fixed(lamps[1]), fixed(lamps[2]), grow(space) })),
+            fixed(row(&.{ fixed(lamps[0]), fixed(lamps[1]), fixed(lamps[2]), fixed(moving), grow(space) })),
             fixed(row(&.{ fixed(check), fixed(agree), grow(space) })),
             fixed(row(&.{ fixed(name_label), grow(name) })),
             grow(space),

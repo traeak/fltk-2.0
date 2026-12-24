@@ -15,6 +15,7 @@ const Event = event.Event;
 const Widget = @import("Widget.zig");
 const Window = @import("Window.zig");
 const Popup = @import("Popup.zig");
+const SharedImage = @import("SharedImage.zig");
 const Tooltip = @import("Tooltip.zig");
 const Fonts = @import("fonts.zig").Fonts;
 const Rectangle = @import("geometry.zig").Rectangle;
@@ -177,6 +178,7 @@ pub fn deinit() void {
     Tooltip.deinit();
     std.debug.assert(windows.items.len == 0);
     windows.deinit(gpa);
+    SharedImage.deinit();
     timeouts.deinit(gpa);
     checks.deinit(gpa);
     idle.deinit(gpa);
@@ -399,6 +401,11 @@ fn toNs(seconds: f64) i96 {
 /// Calls back once.
 pub fn addTimeout(seconds: f64, callback: Callback) error{OutOfMemory}!void {
     try insertTimeout(now() + toNs(seconds), callback);
+}
+
+/// The same at a time of now().
+pub fn addTimeoutAt(deadline: i96, callback: Callback) error{OutOfMemory}!void {
+    try insertTimeout(deadline, callback);
 }
 
 /// From within a timeout: counts from when that was due, so that repeating

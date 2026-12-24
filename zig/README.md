@@ -283,6 +283,24 @@ at the end. It reads one frame at a time, so long ones need no more memory, and 
 can be seen. HelpView and the preview of the file chooser play them, too. For widgets of your own `fltk.MovingImage` knows the
 frames and when they are due. See examples/moving.zig.
 
+Any other widget can have a moving picture as its `image` or box. `ImageSymbol.init` stays at the first frame, and
+`ImageSymbol.initMoving` moves, also inside of a `StateImage` or `TiledImage` and in the rows of a `Browser`. All places that
+show the same symbol show the same frame. Symbols of your own that change with time call `Canvas.drawAgain` when they are drawn.
+
+`SharedImage` has pictures by name, so that a file is read once however many widgets show it:
+
+```zig
+fltk.SharedImage.directory = "/usr/share/myprogram"; // For names that do not begin at the root.
+const logo: *fltk.SharedImage = try .get("logo.png");
+button.widget.image = &logo.symbol.symbol;
+...
+logo.release(); // After the button is gone.
+```
+
+`getBytes` gives a picture from `@embedFile` a name. `reload` reads a file again for all who show it. Those that nobody
+uses are kept up to 32 MB (`most_unused`). Unlike in FLTK 2 a picture that is in use is never dropped to save memory.
+HelpView and the choosers read their pictures by themselves.
+
 `StateImage` (MultiImage in FLTK 2) shows another symbol while a widget is on, pushed,
 inactive and so on, and `TiledImage` repeats one, as a background for example. Both take
 any symbol, and can be used for `Widget.image` and as a box. See examples/pictures.zig.
@@ -644,8 +662,7 @@ other programs go away. Set your own handler after `fltk.init` to see them.
   PackedGroup, BarGroup, StatusBar, Browser, Table, TextDisplay (also as an editor), Menu,
   which is a menu bar, a choice, a menu button, a cycle button or a context menu,
   HelpView, FileInput, AnsiWidget, ColorMap, Label, and the choosers above.
-- Images other than PNG, GIF and JPEG, such as BMP and XPM; GIFs that move in an `ImageSymbol`, where they stay at
-  their first frame; and SharedImage.
+- Images other than PNG, GIF and JPEG, such as BMP and XPM.
 - The choosers of the system, such as the one of Windows.
 - With the X11 backend, copying or dragging more than the X server takes in one request (it depends on the server,
   often 16 MB) to other programs. Pasting and dropping has no such limit.

@@ -5,7 +5,7 @@
 
 //! A picture from a file and when its next frame is due, if it has several. For widgets that show some: they
 //! ask untilNext() whenever they draw it, so that nothing happens while it cannot be seen. Picture
-//! is such a widget.
+//! is such a widget. An ImageSymbol does it without one.
 
 const std = @import("std");
 const app = @import("app.zig");

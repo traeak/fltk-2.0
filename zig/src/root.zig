@@ -74,6 +74,8 @@ pub const boxes = @import("boxes.zig");
 pub const NinePatch = @import("nine_patch.zig").NinePatch;
 pub const NinePatchBox = @import("nine_patch.zig").NinePatchBox;
 pub const ImageSymbol = @import("ImageSymbol.zig");
+/// Pictures by name, each of them read only once.
+pub const SharedImage = @import("SharedImage.zig");
 pub const StateImage = @import("StateImage.zig");
 pub const TiledImage = @import("TiledImage.zig");
 pub const bidi = @import("bidi.zig");
