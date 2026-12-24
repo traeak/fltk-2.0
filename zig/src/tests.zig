@@ -8204,6 +8204,131 @@ test "putting the rows of a tree elsewhere" {
     try expectText("0e 0a 0q 1c 1d 0b 0p ", try labelsOf(b, &buffer));
 }
 
+test "moving rows with the keyboard" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(440, 300, "test");
+    defer window.destroy();
+    const b: *fltk.Browser = try .create(&window.group, .init(0, 0, 200, 90), "");
+    b.row_height = 20;
+    for ([_][]const u8{ "p/a", "p/b", "c", "d", "e" }) |path| _ = try b.add(path);
+    try window.show();
+    try s.headless.post(window, .focus_in);
+    try app.check();
+    try expect(b.group.widget.takeFocus());
+    const alt: fltk.event.Modifiers = .{ .alt = true };
+    var buffer: [200]u8 = undefined;
+    _ = try b.selectOnly(.init(&.{3}));
+    // Only if the program wants it.
+    try hold(&s, window, .up, alt);
+    try expectText("0p 0c 0d 0e ", try labelsOf(b, &buffer));
+    b.moving = .own_rows;
+    const Step = struct { fltk.event.Key, []const u8 };
+    for ([_]Step{
+        .{ .up, "0p 0c 0e 0d " },
+        .{ .up, "0p 0e 0c 0d " },
+        // Into the one before it, which opens.
+        .{ .right, "0p 1a 1b 1e 0c 0d " },
+        .{ .right, "0p 1a 1b 1e 0c 0d " },
+        .{ .up, "0p 1a 1e 1b 0c 0d " },
+        .{ .up, "0p 1e 1a 1b 0c 0d " },
+        .{ .up, "0p 1e 1a 1b 0c 0d " },
+        .{ .down, "0p 1a 1e 1b 0c 0d " },
+        .{ .left, "0p 1a 1b 0e 0c 0d " },
+        .{ .left, "0p 1a 1b 0e 0c 0d " },
+        .{ .down, "0p 1a 1b 0c 0e 0d " },
+        .{ .down, "0p 1a 1b 0c 0d 0e " },
+        .{ .down, "0p 1a 1b 0c 0d 0e " },
+    }, 0..) |step, i| {
+        errdefer std.debug.print("step {d}\n", .{i});
+        if (i == 0) _ = b.setCurrent(.init(&.{3}));
+        try hold(&s, window, step[0], alt);
+        try expectText(step[1], try labelsOf(b, &buffer));
+        try expectText("e", try currentLabel(b));
+        try expect(b.group.widget.isFocused());
+    }
+    // It can be seen.
+    try expect(100 + 20 - b.area.view.h <= b.area.y);
+    // From right to left the other key goes in.
+    app.setRightToLeft(true);
+    for (0..2) |_| try hold(&s, window, .up, alt);
+    try hold(&s, window, .left, alt);
+    try expectText("0p 1a 1b 1e 0c 0d ", try labelsOf(b, &buffer));
+    app.setRightToLeft(false);
+    // Several are brought together.
+    b.multiple = true;
+    _ = try b.selectOnly(.init(&.{ 0, 1 }));
+    _ = try b.setSelected(.init(&.{2}), true);
+    try hold(&s, window, .up, alt);
+    try expectText("0p 1b 1d 1a 1e 0c ", try labelsOf(b, &buffer));
+
+    // Also what a program moves by itself comes into view.
+    const Far = struct {
+        fn move(_: ?*anyopaque, browser: *fltk.Browser, _: fltk.Browser.Mark) !void {
+            browser.setCurrent(.init(&.{1}));
+        }
+    };
+    b.multiple = false;
+    _ = try b.selectOnly(.init(&.{ 0, 1 }));
+    b.moving = .{ .move = Far.move };
+    b.area.scrollTo(0, 0);
+    try app.check();
+    try expectEqual(0, b.area.y);
+    try hold(&s, window, .up, alt);
+    try expectEqual(120 - b.area.view.h, b.area.y);
+
+    var orders: Orders = .{};
+    defer orders.list.deinit(testing.allocator);
+    try orders.start(&window.group, .init(0, 100, 440, 100), 20);
+    const t = orders.table;
+    t.row_height = 24;
+    const Own = struct {
+        fn move(context: *anyopaque, table: *fltk.Table, to: usize) !void {
+            try table.moveSelected(Orders.Order, Orders.from(context).list.items, to);
+        }
+    };
+    try app.check();
+    try expect(t.group.widget.takeFocus());
+    _ = t.selectOnly(1);
+    try hold(&s, window, .down, alt);
+    try expectEqual(1, orders.list.items[1].number);
+    t.moving = .{ .context = &orders, .move = Own.move };
+    try hold(&s, window, .down, alt);
+    try expectEqual(1, orders.list.items[2].number);
+    for (0..3) |_| try hold(&s, window, .up, alt);
+    try expectEqual(1, orders.list.items[0].number);
+    try expectEqual(0, orders.list.items[1].number);
+    for (0..25) |_| try hold(&s, window, .down, alt);
+    // The table keeps the key at the end, so that nothing else gets it.
+    app.current.key = .down;
+    app.current.modifiers = alt;
+    try expect(t.group.widget.handle(.key));
+    try expectEqual(1, orders.list.items[19].number);
+    try expectEqual(19, t.current.?);
+    try expectEqual(t.area.content.h - t.area.view.h, t.area.y);
+    // Alone these keys still only go from row to row.
+    try hold(&s, window, .up, .{});
+    try expectEqual(18, t.current.?);
+    try expectEqual(1, orders.list.items[19].number);
+    t.setSorted(.{ .column = 0 });
+    try app.check();
+    const number = orders.list.items[5].number;
+    _ = t.selectOnly(5);
+    try hold(&s, window, .down, alt);
+    try expectEqual(number, orders.list.items[5].number);
+    t.setSorted(null);
+    t.multiple = true;
+    try t.rowsChanged();
+    try app.check();
+    _ = t.selectOnly(3);
+    _ = t.setSelected(5, true);
+    const numbers = [_]u32{ orders.list.items[3].number, orders.list.items[5].number };
+    try hold(&s, window, .down, alt);
+    try expect(t.isSelected(5) and t.isSelected(6) and !t.isSelected(3));
+    for (numbers, orders.list.items[5..7]) |wanted, order| try expectEqual(wanted, order.number);
+}
+
 test "putting the rows of a table elsewhere" {
     var s: Setup = undefined;
     try s.start();

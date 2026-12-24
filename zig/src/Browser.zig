@@ -124,6 +124,7 @@ dragging: ?Dragging = null,
 /// If set the user can put the selected rows elsewhere in the browser with the mouse, also into other
 /// parents. A line or a frame shows where. As with `dragging` a row must be selected before that if there is
 /// `multiple`. The escape key ends it. If there is `dragging`, too, that begins when the mouse leaves the browser.
+/// Alt with the arrow keys moves them, too: left out of their parent, and right into the one before them.
 moving: ?Moving = null,
 /// Lines between the rows of a tree.
 shows_lines: bool = true,
@@ -1179,12 +1180,7 @@ fn dragged(b: *Browser) Error!void {
     if (b.push == .hold) {
         if (app.current.is_click or b.current == null) return;
         b.push = .select;
-        b.moved_count = 0;
-        if (b.moving != null) {
-            var it = try b.nextMoved(null);
-            while (it) |m| : (it = try b.nextMoved(m)) b.moved_count += 1;
-        }
-        if (0 < b.moved_count) b.push = .move else if (b.dragOut()) return;
+        if (b.moving != null and try b.countMoved() != null) b.push = .move else if (b.dragOut()) return;
     }
     if (b.push == .move) return b.moveOn();
     if (b.push == .stopped) return;
@@ -1266,10 +1262,27 @@ fn landingAtMouse(b: *Browser) Error!?Landing {
             }
         }
     }
-    if (try b.isInSelected(&l.to)) return null;
+    return if (try b.canMoveTo(l.to)) l else null;
+}
+
+/// Sets moved_count, and returns the first and the last of them.
+fn countMoved(b: *Browser) Error!?[2]Mark {
+    const first_one = try b.nextMoved(null) orelse return null;
+    var last_one = first_one;
+    b.moved_count = 1;
+    while (try b.nextMoved(last_one)) |m| {
+        last_one = m;
+        b.moved_count += 1;
+    }
+    return .{ first_one, last_one };
+}
+
+/// Not into themselves, nor where the program does not want them. Also false if they would stay as they are.
+fn canMoveTo(b: *Browser, to: Mark) Error!bool {
+    if (try b.isInSelected(&to)) return false;
     // Between the selected ones, if these are all.
-    const n = rows.children(l.to.path()[0..l.to.level]) orelse 0;
-    var sibling = l.to;
+    const n = b.rowsOf().children(to.path()[0..to.level]) orelse 0;
+    var sibling = to;
     const index = &sibling.indexes[sibling.level];
     var together: usize = 0;
     while (0 < index.*) {
@@ -1277,11 +1290,52 @@ fn landingAtMouse(b: *Browser) Error!?Landing {
         if (!try b.isSelected(sibling)) break;
         together += 1;
     }
-    index.* = l.to.indexes[l.to.level];
+    index.* = to.indexes[to.level];
     while (index.* < n and try b.isSelected(sibling)) : (index.* += 1) together += 1;
-    if (together == b.moved_count) return null;
-    if (b.moving.?.accepts) |accepts| if (!accepts(b.moving.?.context, b, l.to)) return null;
-    return l;
+    if (together == b.moved_count) return false;
+    const accepts = b.moving.?.accepts orelse return true;
+    return accepts(b.moving.?.context, b, to);
+}
+
+/// Up and down past the next one in the same parent. Left is out of the parent and behind it, and right
+/// into the parent before them.
+fn moveByKey(b: *Browser, key: @import("event.zig").Key) Error!bool {
+    const moving = b.moving orelse return false;
+    const first_one, const last_one = try b.countMoved() orelse return false;
+    const rows = b.rowsOf();
+    var to = if (key == .down) last_one else first_one;
+    const index = &to.indexes[to.level];
+    const n = rows.children(to.path()[0..to.level]) orelse 0;
+    switch (key) {
+        .up, .right => {
+            // Not to those that are hidden.
+            while (0 < index.*) {
+                index.* -= 1;
+                if (0 < (try rows.row(to.path())).height) break;
+            } else if (key == .right) return true;
+            if (key == .right) {
+                if (walk.max_depth <= to.level + 1) return true;
+                const inside = rows.children(to.path()) orelse return true;
+                to.level += 1;
+                to.indexes[to.level] = @intCast(inside);
+            }
+        },
+        .down => {
+            index.* += 1;
+            while (index.* < n and (try rows.row(to.path())).height <= 0) index.* += 1;
+            if (index.* < n) index.* += 1;
+        },
+        else => {
+            if (to.level == 0) return true;
+            to.level -= 1;
+            to.indexes[to.level] += 1;
+        },
+    }
+    // At the end they stay there, instead of moving the focus to other widgets.
+    if (!try b.canMoveTo(to)) return true;
+    moving.move(moving.context, b, to) catch |err| app.fail(err);
+    if (b.current) |m| if (b.exists(&m)) try b.reveal(m);
+    return true;
 }
 
 fn released(b: *Browser) Error!void {
@@ -1364,6 +1418,10 @@ fn handleKey(b: *Browser) Error!bool {
         b.tell(.activated);
         return true;
     }
+    if (m.alt and !m.ctrl and !m.meta and !m.shift) switch (key) {
+        .up, .down, .left, .right => return b.moveByKey(app.readingKey()),
+        else => {},
+    };
     if (m.alt or m.meta) return false;
     const page = @max(1, b.area.view.h - @as(i32, @intFromFloat(b.area.vertical_bar.slider.number.line())));
     // The y of the current one is only right if there were no changes.

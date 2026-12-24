@@ -658,6 +658,8 @@ fn move(_: *anyopaque, table: *fltk.Table, to: usize) fltk.app.Error!void {
   the others were still there. Then call `rowsChanged` and `setCurrent`. `accepts` can refuse places in any browser.
 - In a tree the middle of a parent puts rows into it, and a frame shows that. Below the last row of a parent, the mouse farther
   to the outside puts them after the parent.
+- Alt with the up and down keys moves the selected rows, too. In a tree, alt with the left key takes them out of their parent,
+  and with the right key puts them into the one before them.
 - With `multiple` a row must be selected before it can be moved.
 - Rows of a table stay where they are while `sorted` is set.
 - With both `moving` and `dragging`, the rows are dragged when the mouse leaves the widget.

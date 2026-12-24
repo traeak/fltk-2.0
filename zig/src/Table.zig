@@ -182,7 +182,7 @@ multiple: bool = false,
 dragging: ?Dragging = null,
 /// If set the user can put the selected rows elsewhere in the table with the mouse, and a line shows where. As
 /// with `dragging` a row must be selected before that if there is `multiple`. The escape key ends it. If there
-/// is `dragging`, too, that begins when the mouse leaves the table. Rows cannot be moved while "sorted" is set.
+/// is `dragging`, too, that begins when the mouse leaves the table. Alt with the up and down keys moves them, too. Rows cannot be moved while "sorted" is set.
 moving: ?Moving = null,
 /// Behind every second row.
 stripe_color: ?Color = null,
@@ -1642,12 +1642,39 @@ fn landingAtMouse(t: *const Table) @FieldType(Table, "landing") {
         to = m.indexes[0] + @as(usize, @intFromBool(after));
         line = if (after) m.y + h else m.y;
     }
+    return if (t.changesOrder(to)) .{ .to = to, .y = line } else null;
+}
+
+/// False if this is between the selected rows, or beside them, and these are all.
+fn changesOrder(t: *const Table, to: usize) bool {
     var first = to;
     while (0 < first and t.isSelected(first - 1)) first -= 1;
     var end = to;
     while (end < t.count and t.isSelected(end)) end += 1;
-    if (end - first == if (t.multiple) t.selection.count() else 1) return null;
-    return .{ .to = to, .y = line };
+    return end - first != if (t.multiple) t.selection.count() else 1;
+}
+
+/// Past the row before or after them. This also brings together those that are not.
+fn moveByKey(t: *Table, back: bool) app.Error!bool {
+    const moving = t.moving orelse return false;
+    if (t.sorted != null) return false;
+    const first = t.nextSelected(0) orelse return false;
+    var to = first;
+    if (back) {
+        while (0 < to) {
+            to -= 1;
+            if (0 < t.heightOf(to)) break;
+        }
+    } else {
+        while (t.nextSelected(to)) |row| to = row + 1;
+        while (to < t.count and t.heightOf(to) == 0) to += 1;
+        to = @min(to + 1, t.count);
+    }
+    // At the end they stay there, instead of moving the focus to other widgets.
+    if (!t.changesOrder(to)) return true;
+    try moving.move(moving.context, t, to);
+    if (t.current) |row| t.reveal(row);
+    return true;
 }
 
 fn handleKey(t: *Table) app.Error!bool {
@@ -1691,6 +1718,7 @@ fn handleKey(t: *Table) app.Error!bool {
         t.tell(.activated);
         return true;
     }
+    if (m.alt and !m.ctrl and !m.meta and !m.shift and (key == .up or key == .down)) return t.moveByKey(key == .up);
     if (m.alt or m.meta) return false;
     if (focused) |place| switch (key) {
         .escape => {
