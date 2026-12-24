@@ -5515,6 +5515,111 @@ const FileTarget = struct {
     }
 };
 
+test "dragging rows out of the file chooser" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    var x: Fixture = try .init();
+    defer x.deinit();
+    for ([_]fltk.FileChooser.Kind{ .open, .open_many }) |kind| {
+        const window: *fltk.Window = try .create(0, 0, "test");
+        defer window.destroy();
+        const f: *fltk.FileChooser = try .create(&window.group, .{}, .{ .kind = kind, .directory = x.path });
+        f.group.widget.setCallback(countCall, null);
+        var target: FileTarget = .{ .widget = .{ .vtable = &FileTarget.vtable, .rect = .{} } };
+        try window.group.add(&target.widget);
+        try window.group.setLayout(fltk.layout.column(&.{ grow(f), fixed(&target.widget) }), .{});
+        try window.show();
+        try s.headless.post(window, .focus_in);
+        try app.check();
+        calls = 0;
+        const to = [2]i32{ target.widget.rect.x + 5, target.widget.rect.y + 5 };
+        const a10 = try std.fs.path.join(testing.allocator, &.{ x.path, "a10.txt" });
+        defer testing.allocator.free(a10);
+        const third = rowPlace(f, 3);
+        if (kind == .open) {
+            // Dragging selects the row, and only this one goes along, also a directory.
+            try carry(&s, window, third, to, .{});
+            try expectEqual(1, target.count);
+            try expectText(a10, target.last[0..target.len]);
+            try expectText("a10.txt", f.name.text());
+            try carry(&s, window, rowPlace(f, 0), to, .{});
+            try expectEqual(1, target.count);
+            try expect(std.mem.endsWith(u8, target.last[0..target.len], "other"));
+        } else {
+            // One that is not selected only selects, up to the last one there.
+            try carry(&s, window, rowPlace(f, 2), third, .{});
+            try expectEqual(2, selectedRows(f));
+            try expectEqual(0, target.count);
+            // Now both can be dragged, and stay selected.
+            try carry(&s, window, third, to, .{});
+            try expectEqual(2, target.count);
+            try expectText(a10, target.last[0..target.len]);
+            try expectEqual(2, selectedRows(f));
+            // A click without moving is for this one alone.
+            try clickRow(&s, window, f, 3, .{});
+            try expectEqual(1, selectedRows(f));
+            try expectText("a10.txt", f.name.text());
+            // With ctrl it still selects.
+            try carry(&s, window, rowPlace(f, 2), rowPlace(f, 2), .{});
+            try single(&s, window, third[0], third[1], ctrl);
+            try expectEqual(2, selectedRows(f));
+        }
+        // The chooser does not take its own files.
+        target.dragged = null;
+        const directory = try testing.allocator.dupe(u8, f.directory);
+        defer testing.allocator.free(directory);
+        try clickRow(&s, window, f, 0, .{});
+        try carry(&s, window, rowPlace(f, 0), .{ third[0], third[1] + 60 }, .{});
+        try expectText(directory, f.directory);
+        try expectEqual(null, target.dragged);
+        try expectEqual(0, calls);
+        // A double click works as before.
+        app.current.is_click = false;
+        const first = rowPlace(f, 2);
+        for (0..2) |_| try s.headless.click(window, first[0], first[1]);
+        try app.check();
+        try expectEqual(1, calls);
+        try expectEqual(.accepted, f.outcome);
+    }
+}
+
+test "a row that is dragged with a callback at the release" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(200, 200, "test");
+    defer window.destroy();
+    const b: *fltk.Browser = try .create(&window.group, .init(0, 0, 200, 100), "");
+    b.row_height = 20;
+    for ([_][]const u8{ "a", "b", "c" }) |path| _ = try b.add(path);
+    b.group.widget.when = .{ .release = true };
+    b.group.widget.setCallback(countCall, null);
+    const field: *fltk.Input = try .create(&window.group, .init(0, 120, 200, 24), "");
+    const Own = struct {
+        fn start(context: *anyopaque, from: *fltk.Browser) !bool {
+            const has: *bool = @ptrCast(@alignCast(context));
+            if (!has.*) return false;
+            try app.startDrag(&from.group.widget, (try from.currentItem()).?.label);
+            return true;
+        }
+    };
+    var has = true;
+    b.dragging = .{ .context = &has, .start = Own.start };
+    try window.show();
+    try app.check();
+    calls = 0;
+    try carry(&s, window, .{ 50, 30 }, .{ 50, 130 }, .{});
+    try expectText("b", field.text());
+    try expectEqual(1, calls);
+    // With nothing to drag it goes on selecting.
+    has = false;
+    try carry(&s, window, .{ 50, 30 }, .{ 50, 50 }, .{});
+    try expectText("c", try currentLabel(b));
+    try expectText("b", field.text());
+    try expectEqual(2, calls);
+}
+
 test "dragging files out of a widget" {
     var s: Setup = undefined;
     try s.start();

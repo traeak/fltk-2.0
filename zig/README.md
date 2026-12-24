@@ -630,7 +630,12 @@ FLTK 2. To drag something else out, call `app.startDrag(widget, text)` for `.dra
 
 `app.startDragFiles(widget, paths)` does the same for files and directories. Other programs
 get their addresses, and are only asked to copy them; those that want text get the paths.
-A `FilePreview` does this with its file, also the one in the file chooser.
+A `FilePreview` does this with its file, also the one in the file chooser, and so do the rows
+of the chooser. Where several files can be selected, those are dragged together.
+
+For the rows of a program's own `Browser` set `browser.dragging`. Its function calls one of the two above
+for what is selected. With `browser.multiple` a row must be selected before it can be dragged, as dragging
+over others selects them.
 
 With SDL 3 nothing can be dragged out of the program, as SDL has no way to do that, and:
 
@@ -700,7 +705,7 @@ other programs go away. Set your own handler after `fltk.init` to see them.
 - The choosers of the system, such as the one of Windows.
 - With the X11 backend, copying or dragging more than the X server takes in one request (it depends on the server,
   often 16 MB) to other programs. Pasting and dropping has no such limit.
-- Dragging pictures out that are not files, dragging the rows of the file chooser, and dragging to windows
+- Dragging pictures out that are not files, dragging the rows of a Table, and dragging to windows
   that only have an XdndProxy, such as some desktops.
 - Letters that change with their neighbors in the scripts that are not in the list above, such as Khmer, Burmese,
   Sinhala and Tibetan, whose characters are drawn one by one; forms that a font has for one language only;

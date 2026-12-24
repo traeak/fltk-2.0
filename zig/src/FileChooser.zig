@@ -240,6 +240,7 @@ pub fn create(parent: *Group, rect: Rectangle, options: Options) Error!*FileChoo
     f.list.group.widget.setCallback(listChanged, f);
     try f.pattern_row.init(f.list.items);
     f.list.source = .{ .context = f, .vtable = &source_vtable, .flat = true };
+    f.list.dragging = .{ .context = f, .start = dragRows };
     const text_size: i32 = @intFromFloat(f.list.group.widget.style.get(.text_size));
     f.list.row_height = @max(FileIcon.size + 2, text_size + 6);
     try f.list.setColumns(&.{
@@ -327,7 +328,10 @@ fn handle(w: *Widget, e: Event) bool {
     }
     switch (e) {
         // It is already there if it is from here. A directory would be opened.
-        .dnd_drag => if (app.current.dragged != .text and app.current.dragged_from != &f.preview.widget) return true,
+        .dnd_drag => {
+            const from = app.current.dragged_from;
+            if (app.current.dragged != .text and from != &f.preview.widget and from != &f.list.group.widget) return true;
+        },
         .dnd_drop => {
             if (app.current.files.len == 0) return false;
             f.showDropped(app.current.files[0]) catch |err| app.fail(err);
@@ -803,6 +807,26 @@ fn listChanged(_: *Widget, data: ?*anyopaque) void {
         },
         .opened => {},
     }
+}
+
+/// To other programs, or other widgets of this one.
+fn dragRows(context: *anyopaque, b: *Browser) app.Error!bool {
+    const f = of(context);
+    var arena: std.heap.ArenaAllocator = .init(app.gpa);
+    defer arena.deinit();
+    var all: std.ArrayList([]const u8) = .empty;
+    const current = f.currentRow();
+    for (f.rows) |*r| if (if (b.multiple) r.selected else r == current) {
+        const path = try std.fs.path.join(arena.allocator(), &.{ f.directory, r.entry.name });
+        // Not devices, and what is gone.
+        switch (files.kindOf(app.io, path)) {
+            .file, .directory => try all.append(arena.allocator(), path),
+            else => {},
+        }
+    };
+    if (all.items.len == 0) return false;
+    try app.startDragFiles(&b.group.widget, all.items);
+    return true;
 }
 
 fn showSelected(f: *FileChooser) Error!void {

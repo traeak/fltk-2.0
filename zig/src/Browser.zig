@@ -118,6 +118,9 @@ source: ?Source = null,
 row_height: ?i32 = null,
 /// If more than one row can be selected.
 multiple: bool = false,
+/// If set the user can drag the selected rows. With `multiple` a row must be selected before that, as
+/// dragging the mouse over others selects them.
+dragging: ?Dragging = null,
 /// Lines between the rows of a tree.
 shows_lines: bool = true,
 /// How much it should have room for, see Widget.measure: characters across, and
@@ -171,7 +174,16 @@ const MarkContext = struct {
     }
 };
 
-const Push = enum { nothing, open_box, select, deselect, column_edge };
+/// For rows that can be dragged to other widgets and programs.
+pub const Dragging = struct {
+    context: *anyopaque,
+    /// Calls app.startDrag or app.startDragFiles for what is selected, with the widget of the browser.
+    /// False if there is nothing to drag, then the mouse selects rows as without this.
+    start: *const fn (*anyopaque, *Browser) app.Error!bool,
+};
+
+/// With "hold" a row is dragged when the mouse moves.
+const Push = enum { nothing, open_box, select, deselect, hold, column_edge };
 
 const vtable: Widget.VTable = .{ .draw = draw, .handle = handle, .measure = measure, .layout = layout, .destroy = destroy };
 
@@ -1064,7 +1076,11 @@ fn pushed(b: *Browser) Error!void {
     // Only the second click on the same row is a double click.
     if (b.current == null or !b.current.?.eql(&here)) app.current.clicks = 0;
     var changed = false;
-    if (!adds) {
+    if (!adds and b.dragging != null and (!b.multiple or try b.isSelected(here))) b.push = .hold;
+    if (b.push == .hold and b.multiple) {
+        // The others stay selected until the button goes up, as they may be dragged, too.
+        b.setCurrent(here);
+    } else if (!adds) {
         changed = try b.selectOnly(here);
     } else {
         app.current.clicks = 0;
@@ -1080,6 +1096,16 @@ fn pushed(b: *Browser) Error!void {
 fn dragged(b: *Browser) Error!void {
     const here = try b.rowAtMouse();
     if (b.push == .open_box) return b.group.widget.redraw();
+    if (b.push == .hold) {
+        if (app.current.is_click or b.current == null) return;
+        b.push = .select;
+        const d = b.dragging orelse return;
+        if (d.start(d.context, b) catch |err| return app.fail(err)) {
+            // There will be no release.
+            b.push = .nothing;
+            return b.finish();
+        }
+    }
     const start = b.current orelse return;
     const to = here orelse try b.last() orelse return;
     if (to.eql(&start)) return;
@@ -1103,6 +1129,7 @@ fn released(b: *Browser) Error!void {
         return;
     }
     const m = b.current orelse return b.finish();
+    if (was == .hold and b.multiple and try b.selectOnly(m)) return b.tellAndFinish(.selected);
     if (app.current.clicks == 0) return b.finish();
     // Else a third click would be another double click.
     app.current.is_click = false;
