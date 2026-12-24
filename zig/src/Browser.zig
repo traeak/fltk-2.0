@@ -189,6 +189,7 @@ pub fn create(parent: *Group, rect: Rectangle, label: []const u8) Error!*Browser
     b.items.widget.vtable = &items_vtable;
     b.items.resizable = .none;
     try b.area.init(&b.group);
+    b.area.mirrors = true;
     try parent.add(w);
     return b;
 }
@@ -361,7 +362,7 @@ fn placeLive(b: *Browser) Error!void {
         const v = try b.item(m);
         if (!b.isLive(v)) continue;
         const left = b.indent(&m);
-        try placeRow(v, .init(b.area.view.x - b.area.x + left, y, @max(1, b.area.content.w - left), try b.rowHeight(&m, v)));
+        try placeRow(v, .init(b.area.view.x - b.area.x + b.leftOf(left), y, @max(1, b.area.content.w - left), try b.rowHeight(&m, v)));
     }
     // The browser is done with it.
     b.items.widget.layout_damage = .{};
@@ -521,7 +522,7 @@ fn placePooled(b: *Browser) Error!void {
             try b.fillPooled(p);
             p.widget.show();
             const left = b.indent(&m);
-            try placeRow(p.widget, .init(view.x - b.area.x + left, y, @max(1, b.area.content.w - left), try b.rowHeight(&m, try b.item(m))));
+            try placeRow(p.widget, .init(view.x - b.area.x + b.leftOf(left), y, @max(1, b.area.content.w - left), try b.rowHeight(&m, try b.item(m))));
         }
         if (takes) break;
         // First all that are free, so that no more are made than needed.
@@ -783,6 +784,11 @@ fn indent(b: *const Browser, m: *const Mark) i32 {
     return (m.level + @as(i32, @intFromBool(b.has_boxes))) * b.boxWidth();
 }
 
+/// Where a row begins that is that far inside. From right to left the boxes are at its other end.
+fn leftOf(_: *const Browser, inside: i32) i32 {
+    return if (app.right_to_left) 0 else inside;
+}
+
 fn measure(w: *const Widget) Error!Widget.Size {
     const b = from(@constCast(w));
     const s = w.style;
@@ -921,8 +927,10 @@ fn rowAtMouse(b: *const Browser) Error!?Mark {
 /// If the mouse is on the box that opens and closes the row.
 fn onBox(b: *const Browser, m: *const Mark) bool {
     if (b.rowsOf().children(m.path()) == null) return false;
-    const right = b.area.view.x - b.area.x + b.indent(m);
-    return app.current.x < right and right - b.boxWidth() <= app.current.x;
+    const right = b.indent(m);
+    var x = app.current.x - b.area.view.x + b.area.x;
+    if (app.right_to_left) x = b.area.content.w - 1 - x;
+    return x < right and right - b.boxWidth() <= x;
 }
 
 // Events
@@ -1159,14 +1167,16 @@ fn handleKey(b: *Browser) Error!bool {
         .page_up => to = try walk.seek(b.rowsOf(), c, @max(0, c.y - page)),
         .page_down => to = try walk.seek(b.rowsOf(), c, c.y + page) orelse try b.last(),
         .left, .right => {
+            // Rows open to where they end.
+            const back = app.readingKey() == .left;
             const open = (try b.item(c)).flags.state;
             const inside = b.rowsOf().children(c.path());
-            if (inside != null and open == (key == .left)) {
+            if (inside != null and open == back) {
                 try b.toggle(c);
                 return true;
             }
-            if (key == .right and 0 < (inside orelse 0)) to = try b.next(c);
-            if (key == .left and 0 < c.level) to = try walk.locate(b.rowsOf(), .init(c.path()[0..c.level]));
+            if (!back and 0 < (inside orelse 0)) to = try b.next(c);
+            if (back and 0 < c.level) to = try walk.locate(b.rowsOf(), .init(c.path()[0..c.level]));
             if (to == null) {
                 // Nothing to open or close here.
                 const line = b.area.vertical_bar.slider.number.line();
@@ -1226,7 +1236,7 @@ fn drawRows(b: *Browser, c: *Canvas) Error!void {
         const h = try b.rowHeight(&m, v);
         const left = b.indent(&m);
         const open = v.flags.state;
-        const r: Rectangle = .init(view.x - b.area.x + left, y, width - left, h);
+        const r: Rectangle = .init(view.x - b.area.x + b.leftOf(left), y, width - left, h);
         const is_current = if (b.current) |current| current.eql(&m) else false;
         {
             // Columns begin at the same place on all levels.
@@ -1255,12 +1265,12 @@ fn drawRows(b: *Browser, c: *Canvas) Error!void {
             });
         }
         if (is_current and w.isFocused()) c.focusRect(.init(@max(r.x, view.x), y, @min(r.right(), view.right()) - @max(r.x, view.x), h));
-        b.drawLines(c, &m, .init(view.x - b.area.x, y, left, h), open);
+        b.drawLines(c, &m, .init(view.x - b.area.x + if (app.right_to_left) width - left else 0, y, left, h), open);
         it = try b.next(m);
     }
 }
 
-/// What is to the left of a row.
+/// What is in front of a row.
 fn drawLines(b: *const Browser, c: *Canvas, m: *const Mark, r: Rectangle, open: bool) void {
     const size = b.boxWidth();
     const rows = b.rowsOf();
@@ -1276,11 +1286,11 @@ fn drawLines(b: *const Browser, c: *Canvas, m: *const Mark, r: Rectangle, open: 
             const begins = m.level == 0 and m.indexes[0] == 0;
             const top = if (own and begins) middle else r.y;
             const bottom = if (goes_on) r.bottom() else if (own) middle + 1 else top;
-            c.fillRect(.init(x, top, 1, bottom - top));
-            if (own) c.fillRect(.init(x, middle, size - @divTrunc(size, 2), 1));
+            c.fillRect(Widget.placedIn(.init(x, top, 1, bottom - top), r));
+            if (own) c.fillRect(Widget.placedIn(.init(x, middle, size - @divTrunc(size, 2), 1), r));
         }
         if (own and rows.children(m.path()) != null) {
-            const box: Rectangle = .init(x - 4, middle - 4, 9, 9);
+            const box = Widget.placedIn(.init(x - 4, middle - 4, 9, 9), r);
             const lines = c.color;
             const held = b.push == .open_box and b.pushed_box.eql(m) and b.onBox(m);
             c.color = if (held) .gray75 else style.get(.color);
@@ -1289,7 +1299,7 @@ fn drawLines(b: *const Browser, c: *Canvas, m: *const Mark, r: Rectangle, open: 
             c.strokeRect(box);
             c.color = style.get(.text_color);
             c.fillRect(.init(box.x + 2, middle, 5, 1));
-            if (!open) c.fillRect(.init(x, box.y + 2, 1, 5));
+            if (!open) c.fillRect(.init(box.x + 4, box.y + 2, 1, 5));
             c.color = lines;
         }
         x += size;

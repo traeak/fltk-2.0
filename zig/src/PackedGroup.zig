@@ -38,6 +38,7 @@ pub fn create(parent: *Group, rect: Rectangle) Error!*PackedGroup {
     const p = try app.gpa.create(PackedGroup);
     p.* = .{ .group = .init(&vtable, rect, "") };
     p.group.resizable = .none;
+    p.group.mirrors = true;
     errdefer p.group.widget.destroy();
     try parent.add(&p.group.widget);
     return p;
@@ -117,13 +118,18 @@ fn layout(w: *Widget) Error!void {
         if (!child.visible() or child == center) continue;
         const size = try wholeSize(child);
         const length = @max(0, if (child.side.isHorizontal()) @min(size.h, r.h) else @min(size.w, r.w));
-        const at: Rectangle = switch (child.side) {
+        const side = if (!app.right_to_left) child.side else switch (child.side) {
+            .left => .right,
+            .right => .left,
+            else => |same| same,
+        };
+        const at: Rectangle = switch (side) {
             .top => .init(r.x, r.y, r.w, length),
             .bottom => .init(r.x, r.bottom() - length, r.w, length),
             .left => .init(r.x, r.y, length, r.h),
             .right => .init(r.right() - length, r.y, length, r.h),
         };
-        switch (child.side) {
+        switch (side) {
             .top => r.setTop(at.bottom() + p.spacing),
             .bottom => r.setBottom(at.y - p.spacing),
             .left => r.setLeft(at.right() + p.spacing),

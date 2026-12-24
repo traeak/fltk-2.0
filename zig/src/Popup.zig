@@ -272,7 +272,7 @@ fn choose(p: *Popup) void {
 
 fn handleKey(p: *Popup) void {
     const bar = p.inBar();
-    switch (app.current.key) {
+    switch (app.readingKey()) {
         .escape => p.finished = true,
         .up => if (!(bar and p.level == 0) and !p.step(p.level, false) and bar) p.select(0, p.index[0]),
         .down => if (0 < p.level or !bar) {
@@ -412,28 +412,30 @@ const Panel = struct {
         var x: i32 = undefined;
         var y: i32 = undefined;
         var other_side: ?i32 = null;
+        const rtl = app.right_to_left;
         if (panel.level == 0) {
             // With the current item over the anchor, or else below it.
-            x = p.anchor.x;
+            x = if (rtl) p.anchor.right() - w else p.anchor.x;
             y = p.anchor.bottom();
             if (p.menu.drops_down) {
                 if (screen.bottom() < y + h and screen.y <= p.anchor.y - h) y = p.anchor.y - h;
             } else if (p.index[0]) |i| {
-                if (p.anchor.w == 0) x -= @divTrunc(w, 2);
+                if (p.anchor.w == 0) x = p.anchor.x - @divTrunc(w, 2);
                 y = p.anchor.centerY() - panel.rows[i].centerY();
             }
         } else if (panel.level == 1 and p.inBar()) {
             const title = p.menu.barItem(p.index[0].?);
-            x = p.anchor.x + title.x;
+            x = p.anchor.x + if (rtl) title.right() - w else title.x;
             y = p.anchor.y + title.bottom();
         } else {
             const parent = p.panels[panel.level - 1].?;
             const r = parent.window.widget().rect;
-            x = r.right();
+            x = if (rtl) r.x - w else r.right();
             y = r.y + parent.rows[p.index[panel.level - 1].?].y - panel.rows[0].y;
-            other_side = r.x - w;
+            other_side = if (rtl) r.right() else r.x - w;
         }
-        if (screen.right() < x + w) x = other_side orelse screen.right() - w;
+        if (if (rtl) x < screen.x else screen.right() < x + w) x = other_side orelse x;
+        x = @min(x, screen.right() - w);
         // Those that do not fit are scrolled later.
         if (h <= screen.h or 0 < panel.level or p.index[0] == null) y = @max(screen.y, @min(y, screen.bottom() - h));
         return .init(@max(screen.x, x), y, w, h);
@@ -480,12 +482,12 @@ const Panel = struct {
                 c.color = style.get(.selection_text_color).contrast(background);
             }
             if (asOpenable(item) != null) {
-                try items.drawArrow(c, .init(r.right() - 14, r.y, 12, r.h), .right);
+                try items.drawArrow(c, Widget.placedIn(.init(r.right() - 14, r.y, 12, r.h), r), if (app.right_to_left) .left else .right);
             } else if (0 < item.shortcuts.items.len) {
                 var buffer: [64]u8 = undefined;
                 const name = item.shortcuts.items[0].write(&buffer);
-                const flags: @import("flags.zig").Flags = .{ .align_right = true, .raw_label = true };
-                try style.get(.label_type).draw(c, name, .init(r.x, r.y, r.w - 3, r.h), flags);
+                const flags = Widget.onScreen(.{ .align_right = true, .raw_label = true });
+                try style.get(.label_type).draw(c, name, Widget.placedIn(.init(r.x, r.y, r.w - 3, r.h), r), flags);
             }
         }
     }

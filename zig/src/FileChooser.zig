@@ -32,6 +32,7 @@ const TiledGroup = @import("TiledGroup.zig");
 const FileIcon = @import("FileIcon.zig");
 const Symbol = @import("Symbol.zig");
 const Widget = @import("Widget.zig");
+const label_text = @import("label.zig");
 const Window = @import("Window.zig");
 const dialog = @import("dialog.zig");
 const files = @import("files.zig");
@@ -661,7 +662,6 @@ fn rowItem(context: *anyopaque, path: []const u32) Error!*Widget {
     const r = &f.rows[path[0]];
     const info = infoOf(f.directory, r);
     f.row_text.clearRetainingCapacity();
-    try f.row_text.appendSlice(app.gpa, std.fmt.comptimePrint("@x+{d}p;", .{FileIcon.size + 6}));
     try appendQuoted(app.gpa, &f.row_text, r.entry.name);
     var size_buffer: [16]u8 = undefined;
     var time_buffer: [24]u8 = undefined;
@@ -726,10 +726,16 @@ const PatternRow = struct {
 
     fn drawRow(w: *Widget, c: *Canvas) Error!void {
         const p: *const PatternRow = @alignCast(@fieldParentPtr("widget", w));
-        try p.drawText(w, c);
-        const place: Rectangle = .init(3, @divTrunc(w.rect.h - FileIcon.size, 2), FileIcon.size, FileIcon.size);
+        {
+            // Room for the icon.
+            const outer = label_text.column_start;
+            defer label_text.column_start = outer;
+            label_text.column_start = FileIcon.size + 6;
+            try p.drawText(w, c);
+        }
+        const place = w.placed(.init(3, @divTrunc(w.rect.h - FileIcon.size, 2), FileIcon.size, FileIcon.size));
         // Those of the program may be larger.
-        try c.pushClip(place.intersect(.sized(p.width, w.rect.h)));
+        try c.pushClip(place.intersect(w.placed(.sized(p.width, w.rect.h))));
         defer c.popClip();
         try p.icon.draw(c, place);
     }

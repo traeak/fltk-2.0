@@ -102,7 +102,7 @@ fn stripArea(b: *const BarGroup) Rectangle {
     const w = &b.group.widget;
     const all: Rectangle = .sized(w.rect.w, w.rect.h);
     if (!b.is_open) return all;
-    return if (w.side.isHorizontal()) .sized(b.strip, all.h) else .sized(all.w, b.strip);
+    return if (w.side.isHorizontal()) Widget.placedIn(.sized(b.strip, all.h), all) else .sized(all.w, b.strip);
 }
 
 fn measure(w: *const Widget) Error!Widget.Size {
@@ -125,7 +125,11 @@ fn layout(w: *Widget) Error!void {
     // The children wait where they are.
     if (!b.is_open) return Widget.layoutDefault(w);
     var r = w.style.get(.box).inset(.{}, .sized(w.rect.w, w.rect.h));
-    if (w.side.isHorizontal()) r.setLeft(r.x + b.strip) else r.setTop(r.y + b.strip);
+    if (w.side.isHorizontal()) {
+        const inside = r;
+        r.setLeft(r.x + b.strip);
+        r = Widget.placedIn(r, inside);
+    } else r.setTop(r.y + b.strip);
     try b.group.layoutIn(r);
 }
 
@@ -149,12 +153,14 @@ fn draw(w: *Widget, c: *Canvas) Error!void {
     c.setStyle(w.style, .{ .output = true, .pushed = b.pushed, .highlight = b.hovered });
     const area = b.stripArea().intersect(inside);
     if (b.is_open or b.pushed or b.hovered) try w.style.get(.button_box).draw(c, area);
-    const arrow: Rectangle = if (across) .init(area.x, area.y, @min(area.w, b.strip), area.h) else .init(area.x, area.y, area.w, @min(area.h, b.strip));
-    try items.drawArrow(c, arrow, if (b.is_open) .down else .right);
+    const arrow: Rectangle = if (across) Widget.placedIn(.init(area.x, area.y, @min(area.w, b.strip), area.h), area) else .init(area.x, area.y, area.w, @min(area.h, b.strip));
+    try items.drawArrow(c, arrow, if (b.is_open) .down else if (app.right_to_left) .left else .right);
     // There is no room for it beside the arrow of a narrow bar.
     if (b.is_open or !across) return;
     c.setStyle(w.style, w.flags.with(.{ .output = true }));
-    try w.drawLabelIn(c, .init(arrow.right(), inside.y, inside.right() - arrow.right(), inside.h), w.flags);
+    var text = inside;
+    if (app.right_to_left) text.setRight(arrow.x) else text.setLeft(arrow.right());
+    try w.drawLabelIn(c, text, w.flags);
 }
 
 fn setState(b: *BarGroup, pushed: bool, hovered: bool) void {

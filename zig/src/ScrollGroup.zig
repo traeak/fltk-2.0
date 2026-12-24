@@ -102,6 +102,8 @@ fn layout(w: *Widget) Error!void {
     const s = from(w);
     const a = &s.area;
     try Widget.layoutDefault(w);
+    // Without a layout the children stay where the program put them.
+    a.mirrors = s.content.kept_layout != null;
     a.arrange(w.style.get(.box).inset(w.flags, .sized(w.rect.w, w.rect.h)), try s.contentSize());
     const place: Rectangle = .init(a.view.x - a.x, a.view.y - a.y, a.content.w, a.content.h);
     if (!place.eql(s.content.widget.rect)) w.redraw();

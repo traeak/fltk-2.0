@@ -184,8 +184,9 @@ fn layout(w: *Widget) Error!void {
         // A narrow one still has something to slide.
         const wide = @min(size.w, @divTrunc(r.w, 2));
         const h = @min(size.h, r.h);
-        v.input.widget.resize(.init(r.x, r.y + ((r.h - h) >> 1), wide, h));
-        r = .init(r.x + wide + spacing, r.y, @max(0, r.w - wide - spacing), r.h);
+        const all = r;
+        v.input.widget.resize(Widget.placedIn(.init(r.x, r.y + ((r.h - h) >> 1), wide, h), all));
+        r = Widget.placedIn(.init(r.x + wide + spacing, r.y, @max(0, r.w - wide - spacing), r.h), all);
     }
     v.slider.widget.resize(r);
     try v.group.layoutChildren();

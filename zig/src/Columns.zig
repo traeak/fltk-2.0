@@ -50,6 +50,8 @@ const Placed = struct {
     /// Before the room is given out.
     base: i32,
     width: i32 = 0,
+    /// From the left of the content.
+    x: i32 = 0,
     fixed: bool = false,
 
     fn setBase(p: *Placed, width: i32) void {
@@ -176,30 +178,29 @@ pub fn place(h: *Columns, area: *const ScrollArea) void {
             }
         };
     }
-    var x = area.view.x - area.x;
-    for (h.list, h.widths) |p, *shown| {
+    var x: i32 = 0;
+    for (h.list, h.widths) |*p, *shown| {
         shown.* = p.width;
-        if (p.button) |button| button.widget.resize(.init(x, h.strip.y, p.width, h.strip.h));
+        p.x = if (app.right_to_left) area.content.w - x - p.width else x;
+        if (p.button) |button| button.widget.resize(.init(area.view.x - area.x + p.x, h.strip.y, p.width, h.strip.h));
         x += p.width;
     }
 }
 
 /// The column at the mouse, wherever that is vertically.
 pub fn atMouse(h: *const Columns, area: *const ScrollArea) ?usize {
-    var x = area.view.x - area.x;
-    if (app.current.x < x) return null;
+    const x = app.current.x - area.view.x + area.x;
     return for (h.list, 0..) |p, i| {
-        x += p.width;
-        if (app.current.x < x) break i;
+        if (p.x <= x and x < p.x + p.width) break i;
     } else null;
 }
 
 /// The column that the mouse can make wider or narrower here.
 pub fn edgeAtMouse(h: *const Columns, area: *const ScrollArea) ?usize {
     var found: ?usize = null;
-    var x = area.view.x - area.x;
     for (h.list, 0..) |p, i| {
-        x += p.width;
+        // Where it ends.
+        const x = area.view.x - area.x + if (app.right_to_left) p.x else p.x + p.width;
         // The last one is as wide as there is room for.
         if (i + 1 == h.list.len and h.canGrow()) break;
         if (@abs(app.current.x - x) <= edge_reach) found = i;
@@ -220,7 +221,7 @@ pub fn pushEdge(h: *Columns, column: usize) void {
 /// Then the widget has to be laid out and drawn again.
 pub fn dragEdge(h: *Columns) void {
     const r = h.resizing;
-    var by = @max(app.current.x - r.x, min_column - r.width);
+    var by = @max(if (app.right_to_left) r.x - app.current.x else app.current.x - r.x, min_column - r.width);
     if (h.canGrow()) {
         // All are as wide as together before, so the next one changes, too.
         by = @min(by, r.next_width - min_column);
@@ -233,6 +234,7 @@ pub fn dragEdge(h: *Columns) void {
 /// If the mouse is there, but not above the vertical scrollbar, where nothing of it is seen.
 pub fn isBelowMouse(h: *const Columns, area: *const ScrollArea) bool {
     var seen = h.strip;
+    seen.x = area.view.x;
     seen.w = area.view.w;
     return Widget.eventInside(seen);
 }
@@ -254,13 +256,14 @@ pub fn sendShortcut(h: *const Columns) bool {
 pub fn draw(h: *const Columns, c: *Canvas, area: *const ScrollArea, owner: *const Widget, all: bool) Error!void {
     if (h.strip.h <= 0) return;
     const view = area.view;
-    var x = view.x;
+    // Where the last one ends.
+    var x = if (app.right_to_left) view.right() else view.x;
     {
         try c.pushClip(.init(view.x, h.strip.y, view.w, h.strip.h));
         defer c.popClip();
         for (h.list, 0..) |p, i| {
             const w = &(p.button orelse continue).widget;
-            x = @min(w.rect.right(), view.right());
+            x = if (app.right_to_left) @max(w.rect.x, view.x) else @min(w.rect.right(), view.right());
             if (all) w.damage = .{ .all = true, .expose = true };
             if (!w.damage.any()) continue;
             try Group.drawChild(w, c);
@@ -269,14 +272,17 @@ pub fn draw(h: *const Columns, c: *Canvas, area: *const ScrollArea, owner: *cons
     }
     if (!all) return;
     c.color = owner.style.get(.button_color);
-    c.fillRect(.init(x, h.strip.y, h.strip.right() - x, h.strip.h));
+    c.fillRect(if (app.right_to_left)
+        .init(h.strip.x, h.strip.y, x - h.strip.x, h.strip.h)
+    else
+        .init(x, h.strip.y, h.strip.right() - x, h.strip.h));
 }
 
 fn drawArrow(c: *Canvas, w: *const Widget, direction: items.Arrow) Error!void {
     const size = 12;
     const r = w.rect;
     if (r.w < 2 * size) return;
-    const at: Rectangle = .init(r.right() - size - 3, r.y + 3, size, r.h - 6);
+    const at = Widget.placedIn(.init(r.right() - size - 3, r.y + 3, size, r.h - 6), r);
     // A long label may end here.
     c.color = w.style.get(.button_color);
     c.fillRect(at);

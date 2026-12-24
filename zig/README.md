@@ -520,6 +520,28 @@ where the font wants them, see "Letters that change with their neighbors".
 - In a widget of your own, `Canvas.drawTextLine` draws such text in its order and `Canvas.textWidth`
   measures it. `Canvas.drawText` does not change the order.
 
+## Widgets from right to left
+
+`fltk.init(gpa, io, .{ .right_to_left = true })` or `fltk.app.setRightToLeft(true)` is for programs in Hebrew,
+Arabic and other languages that are read that way. It is for the whole program and all its windows, and can be
+changed at any time. The example `right_to_left` has a button for it, and all others take `--rtl`.
+
+- "Left" in flags, alignments and the sides of a PackedGroup is then where things begin, which is at the right,
+  and "right" is where they end. A program does not have to change anything else.
+- What is placed by a layout, a PackedGroup or tiles is mirrored: rows begin at the right, and labels are at the
+  right of their fields. Every widget measures the same as before. Children that are placed by coordinates stay there.
+- Mirrored are also the marks of check and radio buttons, menus and their submenus, tabs, the columns of tables and
+  browsers, trees, bars, the path above the files in a chooser, combo boxes, the buttons of a ValueInput, and tooltips.
+  Vertical scrollbars are at the left. Tables, browsers and scroll groups with a layout begin at the right.
+- The left and right arrow keys go where they point. In a tree and in a menu the left one opens.
+- Tiles that the user moved stay with their neighbors when the direction changes.
+- The direction of a text depends on its letters, see above, and not on this.
+- Not mirrored are sliders, horizontal scrollbars, dials, thumb wheels, progress bars, pictures and symbols such as
+  `@->`, and what is inside of a text display, a help view and AnsiWidget.
+- Code that draws by itself can use `Widget.placed`, `Widget.placedIn` and `Widget.onScreen`, and
+  `app.readingKey` for the arrow keys. The canvas knows nothing of all this. Flags for `label.drawText` are those of the screen,
+  but `@l;`, `@r;` and columns in its text follow the direction.
+
 ## Letters that change with their neighbors
 
 In some scripts letters join, change places or carry marks. What that looks like is in the tables GSUB, GPOS and
@@ -683,8 +705,7 @@ other programs go away. Set your own handler after `fltk.init` to see them.
 - Letters that change with their neighbors in the scripts that are not in the list above, such as Khmer, Burmese,
   Sinhala and Tibetan, whose characters are drawn one by one; forms that a font has for one language only;
   and in AnsiWidget, which draws every character by itself.
-- Widgets from right to left, such as menus and the columns of tables. AnsiWidget shows Hebrew and Arabic in
-  the order in which they are stored.
+- AnsiWidget shows Hebrew and Arabic in the order in which they are stored.
 - Dividing lines in Thai and other languages that have no spaces and need a dictionary for that, and hyphens.
   A double click on Chinese or Japanese text selects all of it up to the next space.
 - Emoji in colors, and bold or italic letters from fallback fonts, which are always regular.

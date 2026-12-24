@@ -71,7 +71,7 @@ pub fn main(process: std.process.Init) !void {
     const other: *fltk.Button = try .create(g, .{}, "&Open...");
     other.widget.setCallback(open, null);
     const args = try process.minimal.args.toSlice(process.arena.allocator());
-    if (args.len == 2) try load(args[1]);
+    if (args.len == 2 and !std.mem.startsWith(u8, args[1], "--")) try load(args[1]);
     try g.setLayout(column(&.{
         grow(picture),
         fixed(status),

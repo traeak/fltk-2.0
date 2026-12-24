@@ -70,6 +70,10 @@ pub const Rectangle = struct {
     pub fn moved(r: Rectangle, dx: i32, dy: i32) Rectangle {
         return .init(r.x + dx, r.y + dy, r.w, r.h);
     }
+    /// As seen in a mirror that shows `outer` in the same place.
+    pub fn mirroredIn(r: Rectangle, outer: Rectangle) Rectangle {
+        return .init(outer.x + outer.right() - r.right(), r.y, r.w, r.h);
+    }
     pub fn inset(r: Rectangle, d: i32) Rectangle {
         return .init(r.x + d, r.y + d, r.w - 2 * d, r.h - 2 * d);
     }

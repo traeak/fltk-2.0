@@ -100,10 +100,11 @@ fn draw(w: *Widget, c: *Canvas) Error!void {
         const color = c.color;
         c.background = w.style.get(.color);
         const box = s.text_boxes[@backingInt(position)];
-        try box.draw(c, r);
+        const at = Widget.placedIn(r, all);
+        try box.draw(c, at);
         c.color = color;
-        try c.pushClip(r);
+        try c.pushClip(at);
         defer c.popClip();
-        try label_text.drawText(c, t, .init(r.x + 4, r.y, size.w, r.h), .{ .raw_label = true, .align_left = true });
+        try label_text.drawText(c, t, Widget.placedIn(.init(at.x + 4, at.y, size.w, at.h), at), .{ .raw_label = true, .align_left = true });
     }
 }

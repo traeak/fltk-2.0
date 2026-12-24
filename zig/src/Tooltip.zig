@@ -164,7 +164,8 @@ fn place(t: Target, size: Widget.Size) Rectangle {
         y = @max(y, area.bottom());
         if (screen.bottom() < y + size.h) y = area.y - size.h;
     } else if (screen.bottom() < y + size.h) y = mouse_y - size.h;
-    const x = @max(screen.x, @min(mouse_x, screen.right() - size.w));
+    const wanted = if (app.right_to_left) mouse_x - size.w else mouse_x;
+    const x = @max(screen.x, @min(wanted, screen.right() - size.w));
     return .init(x, @max(screen.y, y), size.w, size.h);
 }
 
@@ -182,7 +183,7 @@ fn draw(w: *Widget, c: *Canvas) Widget.Error!void {
     c.fillRect(all);
     c.color = color;
     try w.style.get(.box).draw(c, all);
-    try label_text.drawText(c, w.label, .init(3, 0, all.w - 6, all.h), text_flags);
+    try label_text.drawText(c, w.label, .init(3, 0, all.w - 6, all.h), Widget.onScreen(text_flags));
 }
 
 fn ignore(_: *Widget, _: Event) bool {

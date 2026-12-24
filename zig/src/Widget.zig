@@ -383,6 +383,25 @@ fn measureText(w: *const Widget) Error!Size {
     return size;
 }
 
+// From right to left. What widgets have inside is worked out as if it began at the left, and
+// goes through one of these at the end.
+
+/// Where this is on the screen, if it was meant for a place in `outer`.
+pub fn placedIn(r: Rectangle, outer: Rectangle) Rectangle {
+    return if (app.right_to_left) r.mirroredIn(outer) else r;
+}
+
+/// The same for a place in this widget.
+pub fn placed(w: *const Widget, r: Rectangle) Rectangle {
+    return placedIn(r, .sized(w.rect.w, w.rect.h));
+}
+
+/// The side of the screen that these flags stand for. Not for what goes to drawLabelIn(), which
+/// does it itself.
+pub fn onScreen(flags: Flags) Flags {
+    return if (app.right_to_left) flags.mirrored() else flags;
+}
+
 /// The room that a label outside of the widget needs.
 pub fn labelMargins(w: *const Widget) Error!@import("geometry.zig").Insets {
     if (w.label.len == 0 or !w.flags.labelOutside()) return .all(0);
@@ -391,7 +410,7 @@ pub fn labelMargins(w: *const Widget) Error!@import("geometry.zig").Insets {
     const beside = !f.align_top and !f.align_bottom or f.align_top and f.align_bottom;
     if (!beside) return .{ .left = 0, .right = 0, .top = if (f.align_top) size.h else 0, .bottom = if (f.align_bottom) size.h else 0 };
     const on_right = f.align_right and !f.align_left or f.align_top and f.align_right;
-    return .{ .left = if (on_right) 0 else size.w, .right = if (on_right) size.w else 0, .top = 0, .bottom = 0 };
+    return if (on_right != app.right_to_left) .{ .left = 0, .right = size.w, .top = 0, .bottom = 0 } else .{ .left = size.w, .right = 0, .top = 0, .bottom = 0 };
 }
 
 /// The contents changed such that things may have to move.
@@ -499,7 +518,7 @@ pub fn drawLabel(w: *Widget, c: *Canvas) Error!void {
 /// With the current font and color.
 pub fn drawLabelIn(w: *Widget, c: *Canvas, area: Rectangle, given: Flags) Error!void {
     var r = area;
-    var flags = given;
+    var flags = onScreen(given);
     if (flags.align_clip) try c.pushClip(r);
     defer if (given.align_clip) c.popClip();
 
@@ -526,8 +545,8 @@ pub fn drawLabelIn(w: *Widget, c: *Canvas, area: Rectangle, given: Flags) Error!
                 beside = (r.w - size.w - text.w) >> 1;
             }
             if (0 <= beside) {
-                r.setLeft(r.x + beside);
-                flags.align_left = true;
+                if (app.right_to_left) r.setRight(r.right() - beside) else r.setLeft(r.x + beside);
+                flags = flags.with(onScreen(.{ .align_left = true }));
             } else {
                 r.setTop(r.y + @max(0, above));
                 flags.align_top = true;
@@ -554,8 +573,9 @@ pub fn drawLabelIn(w: *Widget, c: *Canvas, area: Rectangle, given: Flags) Error!
     }
 
     if (w.label.len == 0 or flags.labelOutside() or r.w <= 0) return;
-    if (flags.align_left and 9 < r.w) r = .init(r.x + 3, r.y, r.w - 6, r.h);
-    if (flags.align_right and 9 < r.w) r.w -= 6;
+    const logical = onScreen(flags);
+    if (logical.align_left and 9 < r.w) r = .init(r.x + 3, r.y, r.w - 6, r.h);
+    if (logical.align_right and 9 < r.w) r = placedIn(.init(r.x, r.y, r.w - 6, r.h), r);
     try w.style.get(.label_type).draw(c, w.label, r, flags);
 }
 

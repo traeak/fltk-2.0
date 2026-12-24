@@ -30,6 +30,11 @@ vertical_bar: *Scrollbar,
 horizontal_bar: *Scrollbar,
 vertical: Mode = .automatic,
 horizontal: Mode = .automatic,
+/// If the content begins at the right when app.right_to_left is set. Then a new one shows its right end,
+/// and stays there when the size changes. The scrollbar is at the left in any case.
+mirrors: bool = false,
+/// What it was the last time.
+from_right: bool = false,
 /// How much is hidden above and to the left. Change it with scrollTo().
 x: i32 = 0,
 y: i32 = 0,
@@ -79,6 +84,11 @@ pub fn scrollTo(a: *ScrollArea, x: i32, y: i32) void {
     a.owner().relayout();
 }
 
+/// Back to where the content begins.
+pub fn scrollToStart(a: *ScrollArea) void {
+    a.scrollTo(if (a.from_right) a.content.w - a.view.w else 0, 0);
+}
+
 pub fn scrollBy(a: *ScrollArea, dx: f64, dy: f64) void {
     const right: f64 = @floatFromInt(a.content.w - a.view.w);
     const bottom: f64 = @floatFromInt(a.content.h - a.view.h);
@@ -90,8 +100,10 @@ pub fn scrollBy(a: *ScrollArea, dx: f64, dy: f64) void {
 
 /// Scrolls no more than needed to show this part of the content.
 pub fn reveal(a: *ScrollArea, r: Rectangle) void {
+    const end = r.right() - a.view.w;
     a.scrollTo(
-        @min(@max(a.x, r.right() - a.view.w), r.x),
+        // What is too wide is seen from where it begins.
+        if (a.from_right) @max(@min(a.x, r.x), end) else @min(@max(a.x, end), r.x),
         @min(@max(a.y, r.bottom() - a.view.h), r.y),
     );
 }
@@ -113,16 +125,19 @@ pub fn turn(a: *ScrollArea, dx: f64, dy: f64) bool {
 /// Decides which bars there are and places them. This is for layout() of the
 /// widget, which must lay out its children afterwards.
 pub fn arrange(a: *ScrollArea, all: Rectangle, size: Widget.Size) void {
+    // How much is hidden where the content begins.
+    const start = if (a.from_right) a.content.w - a.view.w - a.x else a.x;
+    a.from_right = a.mirrors and app.right_to_left;
     var down = a.vertical == .always;
     var across = a.horizontal == .always;
     // One bar takes room away, such that the other may be needed, too.
     for (0..3) |_| {
-        a.view = .init(
+        a.view = Widget.placedIn(.init(
             all.x,
             all.y,
             @max(0, all.w - if (down) Scrollbar.thickness else 0),
             @max(0, all.h - if (across) Scrollbar.thickness else 0),
-        );
+        ), all);
         down = down or (a.vertical == .automatic and a.view.h < size.h);
         across = across or (a.horizontal == .automatic and a.view.w < size.w);
     }
@@ -131,9 +146,10 @@ pub fn arrange(a: *ScrollArea, all: Rectangle, size: Widget.Size) void {
         .w = if (a.horizontal == .never) v.w else @max(v.w, size.w),
         .h = if (a.vertical == .never) v.h else @max(v.h, size.h),
     };
-    a.x = std.math.clamp(a.x, 0, a.content.w - v.w);
+    const hidden = a.content.w - v.w;
+    a.x = std.math.clamp(if (a.from_right) hidden - start else start, 0, hidden);
     a.y = std.math.clamp(a.y, 0, a.content.h - v.h);
-    a.showBar(a.vertical_bar, down, .init(v.right(), v.y, Scrollbar.thickness, v.h));
+    a.showBar(a.vertical_bar, down, .init(if (app.right_to_left) v.x - Scrollbar.thickness else v.right(), v.y, Scrollbar.thickness, v.h));
     a.showBar(a.horizontal_bar, across, .init(v.x, v.bottom(), v.w, Scrollbar.thickness));
     a.vertical_bar.set(@floatFromInt(a.y), @floatFromInt(v.h), @floatFromInt(a.content.h));
     a.horizontal_bar.set(@floatFromInt(a.x), @floatFromInt(v.w), @floatFromInt(a.content.w));

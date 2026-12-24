@@ -246,12 +246,14 @@ fn drawItem(w: *Widget, c: *Canvas) Error!void {
     const box = w.style.get(.box);
     const all: Rectangle = .sized(w.rect.w, w.rect.h);
     try box.draw(c, all);
-    var r = box.inset(w.flags, all);
+    const inside = box.inset(w.flags, all);
+    var r = inside;
     if (w.type == .toggle or w.type == .radio) {
         const size = @as(i32, @intFromFloat(w.style.get(.text_size))) + 2;
-        const mark: Rectangle = .init(r.x + 3, r.y + ((r.h - size) >> 1), size, size);
+        const mark = Widget.placedIn(.init(r.x + 3, r.y + ((r.h - size) >> 1), size, size), inside);
         if (w.type == .radio) try drawRadioMark(c, mark, w.flags.state) else try drawCheckMark(c, mark, w.flags.state);
         r.setLeft(r.x + size + 3);
+        r = Widget.placedIn(r, inside);
     }
     try w.drawLabelIn(c, r, w.flags);
 }

@@ -149,9 +149,9 @@ fn places(v: *const ValueInput) Places {
     const width = @min(buttonWidth(r.h), @divTrunc(r.w + 3, 4));
     const half = @divTrunc(r.h, 2);
     return .{
-        .input = .init(r.x, r.y, r.w - width, r.h),
-        .up = .init(r.right() - width, r.y, width, half),
-        .down = .init(r.right() - width, r.y + half, width, r.h - half),
+        .input = Widget.placedIn(.init(r.x, r.y, r.w - width, r.h), r),
+        .up = Widget.placedIn(.init(r.right() - width, r.y, width, half), r),
+        .down = Widget.placedIn(.init(r.right() - width, r.y + half, width, r.h - half), r),
     };
 }
 

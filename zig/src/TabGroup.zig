@@ -41,6 +41,7 @@ pub fn create(parent: *Group, rect: Rectangle) Error!*TabGroup {
     const t = try app.gpa.create(TabGroup);
     t.* = .{ .group = .init(&vtable, rect, "") };
     t.group.widget.style = &default_style;
+    t.group.mirrors = true;
     errdefer t.group.widget.destroy();
     try parent.add(&t.group.widget);
     return t;
@@ -131,7 +132,7 @@ const Tabs = struct {
         const left = it.scaled(it.sum);
         it.sum += try tabWidth(card);
         it.i += 1;
-        return .{ card, .init(left, it.y, it.scaled(it.sum) - left, it.h) };
+        return .{ card, it.t.group.widget.placed(.init(left, it.y, it.scaled(it.sum) - left, it.h)) };
     }
     fn strip(it: *const Tabs) Rectangle {
         return .init(0, it.y, it.t.group.widget.rect.w, it.h);
@@ -243,7 +244,7 @@ fn handleEvent(t: *TabGroup, e: Event) Error!bool {
                 return true;
             }
             // The tabs come first, or last if they are at the bottom.
-            const tabs_next = switch (Group.navigationKey()) {
+            const tabs_next = switch (t.group.navigationKey()) {
                 .left, .up => t.at_bottom,
                 .right, .down => !t.at_bottom,
                 else => false,
@@ -255,7 +256,7 @@ fn handleEvent(t: *TabGroup, e: Event) Error!bool {
             return true;
         },
         .key => {
-            const key = app.current.key;
+            const key = app.readingKey();
             if (w.isFocused()) switch (key) {
                 .space, .right => {
                     t.step(false);
@@ -268,7 +269,7 @@ fn handleEvent(t: *TabGroup, e: Event) Error!bool {
                 else => {},
             };
             if (t.otherCard()) return true;
-            const to_contents = switch (Group.navigationKey()) {
+            const to_contents = switch (t.group.navigationKey()) {
                 .left, .up => t.at_bottom,
                 .right, .down => !t.at_bottom,
                 else => return false,
@@ -327,8 +328,10 @@ fn draw(w: *Widget, c: *Canvas) Error!void {
     }
 }
 
-fn drawTab(t: *const TabGroup, c: *Canvas, card: *Widget, r: Rectangle, front: bool) Error!void {
-    if (r.w <= 0) return;
+fn drawTab(t: *const TabGroup, c: *Canvas, card: *Widget, place: Rectangle, front: bool) Error!void {
+    if (place.w <= 0) return;
+    // The slope that overlaps the next one is at the left then.
+    const r = if (app.right_to_left) place.moved(-slope - 1, 0) else place;
     const w = &t.group.widget;
     const d: i32 = if (front) 0 else lower;
     // Where it stands, and its other edge. The one in front covers the edge of
@@ -348,7 +351,7 @@ fn drawTab(t: *const TabGroup, c: *Canvas, card: *Widget, r: Rectangle, front: b
     if (t.at_bottom) c.drawLine(r.x + slope, top, r.right(), top);
     c.drawLine(r.right(), top, r.right() + slope, foot);
 
-    const inside: Rectangle = .init(r.x + slope, if (t.at_bottom) r.y else r.y + d, r.w - slope, r.h - d);
+    const inside: Rectangle = .init(if (app.right_to_left) place.x else r.x + slope, if (t.at_bottom) r.y else r.y + d, r.w - slope, r.h - d);
     if (inside.w <= 0) return;
     try c.pushClip(inside);
     defer c.popClip();
@@ -361,10 +364,12 @@ fn drawTab(t: *const TabGroup, c: *Canvas, card: *Widget, r: Rectangle, front: b
     var text = inside;
     if (card.image) |image| {
         const size = image.measure(.{ .w = 0, .h = 0 });
-        const left = text.x + @max(0, (text.w - (try tabLabelSize(card)).w) >> 1);
-        try image.draw(c, .init(left, text.y + ((text.h - size.h) >> 1), size.w, size.h));
-        text.setLeft(left + size.w);
-        flags.align_left = true;
+        const before = @max(0, (text.w - (try tabLabelSize(card)).w) >> 1);
+        try image.draw(c, Widget.placedIn(.init(text.x + before, text.y + ((text.h - size.h) >> 1), size.w, size.h), text));
+        var rest = text;
+        rest.setLeft(text.x + before + size.w);
+        text = Widget.placedIn(rest, text);
+        flags = flags.with(Widget.onScreen(.{ .align_left = true }));
     }
     try card.style.get(.label_type).draw(c, card.label, text, flags);
     if (flags.focused) c.focusRect(.init(inside.x + 1, inside.y + 2, inside.w - 2, inside.h - 4));

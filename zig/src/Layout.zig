@@ -173,18 +173,25 @@ fn isShown(layout: Layout) bool {
     };
 }
 
+/// The room for a label where the lines begin.
+fn startOf(m: Insets) i32 {
+    return if (app.right_to_left) m.right else m.left;
+}
+
 /// The room that is needed for labels to the left in a column.
 fn commonLeft(cells: []const Cell) Error!i32 {
     var most: i32 = 0;
     for (cells) |c| if (c.layout == .widget and isShown(c.layout)) {
-        most = @max(most, (try c.layout.widget.labelMargins()).left);
+        most = @max(most, startOf(try c.layout.widget.labelMargins()));
     };
     return most;
 }
 
 fn margins(w: *const Widget, common_left: ?i32) Error!Insets {
     var m = try w.labelMargins();
-    if (0 < m.left) m.left = common_left orelse m.left;
+    if (0 < startOf(m)) if (common_left) |left| {
+        if (app.right_to_left) m.right = left else m.left = left;
+    };
     return m;
 }
 
@@ -278,7 +285,7 @@ fn arrangeLayout(layout: Layout, area: Rectangle, spacing: i32, common_left: ?i3
                 const wanted = if (across) size.w else size.h;
                 const length = @max(0, wanted + if (c.grows) share.next() else 0);
                 const r: Rectangle = if (across)
-                    .init(at, area.y, length, area.h)
+                    Widget.placedIn(.init(at, area.y, length, area.h), area)
                 else
                     .init(area.x, at, area.w, length);
                 try arrangeLayout(c.layout, r, spacing, left);

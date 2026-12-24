@@ -106,7 +106,8 @@ pub const Column = struct {
     width: i32 = 0,
     /// Its part of the room that is left, as in Browser.Column.
     grow: u16 = 0,
-    /// At the left a widget fills its cell. Else it is only as wide as it measures.
+    /// At the left a widget fills its cell. Else it is only as wide as it measures. Left is where
+    /// the column begins, see app.setRightToLeft().
     alignment: Alignment = .left,
     /// Behind the text.
     color: ?Color = null,
@@ -251,6 +252,7 @@ pub fn create(parent: *Group, rect: Rectangle, label: []const u8) Error!*Table {
     w.flags = .{ .align_top = true, .tab_to_focus = true, .click_to_focus = true };
     errdefer w.destroy();
     try t.area.init(&t.group);
+    t.area.mirrors = true;
     try parent.add(w);
     return t;
 }
@@ -283,7 +285,7 @@ pub fn setSource(t: *Table, source: ?Source) Error!void {
     t.source = source;
     t.current = null;
     t.selection.unsetAll();
-    t.area.scrollTo(0, 0);
+    t.area.scrollToStart();
     try t.rowsChanged();
 }
 
@@ -825,15 +827,14 @@ fn editNext(t: *Table, back: bool) Error!void {
 
 /// Where a cell is in the table, also if it cannot be seen.
 fn cellRect(t: *const Table, m: walk.Mark, column: usize) Rectangle {
-    var x = t.area.view.x - t.area.x;
-    for (t.heads.list[0..column]) |c| x += c.width;
-    return .init(x, t.area.view.y + m.y - t.area.y, t.heads.list[column].width, t.heightOf(t.rowOf(m)));
+    const c = t.heads.list[column];
+    return .init(t.area.view.x - t.area.x + c.x, t.area.view.y + m.y - t.area.y, c.width, t.heightOf(t.rowOf(m)));
 }
 
 fn showCell(t: *Table, m: walk.Mark, column: usize) void {
     const r = t.cellRect(m, column);
     const view = t.area.view;
-    t.area.reveal(.init(r.x - view.x + t.area.x, m.y, @min(r.w, view.w), r.h));
+    t.area.reveal(.init(r.x - view.x + t.area.x, m.y, r.w, r.h));
 }
 
 fn placeEditor(t: *Table) void {
@@ -1053,8 +1054,7 @@ fn placeWidgets(t: *Table) Error!void {
                 var r = t.cellRect(m, column);
                 if (look.alignment != .left) {
                     const w = @min(r.w, (try p.widget.measure()).w);
-                    r.x += if (look.alignment == .right) r.w - w else @divTrunc(r.w - w, 2);
-                    r.w = w;
+                    r = Widget.placedIn(.init(r.x + if (look.alignment == .right) r.w - w else @divTrunc(r.w - w, 2), r.y, w, r.h), r);
                 }
                 try placeWidget(p.widget, r);
             }
@@ -1535,7 +1535,7 @@ fn handleKey(t: *Table) app.Error!bool {
             app.setFocus(w);
             return true;
         },
-        .left, .right => if (try t.focusNext(place, key == .left)) return true,
+        .left, .right => if (try t.focusNext(place, app.readingKey() == .left)) return true,
         // At the end of the row it leaves the table.
         .tab => return !m.ctrl and try t.focusNext(place, m.shift),
         else => {},
@@ -1620,7 +1620,7 @@ fn draw(w: *Widget, c: *Canvas) Error!void {
 }
 
 fn drawCell(c: *Canvas, text: []const u8, r: Rectangle, alignment: Column.Alignment) Error!void {
-    var flags: Flags = .{ .raw_label = true, .align_left = alignment == .left, .align_right = alignment == .right };
+    var flags = Widget.onScreen(.{ .raw_label = true, .align_left = alignment == .left, .align_right = alignment == .right });
     const room: f32 = @floatFromInt(r.w);
     if (std.mem.indexOfScalar(u8, text, '\n') != null or try c.textWidth(text) <= room) return label_text.drawText(c, text, r, flags);
     // Numbers without their first digits would be other numbers, so the start is always there, and
@@ -1666,11 +1666,8 @@ fn drawRows(t: *Table, c: *Canvas) Error!void {
         }
         const base = behind orelse w.style.get(.color);
         if (t.source) |s| {
-            var x = view.x - t.area.x;
             for (t.heads.list, t.looks, 0..) |column, look, i| {
-                const r: Rectangle = .init(x, y, column.width, line.h);
-                x += column.width;
-                if (view.right() <= r.x) break;
+                const r: Rectangle = .init(view.x - t.area.x + column.x, y, column.width, line.h);
                 if (!c.isVisible(r)) continue;
                 const cell = try s.vtable.cell(s.context, row, i);
                 var color = base;

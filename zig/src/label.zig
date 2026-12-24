@@ -32,6 +32,8 @@ const Error = Canvas.Error;
 /// Where the tabs go, if a widget such as Browser has columns. It sets this
 /// while it draws a row. Text is cut off at the end of its column.
 pub var column_widths: []const i32 = &.{};
+/// Room that is kept free where the first of these begins, such as for an icon.
+pub var column_start: i32 = 0;
 /// Between the text and both edges of its column. Widget.drawLabelIn has
 /// already moved the text by this much.
 const column_margin = 3;
@@ -256,6 +258,7 @@ const Layout = struct {
     fn format(l: *Layout, text: []const u8, area_width: i32) Error!void {
         defer l.restore();
         const width: f32 = @floatFromInt(area_width);
+        const rtl = @import("app.zig").right_to_left;
         var x: f32 = 0;
         var y: f32 = 0;
         var line: usize = 0;
@@ -267,14 +270,22 @@ const Layout = struct {
             const columns: f32 = @floatFromInt((end - line + 4) / 4 * 4);
             var w = if (tab) columns * try l.c.textWidth("2") else width - x;
             var room = w;
+            var left = x;
             l.column = null;
             if (column < column_widths.len) {
                 // Less than nothing if the row begins after the first column.
                 w = @floatFromInt(column_widths[column]);
-                room = @max(0, w - 2 * column_margin);
-                l.column = .{ .x = @intFromFloat(x), .w = @max(0, column_widths[column] - column_margin) };
+                const free = if (column == 0) column_start else 0;
+                const from = x + @as(f32, @floatFromInt(free));
+                room = @max(0, w - @as(f32, @floatFromInt(free)) - 2 * column_margin);
+                left = from;
+                l.column = .{ .x = @intFromFloat(from), .w = @max(0, column_widths[column] - free - column_margin) };
+                if (rtl) {
+                    left = width - from - room;
+                    l.column.?.x = @as(i32, @intFromFloat(width - from)) - l.column.?.w;
+                }
             }
-            try l.wrap(text[start..end], x, y, room);
+            try l.wrap(text[start..end], left, y, room);
             if (end == text.len) return;
             start = end + 1;
             if (tab) {
@@ -454,6 +465,7 @@ const Layout = struct {
             'l', 'c', 'r' => {
                 l.flags.align_left = word[0] == 'l';
                 l.flags.align_right = word[0] == 'r';
+                if (@import("app.zig").right_to_left) l.flags = l.flags.mirrored();
             },
             'x' => if (signed) return .{ .move = @round(l.pixels(argument) orelse 0) },
             'y' => if (signed) return .{ .rise = l.pixels(argument) orelse 0 },
@@ -542,8 +554,9 @@ const Layout = struct {
         } else if (!l.flags.align_left) {
             dx = spare / 2;
         }
-        // Do not run into the column to the left.
-        if (0 < x or l.column != null) dx = @max(dx, 0);
+        // Do not run into the column to the left. But the start of a text should be seen.
+        const starts_right = l.column != null and l.level & 1 != 0;
+        if ((0 < x or l.column != null) and !starts_right) dx = @max(dx, 0);
         const line = l.segments.items[first..];
         var ascent: f32 = 0;
         for (line) |s| ascent = @max(ascent, s.ascent);

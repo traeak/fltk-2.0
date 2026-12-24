@@ -241,7 +241,7 @@ pub fn barItem(m: *const Menu, index: usize) Rectangle {
         };
         r.w = size.w + spacing;
     }
-    return r;
+    return Widget.placedIn(r, inside);
 }
 
 pub fn barItemAt(m: *const Menu, x: i32, y: i32) ?usize {
@@ -293,8 +293,8 @@ fn drawChoice(m: *Menu, c: *Canvas) Error!void {
     w.flags.highlight = false;
     try w.drawBox(c);
     const inside = w.style.get(.box).inset(w.flags, .sized(w.rect.w, w.rect.h));
-    const button: Rectangle = .init(inside.right() - inside.h, inside.y, inside.h, inside.h);
-    const r: Rectangle = .init(inside.x, inside.y, inside.w - inside.h, inside.h);
+    const button = Widget.placedIn(.init(inside.right() - inside.h, inside.y, inside.h, inside.h), inside);
+    const r = Widget.placedIn(.init(inside.x, inside.y, inside.w - inside.h, inside.h), inside);
 
     c.setStyle(w.style, w.flags.without(.{ .focused = true }).with(.{ .output = true }));
     const button_box = w.style.get(.button_box);
@@ -321,9 +321,8 @@ fn drawButton(m: *Menu, c: *Canvas) Error!void {
     c.setStyle(w.style, flags);
     try box.draw(c, all);
     const inside = box.inset(flags, all);
-    const text: Rectangle = .init(inside.x, inside.y, inside.w - inside.h, inside.h);
-    try w.drawLabelIn(c, text, flags);
-    try items.drawArrow(c, .init(text.right(), inside.y, inside.h, inside.h), .down);
+    try w.drawLabelIn(c, Widget.placedIn(.init(inside.x, inside.y, inside.w - inside.h, inside.h), inside), flags);
+    try items.drawArrow(c, Widget.placedIn(.init(inside.right() - inside.h, inside.y, inside.h, inside.h), inside), .down);
     try box.overlay(c, all);
 }
 

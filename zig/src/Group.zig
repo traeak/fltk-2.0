@@ -47,6 +47,9 @@ children: std.ArrayList(*Widget) = .empty,
 /// Where the focus was last.
 focus_index: ?usize = null,
 resizable: Resizable = .all,
+/// For groups without a layout that place their children themselves, from right to left if
+/// app.right_to_left is set. Then the arrow keys go the other way, too.
+mirrors: bool = false,
 /// From setLayout. Then `resizable` is not used.
 kept_layout: ?layouts.Kept = null,
 /// What layout() works from, so that shrinking and growing again restores
@@ -369,25 +372,25 @@ pub fn drawOutsideLabel(g: *const Group, child: *Widget, c: *Canvas) Error!void 
     if (flags.align_top and flags.align_bottom) {
         // Beside the widget: at its bottom with align_left, else at its top.
         if (flags.align_left) flags.align_top = false else flags.align_bottom = false;
-        r = if (flags.align_right) to_right else to_left;
-        flags.align_left = flags.align_right;
-        flags.align_right = !flags.align_left;
+        const on_right = flags.align_right != app.right_to_left;
+        r = if (on_right) to_right else to_left;
+        flags.align_left = on_right;
+        flags.align_right = !on_right;
     } else if (flags.align_top) {
         r = .init(r.x, 0, r.w, r.y);
+        flags = Widget.onScreen(flags);
         flags.align_top = false;
         flags.align_bottom = true;
     } else if (flags.align_bottom) {
         r = .init(r.x, r.bottom(), r.w, h - r.bottom());
+        flags = Widget.onScreen(flags);
         flags.align_bottom = false;
         flags.align_top = true;
-    } else if (flags.align_left) {
-        r = to_left;
-        flags.align_left = false;
-        flags.align_right = true;
     } else {
-        r = to_right;
-        flags.align_right = false;
-        flags.align_left = true;
+        const on_right = !flags.align_left != app.right_to_left;
+        r = if (on_right) to_right else to_left;
+        flags.align_left = on_right;
+        flags.align_right = !on_right;
     }
     flags.highlight = false;
     flags.pushed = false;
@@ -398,13 +401,14 @@ pub fn drawOutsideLabel(g: *const Group, child: *Widget, c: *Canvas) Error!void 
 
 // Events
 
-/// Where the current key moves the focus, or .none.
-pub fn navigationKey() event.Key {
+/// Where the current key moves the focus in the order of the children, or .none.
+pub fn navigationKey(g: *const Group) event.Key {
     // Those are for shortcuts.
     if (app.current.modifiers.alt or app.current.modifiers.meta) return .none;
     return switch (app.current.key) {
         .tab => if (app.current.modifiers.ctrl) .none else if (app.current.modifiers.shift) .left else .right,
-        .up, .down, .left, .right => app.current.key,
+        // Children that were placed by coordinates stay where they are.
+        .up, .down, .left, .right => |key| if (g.mirrors or g.kept_layout != null) app.readingKey() else key,
         else => .none,
     };
 }
@@ -454,7 +458,7 @@ fn isPreferred(child: *const Widget) bool {
 
 fn handleFocus(g: *Group) bool {
     const all = g.children.items;
-    switch (navigationKey()) {
+    switch (g.navigationKey()) {
         .right, .down => for (all) |child| if (tryFocus(child)) return true,
         .left, .up => {
             var i = all.len;
@@ -472,7 +476,7 @@ fn handleFocus(g: *Group) bool {
 /// Moves the focus with tab and the arrow keys.
 fn navigate(g: *Group) bool {
     const all = g.children.items;
-    const key = navigationKey();
+    const key = g.navigationKey();
     if (all.len == 0 or key == .none) return false;
     const back = key == .left or key == .up;
     const previous = g.focus_index orelse 0;

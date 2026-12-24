@@ -166,8 +166,8 @@ fn layout(w: *Widget) Error!void {
     try Widget.layoutDefault(w);
     const r = w.style.get(.box).inset(w.flags, .sized(w.rect.w, w.rect.h));
     const side = @max(0, @min(r.h, r.w));
-    b.input.widget.resize(.init(r.x, r.y, r.w - side, r.h));
-    b.menu.widget().resize(.init(r.right() - side, r.y, side, side));
+    b.input.widget.resize(Widget.placedIn(.init(r.x, r.y, r.w - side, r.h), r));
+    b.menu.widget().resize(Widget.placedIn(.init(r.right() - side, r.y, side, side), r));
     try b.group.layoutChildren();
 }
 

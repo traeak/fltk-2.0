@@ -312,17 +312,19 @@ fn draw(w: *Widget, c: *Canvas) Widget.Error!void {
         c.color = style.get(.selection_text_color).contrast(selection);
     };
     try box.draw(c, r);
-    var text = box.inset(flags, r);
+    const inside = box.inset(flags, r);
+    var text = inside;
     if (b.mark != .none) {
         const size = b.markSize();
         const y = text.y + ((text.h - size) >> 1);
         if (b.mark == .enter) {
             text.w -= size + 3;
-            drawEnter(c, .init(text.right(), y, size, size));
+            drawEnter(c, Widget.placedIn(.init(text.right(), y, size, size), inside));
         } else {
-            try b.drawMark(c, .init(text.x + 3, y, size, size));
+            try b.drawMark(c, Widget.placedIn(.init(text.x + 3, y, size, size), inside));
             text.setLeft(text.x + size + 3);
         }
+        text = Widget.placedIn(text, inside);
         c.setStyle(&style, flags);
     }
     try w.drawLabelIn(c, text, flags);

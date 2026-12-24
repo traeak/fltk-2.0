@@ -58,6 +58,13 @@ pub const Flags = packed struct(u32) {
     pub fn any(a: Flags, b: Flags) bool {
         return a.bits() & b.bits() != 0;
     }
+    /// With left and right exchanged.
+    pub fn mirrored(f: Flags) Flags {
+        var out = f;
+        out.align_left = f.align_right;
+        out.align_right = f.align_left;
+        return out;
+    }
     /// True if the label belongs outside the widget, drawn by its parent.
     pub fn labelOutside(f: Flags) bool {
         return f.any(position_mask) and !f.align_inside;

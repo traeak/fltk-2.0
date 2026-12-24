@@ -38,6 +38,8 @@ kept: std.ArrayList(Offsets) = .empty,
 /// Where the tiles would be if the user had not dragged anything.
 natural: std.ArrayList(Rectangle) = .empty,
 grip: Grip = .{},
+/// What app.right_to_left was when the edges were found.
+from_right: bool = false,
 /// Since the button went down.
 moved: bool = false,
 
@@ -172,7 +174,7 @@ pub fn reset(t: *TiledGroup) void {
     t.group.widget.relayout();
 }
 
-/// Moves the edge at the right of a child, as the user can. This is for when
+/// Moves the edge at the right of a child on the screen, as the user can. This is for when
 /// the group has its size, so after the window is shown. The place is relative
 /// to the group. Does not call back.
 pub fn moveRight(t: *TiledGroup, child: *const Widget, x: i32) Error!void {
@@ -214,7 +216,10 @@ fn layout(w: *Widget) Error!void {
     // The program placed the children anew.
     if (g.kept_layout == null and g.original.items.len == 0) t.tiles.clearRetainingCapacity();
     try t.findNatural(why, area);
-    if (!t.isCurrent()) try t.findEdges();
+    // A layout goes the other way then, and the edges are in another order.
+    const turns = g.kept_layout != null and t.from_right != app.right_to_left;
+    if (turns or !t.isCurrent()) try t.findEdges(turns);
+    t.from_right = app.right_to_left;
     // If some are not in line any more, the first one counts.
     var i = t.tiles.items.len;
     while (0 < i) {
@@ -319,8 +324,13 @@ fn offsetsOf(t: *TiledGroup, w: *const Widget) ?*Offsets {
     } else null;
 }
 
-fn findEdges(t: *TiledGroup) Error!void {
+fn findEdges(t: *TiledGroup, turns: bool) Error!void {
     try t.keepOffsets();
+    if (turns) for (t.kept.items) |*o| {
+        const left = o.left;
+        o.left = -o.right;
+        o.right = -left;
+    };
     t.grip = .{};
     t.tiles.clearRetainingCapacity();
     t.columns.all.clearRetainingCapacity();

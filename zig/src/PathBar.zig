@@ -107,7 +107,7 @@ fn place(b: *PathBar) Error!void {
     var x: i32 = 0;
     for (b.parts) |*p| {
         p.w = @min(p.w, b.widget.rect.w - x);
-        p.x = x;
+        p.x = b.widget.placed(.init(x, 0, p.w, 0)).x;
         x += p.w;
     }
 }

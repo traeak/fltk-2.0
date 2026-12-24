@@ -38,6 +38,8 @@ pub const Options = struct {
     /// Desktops use it to find out which program a window belongs to: it should be the
     /// name of its .desktop file.
     class: [:0]const u8 = "fltk",
+    /// See setRightToLeft().
+    right_to_left: bool = false,
 };
 
 pub var gpa: std.mem.Allocator = undefined;
@@ -47,6 +49,9 @@ pub var backend: platform.Backend = undefined;
 /// From the options or the environment, for backends.
 pub var forced_scale: ?f32 = null;
 pub var class: [:0]const u8 = "fltk";
+
+/// Change it with setRightToLeft().
+pub var right_to_left: bool = false;
 
 /// The current event.
 pub var current: event.State = .{};
@@ -123,6 +128,7 @@ pub fn init(allocator: std.mem.Allocator, io_: std.Io, options: Options) InitErr
         .sdl3 => try @import("Sdl3.zig").create(gpa),
         .none => return error.NoBackend,
     };
+    right_to_left = options.right_to_left;
     windows = .empty;
     timeouts = .empty;
     checks = .empty;
@@ -371,6 +377,26 @@ pub var restyled: u32 = 0;
 pub fn restyle() void {
     restyled +%= 1;
     for (windows.items) |w| w.restyle();
+}
+
+/// For languages such as Hebrew and Arabic: menus, columns, and widgets in rows begin at the
+/// right. Then "left" in a layout, an alignment or a side means where things begin, and "right"
+/// where they end. Widgets that were placed by their coordinates stay there, and the direction
+/// of a text depends on what is in it.
+pub fn setRightToLeft(on: bool) void {
+    if (on == right_to_left) return;
+    right_to_left = on;
+    restyle();
+}
+
+/// The current key, with .left for the arrow that goes back to where things begin.
+pub fn readingKey() event.Key {
+    if (!right_to_left) return current.key;
+    return switch (current.key) {
+        .left => .right,
+        .right => .left,
+        else => |key| key,
+    };
 }
 
 // Timeouts and checks
