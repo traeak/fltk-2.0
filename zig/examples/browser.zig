@@ -3,7 +3,7 @@
 // Licensed under the FLTK Library License (GNU LGPL v2 with exceptions);
 // see COPYING at the top of the repository.
 
-//! Cards with tabs: a tree, a list with a million rows, rows with widgets, and text to copy.
+//! Cards with tabs: a tree whose rows can be put elsewhere with the mouse, a list with a million rows, rows with widgets, and text to copy.
 
 const std = @import("std");
 const fltk = @import("fltk");
@@ -202,6 +202,7 @@ pub fn main(process: std.process.Init) !void {
         "Animals/Fish/Pike",          "Animals/Horse",      "Stones/Granite",    "Stones/Slate",
         "Something without children",
     }) |path| _ = try tree.add(path);
+    tree.moving = .own_rows;
     tree.group.widget.setCallback(report, tree);
     tree.items.children.items[1].tooltip = "They can move";
     try tree.reveal(.init(&.{ 0, 0, 1 }));

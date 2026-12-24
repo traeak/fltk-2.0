@@ -108,6 +108,15 @@ pub fn reveal(a: *ScrollArea, r: Rectangle) void {
     );
 }
 
+/// While something is moved with the mouse: -1 near the top of the view or above it, 1 near the bottom, and 0
+/// elsewhere or if there is nothing more that way.
+pub fn edgeAtMouse(a: *const ScrollArea) i32 {
+    const near = @min(12, @divTrunc(a.view.h, 4));
+    const y = app.current.y - a.view.y;
+    if (y < near and 0 < a.y) return -1;
+    return if (a.view.h - near <= y and a.y < a.content.h - a.view.h) 1 else 0;
+}
+
 /// For the mouse wheel. False at the end, then it is for what is around this.
 pub fn turn(a: *ScrollArea, dx: f64, dy: f64) bool {
     const lines = Scrollbar.wheel_lines * a.vertical_bar.slider.number.line();

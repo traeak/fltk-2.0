@@ -121,6 +121,10 @@ multiple: bool = false,
 /// If set the user can drag the selected rows. With `multiple` a row must be selected before that, as
 /// dragging the mouse over others selects them.
 dragging: ?Dragging = null,
+/// If set the user can put the selected rows elsewhere in the browser with the mouse, also into other
+/// parents. A line or a frame shows where. As with `dragging` a row must be selected before that if there is
+/// `multiple`. The escape key ends it. If there is `dragging`, too, that begins when the mouse leaves the browser.
+moving: ?Moving = null,
 /// Lines between the rows of a tree.
 shows_lines: bool = true,
 /// How much it should have room for, see Widget.measure: characters across, and
@@ -154,6 +158,11 @@ has_boxes: bool = false,
 /// See reveal().
 wanted_in_view: ?Mark = null,
 push: Push = .nothing,
+landing: ?Landing = null,
+/// How many rows are moved, without those that are inside of others.
+moved_count: usize = 0,
+/// If there is a timeout for scrolling.
+scrolls: bool = false,
 pushed_box: Mark = .{},
 
 const Pooled = struct {
@@ -182,8 +191,28 @@ pub const Dragging = struct {
     start: *const fn (*anyopaque, *Browser) app.Error!bool,
 };
 
-/// With "hold" a row is dragged when the mouse moves.
-const Push = enum { nothing, open_box, select, deselect, hold, column_edge };
+/// For rows that the user can put elsewhere.
+pub const Moving = struct {
+    context: ?*anyopaque = null,
+    /// Puts the selected rows, together and in the same order, where the mark is. That is in front of the row which is there
+    /// now, or after the last one in that parent. Rows inside of selected ones go along with those.
+    /// Must not destroy the browser.
+    move: *const fn (?*anyopaque, *Browser, Mark) app.Error!void,
+    /// If the rows may go there. Null is for everywhere.
+    accepts: ?*const fn (?*anyopaque, *Browser, Mark) bool = null,
+
+    /// For the rows in "items", so without a source. Calls moveSelected().
+    pub const own_rows: Moving = .{ .move = moveOwn };
+    fn moveOwn(_: ?*anyopaque, b: *Browser, to: Mark) app.Error!void {
+        try b.moveSelected(to);
+    }
+};
+
+/// Where rows would go: a line this far from the top, or a frame around a parent of this height.
+const Landing = struct { to: Mark, y: i32, h: i32 = 0 };
+
+/// With "hold" a row is dragged when the mouse moves. It is "stopped" after the escape key.
+const Push = enum { nothing, open_box, select, deselect, hold, move, stopped, column_edge };
 
 const vtable: Widget.VTable = .{ .draw = draw, .handle = handle, .measure = measure, .layout = layout, .destroy = destroy };
 
@@ -639,6 +668,49 @@ fn destroyItems(w: *Widget) void {
     app.gpa.destroy(g);
 }
 
+/// If it is in a row that is selected, but not that row itself.
+fn isInSelected(b: *const Browser, m: *const Mark) Error!bool {
+    for (1..m.level + 1) |n| if (try b.isSelected(.init(m.path()[0..n]))) return true;
+    return false;
+}
+
+/// The next selected row that is not inside of another one. Also goes through closed ones.
+fn nextMoved(b: *const Browser, after: ?Mark) Error!?Mark {
+    if (!b.multiple) {
+        const m = b.current orelse return null;
+        return if (after == null and b.exists(&m)) m else null;
+    }
+    const all: AllRows = .{ .rows = b.rowsOf() };
+    var it = if (after) |m| try walk.next(all, m) else try walk.first(all);
+    while (it) |m| : (it = try walk.next(all, m)) if (try b.isSelected(m) and !try b.isInSelected(&m)) return m;
+    return null;
+}
+
+/// Puts the selected rows of "items" where the mark is, see Moving. Opens the parent they are in then.
+pub fn moveSelected(b: *Browser, to: Mark) Error!void {
+    std.debug.assert(b.source == null);
+    if (try b.isInSelected(&to)) return;
+    var moved: std.ArrayList(*Widget) = .empty;
+    defer moved.deinit(app.gpa);
+    var it = try b.nextMoved(null);
+    while (it) |m| : (it = try b.nextMoved(m)) try moved.append(app.gpa, try b.item(m));
+    const parent = if (to.level == 0) b.items else (try b.item(.init(to.path()[0..to.level]))).asGroup().?;
+    const current = try b.currentItem();
+    const siblings = parent.children.items;
+    // What they will be in front of.
+    const behind = for (siblings[@min(to.indexes[to.level], siblings.len)..]) |w| {
+        if (std.mem.indexOfScalar(*Widget, moved.items, w) == null) break w;
+    } else null;
+    // Either all of them are moved or none.
+    try parent.children.ensureUnusedCapacity(app.gpa, moved.items.len);
+    for (moved.items) |w| try parent.insert(w, if (behind) |other| parent.find(other).? else parent.children.items.len);
+    if (parent != b.items) parent.widget.flags.state = true;
+    b.first_visible = null;
+    b.rowsChanged();
+    b.setCurrent(if (current) |w| b.find(w) else null);
+    if (b.current) |m| try b.reveal(m);
+}
+
 fn exists(b: *const Browser, m: *const Mark) bool {
     for (m.path(), 0..) |i, level| if ((b.rowsOf().children(m.path()[0..level]) orelse 0) <= i) return false;
     return true;
@@ -1047,6 +1119,14 @@ fn handleEvent(b: *Browser, e: Event) Error!bool {
             try b.released();
             return true;
         },
+        .timeout => {
+            b.scrolls = false;
+            if (b.push == .move) {
+                b.area.scrollBy(0, @as(f64, @floatFromInt(b.area.edgeAtMouse())) * @ceil(b.area.vertical_bar.slider.number.line() / 2));
+                try b.moveOn();
+            }
+            return true;
+        },
         .key => return b.handleKey(),
         .show, .hide, .activate, .deactivate => return Group.handleWidget(w, e),
         else => return Widget.handleDefault(w, e),
@@ -1076,7 +1156,7 @@ fn pushed(b: *Browser) Error!void {
     // Only the second click on the same row is a double click.
     if (b.current == null or !b.current.?.eql(&here)) app.current.clicks = 0;
     var changed = false;
-    if (!adds and b.dragging != null and (!b.multiple or try b.isSelected(here))) b.push = .hold;
+    if (!adds and (b.dragging != null or b.moving != null) and (!b.multiple or try b.isSelected(here))) b.push = .hold;
     if (b.push == .hold and b.multiple) {
         // The others stay selected until the button goes up, as they may be dragged, too.
         b.setCurrent(here);
@@ -1099,13 +1179,15 @@ fn dragged(b: *Browser) Error!void {
     if (b.push == .hold) {
         if (app.current.is_click or b.current == null) return;
         b.push = .select;
-        const d = b.dragging orelse return;
-        if (d.start(d.context, b) catch |err| return app.fail(err)) {
-            // There will be no release.
-            b.push = .nothing;
-            return b.finish();
+        b.moved_count = 0;
+        if (b.moving != null) {
+            var it = try b.nextMoved(null);
+            while (it) |m| : (it = try b.nextMoved(m)) b.moved_count += 1;
         }
+        if (0 < b.moved_count) b.push = .move else if (b.dragOut()) return;
     }
+    if (b.push == .move) return b.moveOn();
+    if (b.push == .stopped) return;
     const start = b.current orelse return;
     const to = here orelse try b.last() orelse return;
     if (to.eql(&start)) return;
@@ -1116,11 +1198,108 @@ fn dragged(b: *Browser) Error!void {
     if (changed) b.tell(.selected);
 }
 
+/// If the program began to drag something. Then do nothing after it.
+fn dragOut(b: *Browser) bool {
+    const d = b.dragging orelse return false;
+    const began = d.start(d.context, b) catch |err| failed: {
+        app.fail(err);
+        break :failed false;
+    };
+    if (!began) return false;
+    // There will be no release.
+    b.push = .nothing;
+    b.setLanding(null);
+    b.finish();
+    return true;
+}
+
+fn setLanding(b: *Browser, landing: ?Landing) void {
+    if (landing == null and b.landing == null) return;
+    if (landing) |new| if (b.landing) |old| if (new.to.eql(&old.to) and new.y == old.y and new.h == old.h) return;
+    b.landing = landing;
+    b.group.widget.redraw();
+}
+
+/// The mouse is elsewhere while rows are moved, or the browser has scrolled.
+fn moveOn(b: *Browser) Error!void {
+    const w = &b.group.widget;
+    if (!Widget.eventInside(.sized(w.rect.w, w.rect.h)) and b.dragOut()) return;
+    b.setLanding(try b.landingAtMouse());
+    if (b.scrolls or b.area.edgeAtMouse() == 0) return;
+    try w.addTimeout(0.05);
+    b.scrolls = true;
+}
+
+/// Null beside the browser, where the rows would stay as they are, and where they cannot go.
+fn landingAtMouse(b: *Browser) Error!?Landing {
+    const w = &b.group.widget;
+    if (app.current.x < 0 or w.rect.w <= app.current.x) return null;
+    const rows = b.rowsOf();
+    const y = std.math.clamp(app.current.y - b.area.view.y, 0, @max(0, b.area.view.h - 1)) + b.area.y;
+    var l: Landing = .{ .to = .init(&.{@intCast(rows.children(&.{}) orelse 0)}), .y = b.extent.h };
+    if (try walk.seek(rows, b.first_visible, y)) |m| {
+        const row = try rows.row(m.path());
+        const inside = if (m.level + 1 < walk.max_depth) rows.children(m.path()) else null;
+        const quarter = @divTrunc(4 * (y - m.y), @max(1, row.height));
+        l = .{ .to = m, .y = m.y };
+        if (inside != null and (quarter == 1 or quarter == 2)) {
+            // Into it, after what is there.
+            l.h = row.height;
+            l.to.level += 1;
+            l.to.indexes[l.to.level] = @intCast(inside.?);
+        } else if (2 <= quarter) {
+            l.y += row.height;
+            if (row.open and 0 < inside orelse 0) {
+                l.to.level += 1;
+                l.to.indexes[l.to.level] = 0;
+            } else {
+                l.to.indexes[l.to.level] += 1;
+                // After the last one in a parent, farther out is after that parent.
+                var x = app.current.x - b.area.view.x + b.area.x;
+                if (app.right_to_left) x = b.area.content.w - 1 - x;
+                while (0 < l.to.level and x < b.indent(&l.to) - b.boxWidth() and
+                    (rows.children(l.to.path()[0..l.to.level]) orelse 0) <= l.to.indexes[l.to.level])
+                {
+                    l.to.level -= 1;
+                    l.to.indexes[l.to.level] += 1;
+                }
+            }
+        }
+    }
+    if (try b.isInSelected(&l.to)) return null;
+    // Between the selected ones, if these are all.
+    const n = rows.children(l.to.path()[0..l.to.level]) orelse 0;
+    var sibling = l.to;
+    const index = &sibling.indexes[sibling.level];
+    var together: usize = 0;
+    while (0 < index.*) {
+        index.* -= 1;
+        if (!try b.isSelected(sibling)) break;
+        together += 1;
+    }
+    index.* = l.to.indexes[l.to.level];
+    while (index.* < n and try b.isSelected(sibling)) : (index.* += 1) together += 1;
+    if (together == b.moved_count) return null;
+    if (b.moving.?.accepts) |accepts| if (!accepts(b.moving.?.context, b, l.to)) return null;
+    return l;
+}
+
 fn released(b: *Browser) Error!void {
     const was = b.push;
     b.push = .nothing;
     b.group.widget.redraw();
     if (was == .column_edge) return b.setEdgeCursor();
+    if (was == .move or was == .stopped) {
+        const landing = b.landing;
+        b.setLanding(null);
+        app.current.is_click = false;
+        app.current.clicks = 0;
+        // The rows may have changed since then.
+        if (landing) |l| if (b.moving) |moving| if (l.to.level == 0 or b.exists(&.init(l.to.path()[0..l.to.level]))) {
+            moving.move(moving.context, b, l.to) catch |err| app.fail(err);
+        };
+        return b.finish();
+    }
     if (was == .open_box) {
         const m = b.pushed_box;
         app.current.is_click = false;
@@ -1152,6 +1331,11 @@ fn handleKey(b: *Browser) Error!bool {
     const w = &b.group.widget;
     const m = app.current.modifiers;
     const key = app.current.key;
+    if (b.push == .move and key == .escape) {
+        b.push = .stopped;
+        b.setLanding(null);
+        return true;
+    }
     if (key.character()) |c| {
         // It got the key already, or gets the focus now.
         if (b.focusIsInside()) return false;
@@ -1294,6 +1478,18 @@ fn drawRows(b: *Browser, c: *Canvas) Error!void {
         if (is_current and w.isFocused()) c.focusRect(.init(@max(r.x, view.x), y, @min(r.right(), view.right()) - @max(r.x, view.x), h));
         b.drawLines(c, &m, .init(view.x - b.area.x + if (app.right_to_left) width - left else 0, y, left, h), open);
         it = try b.next(m);
+    }
+    if (b.landing) |l| {
+        c.color = w.style.get(.selection_color);
+        const y = view.y + l.y - b.area.y;
+        if (0 < l.h) {
+            const frame: Rectangle = .init(view.x, y, view.w, l.h);
+            c.strokeRect(frame);
+            c.strokeRect(frame.inset(1));
+        } else {
+            const left = b.indent(&l.to);
+            c.fillRect(Widget.placedIn(.init(view.x + left, std.math.clamp(y - 1, view.y, @max(view.y, view.bottom() - 2)), view.w - left, 2), view));
+        }
     }
 }
 

@@ -8088,6 +8088,239 @@ test "dragging the rows of a table" {
     try expectEqual(fltk.Table.Place{ .row = 3, .column = 0 }, t.editing.?);
 }
 
+/// Holds the button at one place and goes to another one, without releasing it.
+fn holdTo(s: *Setup, window: *fltk.Window, from: [2]i32, to: [2]i32) !void {
+    app.current.is_click = false;
+    try mouse(s, window, from[0], from[1], true);
+    try moveTo(s, window, from[0] + 9, from[1]);
+    try moveTo(s, window, to[0], to[1]);
+}
+
+fn labelsOf(b: *fltk.Browser, buffer: []u8) ![]const u8 {
+    var n: usize = 0;
+    var it = try b.first();
+    while (it) |m| : (it = try b.next(m)) {
+        const text = std.fmt.bufPrint(buffer[n..], "{d}{s} ", .{ m.level, (try b.item(m)).label }) catch unreachable;
+        n += text.len;
+    }
+    return buffer[0..n];
+}
+
+test "putting the rows of a tree elsewhere" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(300, 300, "test");
+    defer window.destroy();
+    const b: *fltk.Browser = try .create(&window.group, .init(0, 0, 200, 300), "");
+    b.row_height = 20;
+    for ([_][]const u8{ "p/a", "p/b", "q/c", "d", "e" }) |path| _ = try b.add(path);
+    b.moving = .own_rows;
+    b.group.widget.when = .{ .release = true };
+    b.group.widget.setCallback(countCall, null);
+    _ = try b.setOpen(.init(&.{0}), true);
+    try window.show();
+    try s.headless.post(window, .focus_in);
+    try app.check();
+    var buffer: [200]u8 = undefined;
+    try expectText("0p 1a 1b 0q 0d 0e ", try labelsOf(b, &buffer));
+    const x = 100;
+    const top = b.area.view.y;
+
+    // "e" in front of "p".
+    calls = 0;
+    try holdTo(&s, window, .{ x, top + 110 }, .{ x, top + 2 });
+    try expect(b.landing != null and b.landing.?.h == 0 and b.landing.?.y == 0);
+    // There is a line.
+    const ink = fltk.Browser.default_style.get(.selection_color).pixel();
+    try expectEqual(ink, window.surface.at(150, @intCast(top)));
+    try mouse(&s, window, x, top + 2, false);
+    try expect(b.landing == null);
+    try expectText("0e 0p 1a 1b 0q 0d ", try labelsOf(b, &buffer));
+    try expectText("e", try currentLabel(b));
+    try expectEqual(1, calls);
+    // Now "d" into "q", which was closed, and "a" after it in there.
+    try holdTo(&s, window, .{ x, top + 110 }, .{ x, top + 90 });
+    try expectEqual(20, b.landing.?.h);
+    try expectEqual(ink, window.surface.at(150, @intCast(top + 80)));
+    try mouse(&s, window, x, top + 90, false);
+    try expectText("0e 0p 1a 1b 0q 1c 1d ", try labelsOf(b, &buffer));
+    try expectText("d", try currentLabel(b));
+    try carry(&s, window, .{ x, top + 50 }, .{ x, top + 138 }, .{});
+    try expectText("0e 0p 1b 0q 1c 1d 1a ", try labelsOf(b, &buffer));
+    // Farther out it is after the parent.
+    try carry(&s, window, .{ x, top + 130 }, .{ b.area.view.x + 5, top + 138 }, .{});
+    try expectText("0e 0p 1b 0q 1c 1d 0a ", try labelsOf(b, &buffer));
+    // Below all rows, and with all that is in it.
+    try carry(&s, window, .{ x, top + 30 }, .{ x, top + 220 }, .{});
+    try expectText("0e 0q 1c 1d 0a 0p 1b ", try labelsOf(b, &buffer));
+
+    // Not into itself, not where it is, and not beside the browser.
+    const before = try testing.allocator.dupe(u8, try labelsOf(b, &buffer));
+    defer testing.allocator.free(before);
+    for ([_][2]i32{ .{ x, top + 30 }, .{ x, top + 45 }, .{ x, top + 22 }, .{ x, top + 2 + 60 }, .{ 250, top + 2 } }) |to| {
+        try holdTo(&s, window, .{ x, top + 30 }, to);
+        if (b.landing) |l| std.debug.print("{any} {any}\n", .{ to, l.to.path() });
+        try expect(b.landing == null);
+        try mouse(&s, window, to[0], to[1], false);
+    }
+    try expectText(before, try labelsOf(b, &buffer));
+    // The escape key ends it, and then moving on does nothing.
+    try holdTo(&s, window, .{ x, top + 10 }, .{ x, top + 220 });
+    try expect(b.landing != null);
+    try press(&s, window, .escape, "");
+    try expect(b.landing == null);
+    try moveTo(&s, window, x, top + 200);
+    try expect(b.landing == null);
+    try mouse(&s, window, x, top + 200, false);
+    try expectText(before, try labelsOf(b, &buffer));
+    try expectText("e", try currentLabel(b));
+
+    // Several, some of them inside of others. They go in the order in which they are.
+    b.multiple = true;
+    _ = try b.selectOnly(null);
+    for ([_]fltk.Browser.Mark{ .init(&.{0}), .init(&.{1}), .init(&.{ 1, 1 }), .init(&.{ 3, 0 }) }) |m| _ = try b.setSelected(m, true);
+    try carry(&s, window, .{ x, top + 10 }, .{ x, top + 98 }, .{});
+    try expectText("0a 0e 0q 1c 1d 0b 0p ", try labelsOf(b, &buffer));
+    try expectText("e", try currentLabel(b));
+    try expect(try b.isSelected(.init(&.{3})) and !try b.isSelected(.init(&.{0})));
+    // What the program does not accept.
+    const Own = struct {
+        fn move(_: ?*anyopaque, browser: *fltk.Browser, to: fltk.Browser.Mark) !void {
+            try browser.moveSelected(to);
+        }
+        fn accepts(_: ?*anyopaque, _: *fltk.Browser, to: fltk.Browser.Mark) bool {
+            return to.level == 0;
+        }
+    };
+    b.multiple = false;
+    b.moving = .{ .move = Own.move, .accepts = Own.accepts };
+    b.setCurrent(null);
+    try holdTo(&s, window, .{ x, top + 10 }, .{ x, top + 50 });
+    try expect(b.landing == null);
+    try moveTo(&s, window, x, top + 42);
+    try expect(b.landing != null);
+    try mouse(&s, window, x, top + 42, false);
+    try expectText("0e 0a 0q 1c 1d 0b 0p ", try labelsOf(b, &buffer));
+}
+
+test "putting the rows of a table elsewhere" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(440, 300, "test");
+    defer window.destroy();
+    var orders: Orders = .{};
+    defer orders.list.deinit(testing.allocator);
+    try orders.start(&window.group, .init(0, 0, 440, 200), 40);
+    const t = orders.table;
+    t.row_height = 24;
+    try t.rowsChanged();
+    const field: *fltk.Input = try .create(&window.group, .init(0, 210, 440, 24), "");
+    const Own = struct {
+        fn move(context: *anyopaque, table: *fltk.Table, to: usize) !void {
+            try table.moveSelected(Orders.Order, Orders.from(context).list.items, to);
+        }
+        fn drag(_: *anyopaque, table: *fltk.Table) !bool {
+            try app.startDrag(&table.group.widget, "dragged");
+            return true;
+        }
+        fn expectOrder(o: *const Orders, wanted: []const u32) !void {
+            for (wanted, o.list.items[0..wanted.len]) |number, order| try expectEqual(number, order.number);
+        }
+    };
+    t.moving = .{ .context = &orders, .move = Own.move };
+    try window.show();
+    try s.headless.post(window, .focus_in);
+    try app.check();
+    const x = t.area.view.x + 8;
+    const y = t.area.view.y + 12;
+
+    // Down, up, and to where it was.
+    try holdTo(&s, window, .{ x, y }, .{ x, y + 48 + 5 });
+    try expectEqual(3, t.landing.?.to);
+    const ink = fltk.Table.default_style.get(.selection_color).pixel();
+    try expectEqual(ink, window.surface.at(300, @intCast(t.area.view.y + 72)));
+    try mouse(&s, window, x, y + 53, false);
+    try Own.expectOrder(&orders, &.{ 1, 2, 0, 3 });
+    try expectEqual(2, t.current.?);
+    try carry(&s, window, .{ x, y + 72 }, .{ x, y - 5 }, .{});
+    try Own.expectOrder(&orders, &.{ 3, 1, 2, 0, 4 });
+    for ([_]i32{ 19, 5, -5, 24 - 5 }) |by| {
+        try holdTo(&s, window, .{ x, y }, .{ x, y + by });
+        try expect(t.landing == null);
+        try mouse(&s, window, x, y + by, false);
+    }
+    try Own.expectOrder(&orders, &.{ 3, 1, 2, 0, 4 });
+
+    // Several that are not together, with their widgets.
+    t.multiple = true;
+    try t.rowsChanged();
+    _ = t.selectOnly(1);
+    _ = t.setSelected(3, true);
+    t.setCurrent(3);
+    try app.check();
+    const part = orders.part(1, 1).?;
+    try expect(part.takeFocus());
+    try carry(&s, window, .{ x, y + 24 }, .{ x, y + 96 + 5 }, .{});
+    try Own.expectOrder(&orders, &.{ 3, 2, 4, 1, 0, 5 });
+    try expect(t.isSelected(3) and t.isSelected(4) and !t.isSelected(1));
+    try expectEqual(3, t.current.?);
+    try app.check();
+    try expectEqual(3, t.placeOf(orders.part(1, 1).?).?.row);
+
+    // The one that has the focus goes along with its row.
+    const busy = orders.part(1, 1).?;
+    try expect(busy.takeFocus());
+    try t.moveSelected(Orders.Order, orders.list.items, 2);
+    try expectEqual(2, t.placeOf(busy).?.row);
+    try app.check();
+    try expectEqual(busy, orders.part(1, 1).?);
+    try expect(busy.containsOptional(app.focus()));
+    try Own.expectOrder(&orders, &.{ 3, 2, 1, 0, 4, 5 });
+    try t.moveSelected(Orders.Order, orders.list.items, 5);
+    try app.check();
+    try Own.expectOrder(&orders, &.{ 3, 2, 4, 1, 0, 5 });
+
+    // It scrolls near the edge, down to the end, also without moving.
+    try holdTo(&s, window, .{ x, y + 72 }, .{ x, t.area.view.bottom() - 3 });
+    for (0..400) |_| {
+        if (t.area.y == t.area.content.h - t.area.view.h) break;
+        try app.wait(0.06);
+    } else return error.TestUnexpectedResult;
+    try app.check();
+    try expectEqual(40, t.landing.?.to);
+    try mouse(&s, window, x, t.area.view.bottom() - 3, false);
+    try expectEqual(1, orders.list.items[38].number);
+    try expectEqual(0, orders.list.items[39].number);
+    try expect(t.isSelected(38) and t.isSelected(39));
+
+    // Leaving the table drags, and the escape key ends both.
+    t.dragging = .{ .context = &orders, .start = Own.drag };
+    t.area.scrollTo(0, 0);
+    try app.check();
+    _ = t.selectOnly(0);
+    try carry(&s, window, .{ x, y }, .{ 100, 220 }, .{});
+    try expectText("dragged", field.text());
+    try expect(t.landing == null);
+    try Own.expectOrder(&orders, &.{ 3, 2, 4 });
+    try expect(t.group.widget.takeFocus());
+    try holdTo(&s, window, .{ x, y }, .{ x, y + 53 });
+    try expect(t.landing != null);
+    try press(&s, window, .escape, "");
+    try mouse(&s, window, x, y + 53, false);
+    try Own.expectOrder(&orders, &.{ 3, 2, 4 });
+    // Not while it is sorted.
+    t.dragging = null;
+    t.multiple = false;
+    t.setSorted(.{ .column = 0 });
+    try app.check();
+    try holdTo(&s, window, .{ x, y }, .{ x, y + 53 });
+    try expect(t.landing == null);
+    try mouse(&s, window, x, y + 53, false);
+    try Own.expectOrder(&orders, &.{ 3, 2, 4 });
+}
+
 test "rows of a table with different heights" {
     var s: Setup = undefined;
     try s.start();

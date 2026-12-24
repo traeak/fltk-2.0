@@ -159,6 +159,15 @@ pub const Dragging = struct {
     start: *const fn (*anyopaque, *Table) app.Error!bool,
 };
 
+/// For rows that the user can put elsewhere.
+pub const Moving = struct {
+    context: *anyopaque,
+    /// Puts the selected rows, together and in the same order, in front of the one that has this
+    /// number now, or at the end if it is the number of rows. moveSelected() does that for a list.
+    /// Must not destroy the table.
+    move: *const fn (*anyopaque, *Table, usize) app.Error!void,
+};
+
 group: Group,
 /// Change it with setSource().
 source: ?Source = null,
@@ -171,6 +180,10 @@ multiple: bool = false,
 /// If set the user can drag the selected rows. With `multiple` a row must be selected before that, as
 /// dragging the mouse over others selects them.
 dragging: ?Dragging = null,
+/// If set the user can put the selected rows elsewhere in the table with the mouse, and a line shows where. As
+/// with `dragging` a row must be selected before that if there is `multiple`. The escape key ends it. If there
+/// is `dragging`, too, that begins when the mouse leaves the table. Rows cannot be moved while "sorted" is set.
+moving: ?Moving = null,
 /// Behind every second row.
 stripe_color: ?Color = null,
 /// If the program sorts the rows itself. A click on a header changes "sorted" and shows an arrow there. The
@@ -218,8 +231,12 @@ must_measure_widgets: bool = true,
 own_heights: std.ArrayList(i32) = .empty,
 must_measure_each: bool = true,
 restyled: u32 = 0,
-/// With "hold" a row is dragged when the mouse moves.
-push: enum { nothing, select, deselect, hold, column_edge } = .nothing,
+/// With "hold" a row is dragged when the mouse moves. It is "stopped" after the escape key.
+push: enum { nothing, select, deselect, hold, move, stopped, column_edge } = .nothing,
+/// Where the line is while rows are moved: in front of this row, and how far from the top.
+landing: ?struct { to: usize, y: i32 } = null,
+/// If there is a timeout for scrolling.
+scrolls: bool = false,
 
 const Look = struct {
     alignment: Column.Alignment,
@@ -401,6 +418,51 @@ pub fn rowsRemoved(t: *Table, at: usize, n: usize) Error!void {
     t.count = old - gone;
     try t.rowsChanged();
     if (knows_heights) t.must_measure_each = false;
+}
+
+/// For Moving.move: puts the selected rows in front of this one, in the list that the source takes its rows
+/// from. It has one item for each row.
+pub fn moveSelected(t: *Table, comptime T: type, list: []T, to: usize) Error!void {
+    std.debug.assert(list.len == t.count);
+    const numbers = try t.numbersAfterMove(to);
+    defer app.gpa.free(numbers);
+    const old = try app.gpa.dupe(T, list);
+    defer app.gpa.free(old);
+    for (old, numbers) |v, n| list[n] = v;
+    try t.renumber(numbers);
+}
+
+/// Call this after the program has done the same by itself. The same rows as before stay selected.
+pub fn rowsMoved(t: *Table, to: usize) Error!void {
+    const numbers = try t.numbersAfterMove(to);
+    defer app.gpa.free(numbers);
+    try t.renumber(numbers);
+}
+
+/// The new number of each row.
+fn numbersAfterMove(t: *const Table, to: usize) Error![]u32 {
+    const numbers = try app.gpa.alloc(u32, t.count);
+    var n: u32 = 0;
+    for ([_]struct { usize, usize, bool }{ .{ 0, @min(to, t.count), false }, .{ 0, t.count, true }, .{ @min(to, t.count), t.count, false } }) |part| {
+        for (part[0]..part[1]) |row| if (t.isSelected(row) == part[2]) {
+            numbers[row] = n;
+            n += 1;
+        };
+    }
+    return numbers;
+}
+
+fn renumber(t: *Table, numbers: []const u32) Error!void {
+    var selected: std.DynamicBitSetUnmanaged = try .initEmpty(app.gpa, t.count);
+    if (t.multiple) for (numbers, 0..) |n, old| if (t.selection.isSet(old)) selected.set(n);
+    t.selection.deinit(app.gpa);
+    t.selection = selected;
+    if (t.current) |*row| row.* = numbers[row.*];
+    if (t.editing) |*e| e.row = numbers[e.row];
+    for (t.pool.items) |*p| if (p.row) |*row| if (row.* < numbers.len) {
+        row.* = numbers[row.*];
+    };
+    try t.rowsChanged();
 }
 
 fn uniformHeight(t: *const Table) ?i32 {
@@ -1431,7 +1493,7 @@ fn handleEvent(t: *Table, e: Event) app.Error!bool {
                 t.heads.dragEdge();
                 w.relayout();
                 w.redraw();
-            } else t.dragged();
+            } else try t.dragged();
             return true;
         },
         .release => {
@@ -1440,6 +1502,15 @@ fn handleEvent(t: *Table, e: Event) app.Error!bool {
             t.push = .nothing;
             if (was == .column_edge) {
                 t.setEdgeCursor();
+                return true;
+            }
+            if (was == .move or was == .stopped) {
+                const landing = t.landing;
+                t.setLanding(null);
+                app.current.is_click = false;
+                app.current.clicks = 0;
+                if (landing) |l| if (t.moving) |moving| try moving.move(moving.context, t, @min(l.to, t.count));
+                t.finish();
                 return true;
             }
             if (was == .hold and t.multiple and t.current != null and t.selectOnly(t.current)) {
@@ -1456,6 +1527,14 @@ fn handleEvent(t: *Table, e: Event) app.Error!bool {
                 if (try t.startEdit(t.current.?, column)) return true;
             };
             t.tell(.activated);
+            return true;
+        },
+        .timeout => {
+            t.scrolls = false;
+            if (t.push == .move) {
+                t.area.scrollBy(0, @floatFromInt(t.area.edgeAtMouse() * @divTrunc(t.lineHeight() + 1, 2)));
+                try t.moveOn();
+            }
             return true;
         },
         .key => return t.handleKey(),
@@ -1485,7 +1564,7 @@ fn pushed(t: *Table) void {
     if (t.current != here) app.current.clicks = 0;
     if (column) |i| t.chosen_column = i;
     var changed = false;
-    if (!adds and t.dragging != null and (!t.multiple or t.isSelected(here))) t.push = .hold;
+    if (!adds and (t.dragging != null or t.moving != null) and (!t.multiple or t.isSelected(here))) t.push = .hold;
     if (t.push == .hold and t.multiple) {
         // The others stay selected until the button goes up, as they may be dragged, too.
         t.setCurrent(here);
@@ -1502,17 +1581,16 @@ fn pushed(t: *Table) void {
     if (changed) t.tell(.selected);
 }
 
-fn dragged(t: *Table) void {
+fn dragged(t: *Table) app.Error!void {
     if (t.push == .hold) {
         if (app.current.is_click or t.current == null) return;
         t.push = .select;
-        const d = t.dragging orelse return;
-        if (d.start(d.context, t) catch |err| return app.fail(err)) {
-            // There will be no release.
-            t.push = .nothing;
-            return t.finish();
-        }
+        if (t.moving != null and t.sorted == null and t.nextSelected(0) != null) {
+            t.push = .move;
+        } else if (try t.dragOut()) return;
     }
+    if (t.push == .move) return t.moveOn();
+    if (t.push == .stopped) return;
     const start = t.current orelse return;
     const there = t.rowAtMouse() orelse t.last() orelse return;
     const to = t.rowOf(there);
@@ -1524,8 +1602,61 @@ fn dragged(t: *Table) void {
     if (changed) t.tell(.selected);
 }
 
+/// If the program began to drag something. Then do nothing after it.
+fn dragOut(t: *Table) app.Error!bool {
+    const d = t.dragging orelse return false;
+    if (!try d.start(d.context, t)) return false;
+    // There will be no release.
+    t.push = .nothing;
+    t.setLanding(null);
+    t.finish();
+    return true;
+}
+
+fn setLanding(t: *Table, landing: @FieldType(Table, "landing")) void {
+    if (std.meta.eql(t.landing, landing)) return;
+    t.landing = landing;
+    t.group.widget.redraw();
+}
+
+/// The mouse is elsewhere while rows are moved, or the table has scrolled.
+fn moveOn(t: *Table) app.Error!void {
+    const w = &t.group.widget;
+    if (!Widget.eventInside(.sized(w.rect.w, w.rect.h)) and try t.dragOut()) return;
+    t.setLanding(t.landingAtMouse());
+    if (t.scrolls or t.area.edgeAtMouse() == 0) return;
+    try w.addTimeout(0.05);
+    t.scrolls = true;
+}
+
+/// Null beside the table, and where the rows would stay as they are.
+fn landingAtMouse(t: *const Table) @FieldType(Table, "landing") {
+    const w = &t.group.widget;
+    if (app.current.x < 0 or w.rect.w <= app.current.x) return null;
+    const y = std.math.clamp(app.current.y - t.area.view.y, 0, @max(0, t.area.view.h - 1)) + t.area.y;
+    var to = t.count;
+    var line = t.full_height;
+    if (t.seek(y)) |m| {
+        const h = t.heightOf(t.rowOf(m));
+        const after = @divTrunc(h, 2) <= y - m.y;
+        to = m.indexes[0] + @as(usize, @intFromBool(after));
+        line = if (after) m.y + h else m.y;
+    }
+    var first = to;
+    while (0 < first and t.isSelected(first - 1)) first -= 1;
+    var end = to;
+    while (end < t.count and t.isSelected(end)) end += 1;
+    if (end - first == if (t.multiple) t.selection.count() else 1) return null;
+    return .{ .to = to, .y = line };
+}
+
 fn handleKey(t: *Table) app.Error!bool {
     const w = &t.group.widget;
+    if (t.push == .move and app.current.key == .escape) {
+        t.push = .stopped;
+        t.setLanding(null);
+        return true;
+    }
     // It did not want the key.
     if (t.editing != null) return false;
     const m = app.current.modifiers;
@@ -1736,5 +1867,9 @@ fn drawRows(t: *Table, c: *Canvas) Error!void {
             }
         }
         if (t.current == row and w.isFocused()) c.focusRect(line);
+    }
+    if (t.landing) |l| {
+        c.color = w.style.get(.selection_color);
+        c.fillRect(.init(view.x, std.math.clamp(view.y + l.y - t.area.y - 1, view.y, @max(view.y, view.bottom() - 2)), view.w, 2));
     }
 }

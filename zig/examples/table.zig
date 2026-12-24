@@ -5,7 +5,8 @@
 
 //! Three tables: one that can be sorted and edited, with a color for each column, one with widgets in its
 //! cells, and one with a million rows. A click on a header sorts most of the columns. Double click a number in the first one, or press F2.
-//! Selected rows of the first and the last one can be dragged to other programs.
+//! Selected rows of the first and the last one can be dragged to other programs,
+//! and those of the second one to other places in it.
 
 const std = @import("std");
 const fltk = @import("fltk");
@@ -144,6 +145,10 @@ const Downloads = struct {
         _ = d.list.orderedRemove(row);
         d.table.rowsRemoved(row, 1) catch |err| std.debug.panic("{t}", .{err});
     }
+    /// The user put the selected rows in front of this one.
+    fn move(context: *anyopaque, table: *fltk.Table, to: usize) fltk.app.Error!void {
+        try table.moveSelected(File, from(context).list.items, to);
+    }
     const widgets: fltk.Table.Source.Widgets = .{ .create = create, .fill = fill };
     const vtable: fltk.Table.Source.VTable = .{ .rows = rows, .cell = cell, .widgets = &widgets };
 };
@@ -216,6 +221,8 @@ pub fn main(process: std.process.Init) !void {
         .{ .label = "", .widgets = true },
     });
     middle.rows = 4;
+    // By their names, while the table is not sorted.
+    middle.moving = .{ .context = &downloads, .move = Downloads.move };
     try middle.setSource(.{ .context = &downloads, .vtable = &Downloads.vtable });
 
     var numbers: Numbers = .{};

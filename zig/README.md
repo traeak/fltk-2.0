@@ -638,6 +638,30 @@ For the rows of a program's own `Browser` or `Table` set its `dragging`. The fun
 two above for what is selected; a table has `selectedText` for that. With `multiple` a row must be selected before
 it can be dragged, as dragging over others selects them.
 
+### Rows in another order
+
+The user can put rows elsewhere in a `Browser` or `Table` if its `moving` is set. A line shows where they
+would go, the rows scroll near the edges, and the escape key ends it. This works with all backends:
+
+```zig
+browser.moving = .own_rows; // The rows in browser.items, also from one parent into another.
+
+table.moving = .{ .context = &data, .move = move };
+fn move(_: *anyopaque, table: *fltk.Table, to: usize) fltk.app.Error!void {
+    try table.moveSelected(Order, orders.items, to);
+}
+```
+
+- `moveSelected` changes the list and keeps the same rows selected. A program whose rows are not in a list puts them
+  in front of the row `to` by itself, and then calls `table.rowsMoved(to)`.
+- A browser with a source needs a `move` that does all of that. The mark has the path that the first row gets, as if
+  the others were still there. Then call `rowsChanged` and `setCurrent`. `accepts` can refuse places in any browser.
+- In a tree the middle of a parent puts rows into it, and a frame shows that. Below the last row of a parent, the mouse farther
+  to the outside puts them after the parent.
+- With `multiple` a row must be selected before it can be moved.
+- Rows of a table stay where they are while `sorted` is set.
+- With both `moving` and `dragging`, the rows are dragged when the mouse leaves the widget.
+
 With SDL 3 nothing can be dragged out of the program, as SDL has no way to do that, and:
 
 - What is dragged is only known when it is dropped, and other programs are told that it is
