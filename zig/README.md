@@ -537,7 +537,7 @@ changed at any time. The example `right_to_left` has a button for it, and all ot
 - Tiles that the user moved stay with their neighbors when the direction changes.
 - The direction of a text depends on its letters, see above, and not on this.
 - Not mirrored are sliders, horizontal scrollbars, dials, thumb wheels, progress bars, pictures and symbols such as
-  `@->`, and what is inside of a text display, a help view and AnsiWidget.
+  `@->` in labels, except for the arrows of a HelpDialog, and what is inside of a text display, a help view and AnsiWidget.
 - Code that draws by itself can use `Widget.placed`, `Widget.placedIn` and `Widget.onScreen`, and
   `app.readingKey` for the arrow keys. The canvas knows nothing of all this. Flags for `label.drawText` are those of the screen,
   but `@l;`, `@r;` and columns in its text follow the direction.

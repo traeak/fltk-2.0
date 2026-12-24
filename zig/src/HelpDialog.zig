@@ -9,6 +9,7 @@
 const std = @import("std");
 const app = @import("app.zig");
 const Button = @import("Button.zig");
+const Canvas = @import("Canvas.zig");
 const Color = @import("color.zig").Color;
 const HelpView = @import("HelpView.zig");
 const Input = @import("Input.zig");
@@ -43,6 +44,8 @@ back: *Button,
 forward: *Button,
 smaller: *Button,
 larger: *Button,
+/// That of a button, for back and forward.
+arrow_vtable: Widget.VTable,
 field: *Input,
 visits: std.ArrayList(Visit) = .empty,
 current: usize = 0,
@@ -65,9 +68,13 @@ pub fn create() Error!*HelpDialog {
         .forward = try .create(g, .{}, "@->"),
         .smaller = try .create(g, .{}, "@s-4;A"),
         .larger = try .create(g, .{}, "@s+4;A"),
+        .arrow_vtable = undefined,
         .field = try .create(g, .{}, texts.find),
         .view = try .create(g, .{}, ""),
     };
+    d.arrow_vtable = d.back.widget.vtable.*;
+    d.arrow_vtable.draw = drawArrow;
+    for ([_]*Button{ d.back, d.forward }) |b| b.widget.vtable = &d.arrow_vtable;
     const close: *Button = try .create(g, .{}, texts.close);
     close.widget.setCallback(closePushed, d);
     for ([_]*Button{ d.back, d.forward, d.smaller, d.larger }, [_][]const u8{ texts.back, texts.forward, texts.smaller, texts.larger }) |b, tip| {
@@ -123,6 +130,18 @@ pub fn show(d: *HelpDialog) Error!void {
 
 pub fn hide(d: *HelpDialog) void {
     d.window.hide();
+}
+
+/// From right to left the buttons change places, and back is to the right.
+fn drawArrow(w: *Widget, c: *Canvas) Widget.Error!void {
+    const d: *const HelpDialog = @alignCast(@fieldParentPtr("arrow_vtable", w.vtable));
+    const label = w.label;
+    defer w.label = label;
+    // The program may have set others.
+    if (app.right_to_left) {
+        if (std.mem.eql(u8, label, "@<-")) w.label = "@->" else if (std.mem.eql(u8, label, "@->")) w.label = "@<-";
+    }
+    try d.smaller.widget.vtable.draw(w, c);
 }
 
 fn updateButtons(d: *HelpDialog) void {

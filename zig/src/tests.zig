@@ -11142,6 +11142,49 @@ test "what is only drawn is mirrored, too" {
     try expect(unlikeMirror(before, window, heads, gray) <= @as(usize, @intCast(4 * heads.h)));
 }
 
+test "the arrows of a help window from right to left" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const d: *fltk.HelpDialog = try .create();
+    defer d.destroy();
+    try d.setText("text");
+    try d.show();
+    try app.check();
+    const looks = struct {
+        /// Without the box, whose edges differ in color.
+        fn of(dialog: *fltk.HelpDialog, b: *fltk.Button) ![]u32 {
+            const r = b.widget.rect;
+            var list: std.ArrayList(u32) = .empty;
+            errdefer list.deinit(testing.allocator);
+            var y = r.y + 4;
+            while (y < r.bottom() - 4) : (y += 1) {
+                var x = r.x + 4;
+                while (x < r.right() - 4) : (x += 1) try list.append(testing.allocator, dialog.window.surface.at(@intCast(x), @intCast(y)));
+            }
+            return list.toOwnedSlice(testing.allocator);
+        }
+    };
+    const gpa = testing.allocator;
+    const back = try looks.of(d, d.back);
+    defer gpa.free(back);
+    const forward = try looks.of(d, d.forward);
+    defer gpa.free(forward);
+    try expect(!std.mem.eql(u32, back, forward));
+    // Also while it is open, and back again.
+    for ([_]bool{ true, false }) |on| {
+        app.setRightToLeft(on);
+        try app.check();
+        try expectEqual(on, d.forward.widget.rect.x < d.back.widget.rect.x);
+        const now = try looks.of(d, d.back);
+        defer gpa.free(now);
+        try testing.expectEqualSlices(u32, if (on) forward else back, now);
+        const other = try looks.of(d, d.forward);
+        defer gpa.free(other);
+        try testing.expectEqualSlices(u32, if (on) back else forward, other);
+    }
+}
+
 test "signs in buttons and closed bars from right to left" {
     var s: Setup = undefined;
     try s.start();
