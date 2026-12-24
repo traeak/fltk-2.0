@@ -150,6 +150,15 @@ pub const Place = struct { row: usize, column: usize };
 
 pub const Sorted = struct { column: usize, descending: bool = false };
 
+/// For rows that can be dragged to other widgets and programs.
+pub const Dragging = struct {
+    context: *anyopaque,
+    /// Calls app.startDrag or app.startDragFiles for what is selected, with the widget of the table.
+    /// nextSelected() and selectedText() tell what that is. False if there is nothing to drag, then the
+    /// mouse selects rows as without this.
+    start: *const fn (*anyopaque, *Table) app.Error!bool,
+};
+
 group: Group,
 /// Change it with setSource().
 source: ?Source = null,
@@ -159,6 +168,9 @@ source: ?Source = null,
 row_height: ?i32 = null,
 /// If more than one row can be selected.
 multiple: bool = false,
+/// If set the user can drag the selected rows. With `multiple` a row must be selected before that, as
+/// dragging the mouse over others selects them.
+dragging: ?Dragging = null,
 /// Behind every second row.
 stripe_color: ?Color = null,
 /// If the program sorts the rows itself. A click on a header changes "sorted" and shows an arrow there. The
@@ -206,7 +218,8 @@ must_measure_widgets: bool = true,
 own_heights: std.ArrayList(i32) = .empty,
 must_measure_each: bool = true,
 restyled: u32 = 0,
-push: enum { nothing, select, deselect, column_edge } = .nothing,
+/// With "hold" a row is dragged when the mouse moves.
+push: enum { nothing, select, deselect, hold, column_edge } = .nothing,
 
 const Look = struct {
     alignment: Column.Alignment,
@@ -1429,6 +1442,10 @@ fn handleEvent(t: *Table, e: Event) app.Error!bool {
                 t.setEdgeCursor();
                 return true;
             }
+            if (was == .hold and t.multiple and t.current != null and t.selectOnly(t.current)) {
+                t.tellAndFinish();
+                return true;
+            }
             if (t.current == null or app.current.clicks == 0) {
                 t.finish();
                 return true;
@@ -1468,7 +1485,11 @@ fn pushed(t: *Table) void {
     if (t.current != here) app.current.clicks = 0;
     if (column) |i| t.chosen_column = i;
     var changed = false;
-    if (!adds) {
+    if (!adds and t.dragging != null and (!t.multiple or t.isSelected(here))) t.push = .hold;
+    if (t.push == .hold and t.multiple) {
+        // The others stay selected until the button goes up, as they may be dragged, too.
+        t.setCurrent(here);
+    } else if (!adds) {
         changed = t.selectOnly(here);
     } else {
         app.current.clicks = 0;
@@ -1482,6 +1503,16 @@ fn pushed(t: *Table) void {
 }
 
 fn dragged(t: *Table) void {
+    if (t.push == .hold) {
+        if (app.current.is_click or t.current == null) return;
+        t.push = .select;
+        const d = t.dragging orelse return;
+        if (d.start(d.context, t) catch |err| return app.fail(err)) {
+            // There will be no release.
+            t.push = .nothing;
+            return t.finish();
+        }
+    }
     const start = t.current orelse return;
     const there = t.rowAtMouse() orelse t.last() orelse return;
     const to = t.rowOf(there);

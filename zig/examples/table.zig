@@ -5,6 +5,7 @@
 
 //! Three tables: one that can be sorted and edited, with a color for each column, one with widgets in its
 //! cells, and one with a million rows. A click on a header sorts most of the columns. Double click a number in the first one, or press F2.
+//! Selected rows of the first and the last one can be dragged to other programs.
 
 const std = @import("std");
 const fltk = @import("fltk");
@@ -176,6 +177,15 @@ const Numbers = struct {
     const vtable: fltk.Table.Source.VTable = .{ .rows = rows, .cell = cell };
 };
 
+/// The selected rows can be dragged to other programs, such as a spreadsheet.
+fn dragText(_: *anyopaque, table: *fltk.Table) fltk.app.Error!bool {
+    const text = try table.selectedText(fltk.app.gpa);
+    defer fltk.app.gpa.free(text);
+    if (text.len == 0) return false;
+    try fltk.app.startDrag(&table.group.widget, text);
+    return true;
+}
+
 pub fn main(process: std.process.Init) !void {
     try common.init(process);
     defer fltk.deinit();
@@ -190,6 +200,7 @@ pub fn main(process: std.process.Init) !void {
         .{ .label = "Temperature", .width = 100, .alignment = .right, .text_color = .rgb(190, 40, 0), .editable = true, .accepts = .integer, .sort = .number },
     });
     first.rows = 8;
+    first.dragging = .{ .context = &planets, .start = dragText };
     try first.setSource(.{ .context = &planets, .vtable = &Planets.vtable });
 
     var downloads: Downloads = .{ .table = try .create(&window.group, .{}, "") };
@@ -216,6 +227,7 @@ pub fn main(process: std.process.Init) !void {
         .{ .label = "Kind", .width = 60, .alignment = .center, .sort = .text },
     });
     second.multiple = true;
+    second.dragging = .{ .context = &numbers, .start = dragText };
     second.stripe_color = .rgb(240, 244, 250);
     try second.setSource(.{ .context = &numbers, .vtable = &Numbers.vtable });
 

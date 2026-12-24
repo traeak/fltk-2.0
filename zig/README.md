@@ -389,6 +389,7 @@ try table.setSource(.{ .context = &data, .vtable = &.{ .rows = rows, .cell = cel
   the reason `.column`.
 - One row can be selected, or several with `multiple`: with shift, ctrl, ctrl+A and the paging keys. Ctrl+C copies
   them, with tabs between the cells. `nextSelected` goes through them.
+- With `dragging` the selected rows can be dragged to other widgets and programs, see [Drag and drop](#drag-and-drop).
 - The table knows selected rows by their numbers. So call `rowsInserted` or `rowsRemoved` when some
   come or go, and `rowsChanged` for all else.
 - Text that is too wide for its column is cut at the end, also if it is at the right, and has "…" there. Hebrew and Arabic are cut at the left.
@@ -633,9 +634,9 @@ get their addresses, and are only asked to copy them; those that want text get t
 A `FilePreview` does this with its file, also the one in the file chooser, and so do the rows
 of the chooser. Where several files can be selected, those are dragged together.
 
-For the rows of a program's own `Browser` set `browser.dragging`. Its function calls one of the two above
-for what is selected. With `browser.multiple` a row must be selected before it can be dragged, as dragging
-over others selects them.
+For the rows of a program's own `Browser` or `Table` set its `dragging`. The function in it calls one of the
+two above for what is selected; a table has `selectedText` for that. With `multiple` a row must be selected before
+it can be dragged, as dragging over others selects them.
 
 With SDL 3 nothing can be dragged out of the program, as SDL has no way to do that, and:
 
@@ -705,7 +706,7 @@ other programs go away. Set your own handler after `fltk.init` to see them.
 - The choosers of the system, such as the one of Windows.
 - With the X11 backend, copying or dragging more than the X server takes in one request (it depends on the server,
   often 16 MB) to other programs. Pasting and dropping has no such limit.
-- Dragging pictures out that are not files, dragging the rows of a Table, and dragging to windows
+- Dragging pictures out that are not files, and dragging to windows
   that only have an XdndProxy, such as some desktops.
 - Letters that change with their neighbors in the scripts that are not in the list above, such as Khmer, Burmese,
   Sinhala and Tibetan, whose characters are drawn one by one; forms that a font has for one language only;

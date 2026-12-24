@@ -7998,6 +7998,96 @@ test "selecting and copying rows of a table" {
     try expectEqual(0, window.group.children.items.len);
 }
 
+test "dragging the rows of a table" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(440, 260, "test");
+    defer window.destroy();
+    var orders: Orders = .{};
+    defer orders.list.deinit(testing.allocator);
+    try orders.start(&window.group, .init(0, 0, 440, 200), 5);
+    const t = orders.table;
+    for (orders.list.items, "abcde") |*order, name| order.name = name;
+    t.row_height = 24;
+    const field: *fltk.Input = try .create(&window.group, .init(0, 210, 440, 40), "");
+    field.kind = .multiline;
+    t.group.widget.setCallback(countCall, null);
+    const Own = struct {
+        has: bool = true,
+        count: usize = 0,
+        fn start(context: *anyopaque, from: *fltk.Table) !bool {
+            const own: *@This() = @ptrCast(@alignCast(context));
+            own.count += 1;
+            if (!own.has) return false;
+            var text: [10]u8 = undefined;
+            var len: usize = 0;
+            var it = from.nextSelected(0);
+            while (it) |i| : (it = from.nextSelected(i + 1)) {
+                text[len] = Orders.from(from.source.?.context).list.items[i].name;
+                len += 1;
+            }
+            try app.startDrag(&from.group.widget, text[0..len]);
+            return true;
+        }
+    };
+    var own: Own = .{};
+    t.dragging = .{ .context = &own, .start = Own.start };
+    try window.show();
+    try s.headless.post(window, .focus_in);
+    try app.check();
+    const x = t.area.view.x + 8;
+    const y = t.area.view.y + 12;
+    const to = [2]i32{ 100, 230 };
+
+    // One: it is selected, and goes along.
+    calls = 0;
+    try carry(&s, window, .{ x, y + 24 }, to, .{});
+    try expectText("b", field.text());
+    try expectEqual(1, t.current.?);
+    try expectEqual(1, calls);
+    // The program has nothing to drag, so it goes on selecting.
+    own.has = false;
+    try carry(&s, window, .{ x, y + 24 }, .{ x + 9, y + 72 }, .{});
+    try expectEqual(3, t.current.?);
+    try expectEqual(2, own.count);
+    own.has = true;
+
+    // Several: at first the mouse selects them.
+    t.multiple = true;
+    try t.rowsChanged();
+    try app.check();
+    _ = t.selectOnly(null);
+    try field.setText("");
+    try carry(&s, window, .{ x, y }, .{ x + 9, y + 48 }, .{});
+    try expectEqual(2, own.count);
+    try expect(t.isSelected(0) and t.isSelected(1) and t.isSelected(2) and !t.isSelected(3));
+    try carry(&s, window, .{ x, y + 24 }, to, .{});
+    try expectText("abc", field.text());
+    try expect(t.isSelected(0) and t.isSelected(2));
+    // A click alone leaves only this one, with one callback.
+    calls = 0;
+    try single(&s, window, x, y + 24, .{});
+    try expect(!t.isSelected(0) and t.isSelected(1) and !t.isSelected(2));
+    try expectEqual(1, calls);
+    // The same at the release, also when a drag has changed the row.
+    t.group.widget.when = .{ .release = true };
+    t.multiple = false;
+    calls = 0;
+    try field.setText("");
+    try carry(&s, window, .{ x, y + 72 }, to, .{});
+    try expectText("d", field.text());
+    try expectEqual(1, calls);
+    // The edges in the header still move, and a double click still edits.
+    const dragged = own.count;
+    try carry(&s, window, .{ t.area.view.x + t.columnWidth(0), t.heads.strip.y + 5 }, .{ t.area.view.x + 70, t.heads.strip.y + 5 }, .{});
+    try expectEqual(dragged, own.count);
+    try expectEqual(70, t.columnWidth(0));
+    for (0..2) |_| try s.headless.click(window, x, y + 72);
+    try app.check();
+    try expectEqual(fltk.Table.Place{ .row = 3, .column = 0 }, t.editing.?);
+}
+
 test "rows of a table with different heights" {
     var s: Setup = undefined;
     try s.start();
