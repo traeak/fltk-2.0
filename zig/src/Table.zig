@@ -90,6 +90,11 @@ pub const Source = struct {
         fill: *const fn (*anyopaque, row: usize, column: usize, *Widget) Error!void,
         /// Which cells of these columns have one. The others show their text. Null is for all.
         has: ?*const fn (*anyopaque, row: usize, column: usize) bool = null,
+        /// If the source has no `height`: every row is as high as the highest of its own widgets measures, and at least
+        /// as high as row_height or a line of text. If that changes later the row does, too. To find out, one widget
+        /// for each column is filled for every row when the rows changed. So this is for thousands of rows, but not
+        /// for millions.
+        measures_each: bool = false,
     };
 };
 
@@ -148,7 +153,8 @@ group: Group,
 /// Change it with setSource().
 source: ?Source = null,
 /// Of all rows, if the source does not tell their heights. If null it goes by the size of
-/// the text and by the widgets in the first row. Call rowsChanged() after setting this.
+/// the text and by the widgets in the first row, or in each row with Widgets.measures_each, for
+/// which this is the least height. Call rowsChanged() after setting this.
 row_height: ?i32 = null,
 /// If more than one row can be selected.
 multiple: bool = false,
@@ -195,6 +201,9 @@ retired: std.ArrayList(*Widget) = .empty,
 /// As high as the highest widget in the first row.
 widget_height: i32 = 0,
 must_measure_widgets: bool = true,
+/// Of each row, for Source.Widgets.measures_each.
+own_heights: std.ArrayList(i32) = .empty,
+must_measure_each: bool = true,
 restyled: u32 = 0,
 push: enum { nothing, select, deselect, column_edge } = .nothing,
 
@@ -224,6 +233,8 @@ const Pooled = struct {
 /// Pixels are counted with 31 bits, and there has to be some room for sums. That is enough for
 /// 67 million rows of 16 pixels.
 const highest = 1 << 30;
+/// In own_heights, for a row that is not measured yet.
+const unknown = -1;
 /// Beside the text.
 const margin = 3;
 
@@ -257,6 +268,7 @@ fn destroy(w: *Widget) void {
     t.selection.deinit(app.gpa);
     t.pool.deinit(app.gpa);
     t.retired.deinit(app.gpa);
+    t.own_heights.deinit(app.gpa);
     t.group.deinit();
     app.gpa.destroy(t);
 }
@@ -296,6 +308,7 @@ fn setCount(t: *Table, n: usize) void {
     t.first_visible = null;
     t.must_measure = true;
     t.must_measure_widgets = true;
+    t.must_measure_each = true;
     t.must_sort = true;
     t.group.widget.relayout();
     t.group.widget.redraw();
@@ -307,6 +320,8 @@ pub fn rowsInserted(t: *Table, at: usize, n: usize) Error!void {
     const old = t.count;
     const start = @min(at, old);
     try t.selection.resize(app.gpa, old + n, false);
+    const knows_heights = t.knowsHeights();
+    if (knows_heights) @memset(try t.own_heights.addManyAt(app.gpa, start, n), unknown);
     var i = old;
     while (start < i) {
         i -= 1;
@@ -324,6 +339,7 @@ pub fn rowsInserted(t: *Table, at: usize, n: usize) Error!void {
     };
     t.count = old + n;
     try t.rowsChanged();
+    if (knows_heights) t.must_measure_each = false;
 }
 
 /// Call this after the program has removed rows, beginning with this one.
@@ -331,6 +347,8 @@ pub fn rowsRemoved(t: *Table, at: usize, n: usize) Error!void {
     const old = t.count;
     const start = @min(at, old);
     const gone = @min(n, old - start);
+    const knows_heights = t.knowsHeights();
+    if (knows_heights) t.own_heights.replaceRangeAssumeCapacity(start, gone, &.{});
     if (t.editing) |*e| if (start + gone <= e.row) {
         e.row -= gone;
     } else if (start <= e.row) t.closeEditor();
@@ -367,21 +385,40 @@ pub fn rowsRemoved(t: *Table, at: usize, n: usize) Error!void {
     };
     t.count = old - gone;
     try t.rowsChanged();
+    if (knows_heights) t.must_measure_each = false;
 }
 
 fn uniformHeight(t: *const Table) ?i32 {
     if (t.source) |s| if (s.vtable.height != null) return null;
-    return t.lineHeight();
+    return if (t.measuresEach()) null else t.lineHeight();
+}
+
+fn measuresEach(t: *const Table) bool {
+    const s = t.source orelse return false;
+    const kit = s.vtable.widgets orelse return false;
+    return s.vtable.height == null and kit.measures_each;
 }
 
 fn lineHeight(t: *const Table) i32 {
+    return if (t.row_height == null) @max(t.widget_height, t.leastHeight()) else t.leastHeight();
+}
+
+/// If those of the other rows can be kept when some come or go.
+fn knowsHeights(t: *const Table) bool {
+    return t.measuresEach() and !t.must_measure_each and t.own_heights.items.len == t.count;
+}
+
+/// Of a row without widgets.
+fn leastHeight(t: *const Table) i32 {
     const style = t.group.widget.style;
-    return @max(1, t.row_height orelse @max(t.widget_height, @as(i32, @intFromFloat(style.get(.text_size) + style.get(.leading) + 2.5))));
+    return @max(1, t.row_height orelse @as(i32, @intFromFloat(style.get(.text_size) + style.get(.leading) + 2.5)));
 }
 
 /// 0 if it is hidden.
 fn heightOf(t: *const Table, row: usize) i32 {
     return t.uniformHeight() orelse height: {
+        // Until the next layout those of other rows would be wrong.
+        if (t.measuresEach()) break :height if (t.own_heights.items.len == t.count) @max(t.leastHeight(), t.own_heights.items[row]) else t.leastHeight();
         const s = t.source.?;
         break :height std.math.clamp(s.vtable.height.?(s.context, row), 0, highest);
     };
@@ -565,6 +602,7 @@ pub fn setColumns(t: *Table, columns: []const Column) Error!void {
     t.chosen_column = 0;
     t.must_measure = true;
     t.must_measure_widgets = true;
+    t.must_measure_each = true;
     if (t.push == .column_edge) t.push = .nothing;
     t.group.widget.relayout();
     t.group.widget.redraw();
@@ -909,9 +947,10 @@ fn checkPool(t: *Table) void {
     };
 }
 
-/// All rows are as high as the first one needs.
+/// All rows are as high as the first one needs, unless Widgets.measures_each is set.
 fn measureWidgets(t: *Table) Error!void {
     if (!t.must_measure_widgets and t.restyled == app.restyled) return;
+    if (t.restyled != app.restyled) t.must_measure_each = true;
     t.must_measure_widgets = false;
     t.restyled = app.restyled;
     const s = t.source orelse return;
@@ -932,6 +971,64 @@ fn measureWidgets(t: *Table) Error!void {
     if (high == t.widget_height) return;
     t.widget_height = high;
     t.must_measure = true;
+}
+
+/// For Source.Widgets.measures_each. Only layout measures, all others see what it found.
+fn measureEach(t: *Table) Error!void {
+    if (!t.measuresEach()) return;
+    if (t.must_measure_each or t.own_heights.items.len != t.count) {
+        try t.own_heights.resize(app.gpa, t.count);
+        @memset(t.own_heights.items, unknown);
+        t.must_measure_each = false;
+        t.must_measure = true;
+    }
+    if (!t.must_measure) return;
+    for (0..t.count) |row| if (t.own_heights.items[row] == unknown) {
+        t.own_heights.items[row] = try t.neededHeight(row);
+    };
+}
+
+/// If the widgets that have a row now do not measure what it was made for. They can have changed, or
+/// something else was filled in.
+fn heightsChanged(t: *Table) Error!bool {
+    if (!t.measuresEach()) return false;
+    var changed = false;
+    // neededHeight() can add more.
+    for (0..t.pool.items.len) |i| {
+        // One with the focus can be out of sight, where the other cells of its row have no widgets.
+        if (!t.pool.items[i].is_seen) continue;
+        const place = placeOfPooled(&t.pool.items[i]) orelse continue;
+        if (t.count <= place.row) continue;
+        // Once for each row.
+        const again = for (t.pool.items[0..i]) |*p| {
+            if (p.row == place.row and !p.is_gone) break true;
+        } else false;
+        if (again) continue;
+        const h = try t.neededHeight(place.row);
+        if (h == t.own_heights.items[place.row]) continue;
+        t.own_heights.items[place.row] = h;
+        changed = true;
+    }
+    return changed;
+}
+
+/// Where a cell has no widget now, one that is free is filled for this.
+fn neededHeight(t: *Table, row: usize) Error!i32 {
+    var high: i32 = 0;
+    for (t.looks, 0..) |look, column| {
+        if (!look.widgets or !t.hasWidget(row, column)) continue;
+        const p = if (t.pooledFor(row, column)) |p| p: {
+            try t.fillPooled(p);
+            break :p p;
+        } else p: {
+            const p = try t.sparePooled(column);
+            const s = t.source.?;
+            try s.vtable.widgets.?.fill(s.context, row, column, p.widget);
+            break :p p;
+        };
+        high = @max(high, (try p.widget.measure()).h);
+    }
+    return @min(high, highest);
 }
 
 fn placeWidgets(t: *Table) Error!void {
@@ -1180,6 +1277,7 @@ fn layout(w: *Widget) Error!void {
     try Widget.layoutDefault(w);
     if (t.must_measure) t.checkPool();
     try t.measureWidgets();
+    try t.measureEach();
     if (t.must_measure) {
         if (t.must_sort) try t.sortRows();
         t.must_measure = false;
@@ -1189,24 +1287,33 @@ fn layout(w: *Widget) Error!void {
     const high = @min(try t.heads.height(), inside.h);
     t.heads.strip = .init(inside.x, inside.y, inside.w, high);
     inside.setTop(inside.y + high);
-    const size: Widget.Size = .{ .w = t.heads.leastWidth(), .h = t.full_height };
-    t.area.arrange(inside, size);
-    if (!t.area.view.isEmpty()) if (t.wanted_in_view) |row| {
-        t.wanted_in_view = null;
-        if (t.find(row)) |m| {
-            t.show(m);
-            t.area.arrange(inside, size);
-        }
-    };
-    t.heads.place(&t.area);
-    t.first_visible = t.seek(t.area.y);
-    t.placeEditor();
-    try t.placeWidgets();
+    try t.placeRows(inside);
+    // Not without end, as a widget may measure something else each time.
+    for (0..3) |_| {
+        if (!try t.heightsChanged()) break;
+        t.measureRows();
+        try t.placeRows(inside);
+        w.redraw();
+    }
+    if (!t.area.view.isEmpty()) t.wanted_in_view = null;
     for (t.group.children.items) |child| {
         if (!child.layout_damage.any()) continue;
         try child.layout();
         child.layout_damage = .{};
     }
+}
+
+fn placeRows(t: *Table, inside: Rectangle) Error!void {
+    const size: Widget.Size = .{ .w = t.heads.leastWidth(), .h = t.full_height };
+    t.area.arrange(inside, size);
+    if (!t.area.view.isEmpty()) if (t.wanted_in_view) |row| if (t.find(row)) |m| {
+        t.show(m);
+        t.area.arrange(inside, size);
+    };
+    t.heads.place(&t.area);
+    t.first_visible = t.seek(t.area.y);
+    t.placeEditor();
+    try t.placeWidgets();
 }
 
 fn measureRows(t: *Table) void {

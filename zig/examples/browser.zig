@@ -124,6 +124,52 @@ const Parcels = struct {
     const vtable: fltk.Browser.Source.VTable = .{ .children = children, .item = get, .widgets = &.{ .create = create, .fill = fill } };
 };
 
+/// Rows that are as high as their widgets, also when one of these is shown or hidden.
+const Notes = struct {
+    browser: *fltk.Browser,
+    item: *fltk.Widget,
+    is_open: [count]bool = @splat(false),
+
+    const count = 500;
+
+    fn from(context: ?*anyopaque) *Notes {
+        return @ptrCast(@alignCast(context.?));
+    }
+    fn children(_: *anyopaque, path: []const u32) ?usize {
+        return if (path.len == 0) count else null;
+    }
+    fn get(context: *anyopaque, _: []const u32) error{OutOfMemory}!*fltk.Widget {
+        return from(context).item;
+    }
+    fn create(context: *anyopaque, group: *fltk.Group) error{OutOfMemory}!*fltk.Widget {
+        const card: *fltk.Group = try .create(group, .{}, "");
+        const fold: *fltk.Button = try .createCheck(card, .{}, "");
+        fold.widget.setCallback(turn, context);
+        const text: *fltk.Input = try .createOutput(card, .{}, "");
+        text.kind = .multiline;
+        try card.setLayout(column(&.{ fixed(fold), fixed(text) }), .{});
+        return &card.widget;
+    }
+    fn fill(context: *anyopaque, path: []const u32, w: *fltk.Widget) error{OutOfMemory}!void {
+        const parts = w.asGroup().?.children.items;
+        const lines = 1 + path[0] % 4;
+        var text: [40]u8 = undefined;
+        try parts[0].copyLabel(std.fmt.bufPrint(&text, "Note {d}", .{path[0] + 1}) catch unreachable);
+        _ = parts[0].setState(from(context).is_open[path[0]]);
+        const input: *fltk.Input = @alignCast(@fieldParentPtr("widget", parts[1]));
+        input.rows = @intCast(lines);
+        try input.setText("one\ntwo\nthree\nfour"[0..([_]usize{ 3, 7, 13, 18 })[lines - 1]]);
+        if (parts[0].flags.state) parts[1].show() else parts[1].hide();
+    }
+    fn turn(w: *fltk.Widget, data: ?*anyopaque) void {
+        const n = from(data);
+        n.is_open[n.browser.find(w).?.path()[0]] = w.flags.state;
+        const text = w.parent.?.children.items[1];
+        if (w.flags.state) text.show() else text.hide();
+    }
+    const vtable: fltk.Browser.Source.VTable = .{ .children = children, .item = get, .widgets = &.{ .create = create, .fill = fill, .measures_each = true } };
+};
+
 fn removeTask(w: *fltk.Widget, data: ?*anyopaque) void {
     const tasks: *fltk.Browser = @ptrCast(@alignCast(data.?));
     // The button is still in use, so its row goes away later.
@@ -213,6 +259,12 @@ pub fn main(process: std.process.Init) !void {
     for (0..Parcels.count) |i| parcels.list.appendAssumeCapacity(.{ .number = @intCast(i + 1), .way = @intCast(i % 3) });
     parcels.browser.source = .{ .context = &parcels, .vtable = &Parcels.vtable, .flat = true };
     try parcel_card.setLayout(column(&.{grow(parcels.browser)}), .{});
+
+    const note_card: *fltk.Group = try .create(&tabs.group, .{}, "&Notes");
+    var notes: Notes = .{ .browser = try .create(note_card, .{}, ""), .item = &pattern.widget };
+    for (&notes.is_open, 0..) |*is_open, i| is_open.* = i % 3 == 0;
+    notes.browser.source = .{ .context = &notes, .vtable = &Notes.vtable, .flat = true };
+    try note_card.setLayout(column(&.{grow(notes.browser)}), .{});
 
     const text_card: *fltk.Group = try .create(&tabs.group, .{}, "T&ext");
     const text: *fltk.Input = try .createOutput(text_card, .{}, "");

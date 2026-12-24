@@ -12,7 +12,8 @@
 //! Any other widget in "items", such as a Button or a Group with a layout, works as
 //! it does elsewhere. It gets the height that it measures and the width of the rows.
 //! A source can have widgets that work, too, see Source.Widgets. The browser has only as many
-//! of them as there are rows to be seen.
+//! of them as there are rows to be seen. All rows are as high as the first one, unless
+//! Widgets.height tells it or Widgets.measures_each is set.
 
 const std = @import("std");
 const app = @import("app.zig");
@@ -66,8 +67,9 @@ pub const Source = struct {
     /// Makes widgets and fills them for a row. They go on to other rows when the user scrolls.
     /// `item` still tells if the row is open, selected or hidden, but is not drawn.
     ///
-    /// The browser owns the widgets. These rows are as high as `height` says. Without that all of them are
-    /// as high as row_height, or else as high as the first one measures. In a callback Browser.find() tells the row, and
+    /// The browser owns the widgets. These rows are as high as `height` says, or as they measure with
+    /// `measures_each`. Without these all of them are as high as row_height, or else as high as the first one
+    /// measures. In a callback Browser.find() tells the row, and
     /// rowsChanged() may be called at once.
     pub const Widgets = struct {
         /// Adds one widget to the group, such as a Group with a layout.
@@ -80,6 +82,11 @@ pub const Source = struct {
         /// For rows of different heights. A row is hidden if this is 0. Every row that is not inside of a closed
         /// one is asked for its height when the rows changed.
         height: ?*const fn (*anyopaque, []const u32) i32 = null,
+        /// Without a `height`: every row is as high as its own widget measures, and at least as high as row_height.
+        /// If that changes later, such as when a part of it is hidden, the row does, too. To find out, one
+        /// widget is filled for every row that is not inside of a closed one when the rows changed. So this is
+        /// for thousands of rows, but not for millions.
+        measures_each: bool = false,
     };
 
     fn ignoreFlags(_: *anyopaque, _: []const u32, _: *Widget) void {}
@@ -106,7 +113,8 @@ group: Group,
 items: *Group,
 /// Call rowsChanged() after changing this.
 source: ?Source = null,
-/// Call rowsChanged() after setting this. Then rows need not be measured.
+/// Call rowsChanged() after setting this. Then rows need not be measured. With Widgets.measures_each
+/// it is the least height.
 row_height: ?i32 = null,
 /// If more than one row can be selected.
 multiple: bool = false,
@@ -127,6 +135,10 @@ heads: Columns = .{},
 /// The widgets of the source.
 pool: std.ArrayList(Pooled) = .empty,
 pool_source: ?Source = null,
+/// What the widgets of the rows measure, for Source.Widgets.measures_each. Those of closed rows may be missing.
+sizes: std.HashMapUnmanaged(Mark, Widget.Size, MarkContext, 80) = .empty,
+must_measure_each: bool = true,
+restyled: u32 = 0,
 /// What the first of them measures.
 pooled_size: Widget.Size = .{ .w = 0, .h = 0 },
 /// The one with the focus. If only one can be selected, it is this.
@@ -148,6 +160,15 @@ const Pooled = struct {
     is_filled: bool = false,
     /// Only used while placing them.
     is_seen: bool = false,
+};
+
+const MarkContext = struct {
+    pub fn hash(_: MarkContext, m: Mark) u64 {
+        return std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(m.path()));
+    }
+    pub fn eql(_: MarkContext, a: Mark, b: Mark) bool {
+        return a.eql(&b);
+    }
 };
 
 const Push = enum { nothing, open_box, select, deselect, column_edge };
@@ -180,6 +201,7 @@ fn destroy(w: *Widget) void {
     const b = from(w);
     b.heads.deinit();
     b.pool.deinit(app.gpa);
+    b.sizes.deinit(app.gpa);
     b.group.deinit();
     app.gpa.destroy(b);
 }
@@ -196,6 +218,7 @@ pub fn add(b: *Browser, path: []const u8) Error!*Widget {
 /// different. Widgets in "items" do it on their own.
 pub fn rowsChanged(b: *Browser) void {
     for (b.pool.items) |*p| p.is_filled = false;
+    b.must_measure_each = true;
     b.measureAgain();
 }
 
@@ -259,7 +282,7 @@ const Rows = struct {
     pub fn uniform(r: Rows) ?i32 {
         const s = r.b.source orelse return null;
         if (!s.flat) return null;
-        if (s.vtable.widgets) |kit| if (kit.height != null) return null;
+        if (s.vtable.widgets) |kit| if (kit.height != null or kit.measures_each) return null;
         if (r.b.row_height) |h| return h;
         const kit = s.vtable.widgets orelse return null;
         return if (kit.has == null) r.b.pooledHeight() else null;
@@ -299,6 +322,7 @@ fn rowHeight(b: *const Browser, m: *const Mark, w: *Widget) Error!i32 {
     if (b.isPooled(m)) if (b.source.?.vtable.widgets.?.height) |height| {
         return std.math.clamp(height(b.source.?.context, m.path()), 0, 1 << 20);
     };
+    if (b.measuresEach() and b.isPooled(m)) return b.ownHeight(m);
     if (b.row_height) |h| return h;
     if (b.isPooled(m)) return b.pooledHeight();
     // From measureRows().
@@ -359,6 +383,48 @@ fn isPooled(b: *const Browser, m: *const Mark) bool {
     return if (kit.has) |has| has(s.context, m.path()) else true;
 }
 
+fn measuresEach(b: *const Browser) bool {
+    const s = b.source orelse return false;
+    const kit = s.vtable.widgets orelse return false;
+    return kit.height == null and kit.measures_each;
+}
+
+/// See Source.Widgets.measures_each. Only layout measures, all others see what it found.
+fn ownHeight(b: *const Browser, m: *const Mark) i32 {
+    const h = if (b.sizes.get(m.*)) |size| size.h else 0;
+    return std.math.clamp(@max(h, b.row_height orelse 1), 1, 1 << 20);
+}
+
+/// If the row has no widget now then one that is free is filled for that.
+fn sizeOf(b: *Browser, m: *const Mark) Error!Widget.Size {
+    if (b.sizes.get(m.*)) |size| return size;
+    const p = b.pooledFor(m) orelse try b.sparePooled();
+    if (p.mark != null) {
+        try b.fillPooled(p);
+    } else {
+        const s = b.source.?;
+        try s.vtable.widgets.?.fill(s.context, m.path(), p.widget);
+    }
+    const size = try p.widget.measure();
+    try b.sizes.put(app.gpa, m.*, size);
+    return size;
+}
+
+/// If the widgets that have a row now do not measure what it was made for. They can have changed, or
+/// something else was filled in.
+fn sizesChanged(b: *Browser) Error!bool {
+    if (!b.measuresEach()) return false;
+    var changed = false;
+    for (b.pool.items) |*p| if (p.mark) |m| {
+        const known = b.sizes.getPtr(m) orelse continue;
+        const size = try p.widget.measure();
+        if (std.meta.eql(size, known.*)) continue;
+        known.* = size;
+        changed = true;
+    };
+    return changed;
+}
+
 fn pooledHeight(b: *const Browser) i32 {
     return @max(1, b.pooled_size.h);
 }
@@ -406,6 +472,7 @@ fn checkPool(b: *Browser) void {
         if (0 < b.pool.items.len) b.keepFocus(&b.items.widget);
         for (b.pool.items) |p| p.widget.destroy();
         b.pool.clearRetainingCapacity();
+        b.must_measure_each = true;
         b.pool_source = b.source;
     }
     for (b.pool.items) |*p| if (p.mark) |*m| {
@@ -732,8 +799,12 @@ fn measure(w: *const Widget) Error!Widget.Size {
 fn layout(w: *Widget) Error!void {
     const b = from(w);
     try Widget.layoutDefault(w);
+    if (b.restyled != app.restyled) {
+        b.restyled = app.restyled;
+        b.must_measure_each = true;
+    }
     // Not when only the size or the position changed.
-    if (b.items.widget.layout_damage.any()) {
+    if (b.items.widget.layout_damage.any() or (b.must_measure_each and b.measuresEach())) {
         b.checkPool();
         b.items.widget.layout_damage = .{};
         try b.measureRows();
@@ -744,9 +815,26 @@ fn layout(w: *Widget) Error!void {
     b.heads.strip = .init(inside.x, inside.y, inside.w, high);
     inside.setTop(inside.y + high);
     if (0 < b.heads.list.len) b.extent.w = b.heads.leastWidth();
+    try b.placeRows(inside);
+    // Not without end, as a widget may measure something else each time.
+    for (0..3) |_| {
+        if (!try b.sizesChanged()) break;
+        try b.measureRows();
+        if (0 < b.heads.list.len) b.extent.w = b.heads.leastWidth();
+        try b.placeRows(inside);
+        w.redraw();
+    }
+    if (!b.area.view.isEmpty()) b.wanted_in_view = null;
+    for (b.group.children.items) |child| {
+        if (child == &b.items.widget or !child.layout_damage.any()) continue;
+        try child.layout();
+        child.layout_damage = .{};
+    }
+}
+
+fn placeRows(b: *Browser, inside: Rectangle) Error!void {
     b.area.arrange(inside, b.extent);
     if (!b.area.view.isEmpty()) if (b.wanted_in_view) |wanted| {
-        b.wanted_in_view = null;
         if (b.exists(&wanted)) if (try walk.locate(b.rowsOf(), wanted)) |m| {
             try b.show(m);
             b.area.arrange(inside, b.extent);
@@ -755,11 +843,6 @@ fn layout(w: *Widget) Error!void {
     b.heads.place(&b.area);
     b.first_visible = try walk.seek(b.rowsOf(), b.first_visible, b.area.y);
     try b.placeLive();
-    for (b.group.children.items) |child| {
-        if (child == &b.items.widget or !child.layout_damage.any()) continue;
-        try child.layout();
-        child.layout_damage = .{};
-    }
 }
 
 /// Goes through all rows that are not in closed ones.
@@ -771,6 +854,8 @@ fn measureRows(b: *Browser) Error!void {
     b.has_boxes = if (rows.uniform() != null) false else for (0..rows.children(&.{}) orelse 0) |i| {
         if (rows.children(&.{@intCast(i)}) != null) break true;
     } else false;
+    if (b.must_measure_each) b.sizes.clearRetainingCapacity();
+    b.must_measure_each = false;
     b.first_visible = null;
     b.extent = .{ .w = 0, .h = 0 };
     if (b.current) |*m| if (!b.exists(m)) {
@@ -792,7 +877,10 @@ fn measureRows(b: *Browser) Error!void {
     var it = try walk.first(rows);
     while (it) |m| {
         const w = try b.item(m);
-        if (measures and b.isPooled(&m)) {
+        if (b.measuresEach() and b.isPooled(&m)) {
+            // Before its height is asked for.
+            b.extent.w = @max(b.extent.w, (try b.sizeOf(&m)).w + b.indent(&m));
+        } else if (measures and b.isPooled(&m)) {
             if (!has_pooled_size) try b.measurePooled(&m);
             has_pooled_size = true;
             b.extent.w = @max(b.extent.w, b.pooled_size.w + b.indent(&m));

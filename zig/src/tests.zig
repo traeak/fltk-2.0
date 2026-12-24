@@ -9887,3 +9887,402 @@ test "rows of a browser with widgets of different heights" {
     try expectEqual(sum + 57, b.extent.h);
     try Check.places(b, &notes);
 }
+
+/// Fields with as many lines as the number of their row says.
+const Lines = struct {
+    lines: [60]u16,
+    /// Of the table.
+    count: usize = 60,
+    stamp: *fltk.Widget = undefined,
+    is_open: bool = true,
+    filled: usize = 0,
+    others_filled: usize = 0,
+
+    fn from(context: *anyopaque) *Lines {
+        return @ptrCast(@alignCast(context));
+    }
+    fn start() Lines {
+        var l: Lines = .{ .lines = undefined };
+        for (&l.lines, 0..) |*n, i| n.* = @intCast(1 + i % 5);
+        return l;
+    }
+    fn heightOf(l: *const Lines, row: usize, least: i32) !i32 {
+        const window: *fltk.Window = try .create(10, 10, "");
+        defer window.destroy();
+        const i: *fltk.Input = try .create(&window.group, .{}, "");
+        i.rows = l.lines[row];
+        return @max(least, (try i.widget.measure()).h);
+    }
+    fn fillInput(l: *Lines, row: usize, w: *fltk.Widget) void {
+        l.filled += 1;
+        const i: *fltk.Input = @alignCast(@fieldParentPtr("widget", w));
+        i.rows = l.lines[row];
+    }
+
+    // In a browser there is a row 0 with rows 0 to 9 in it, and then the others.
+    fn index(path: []const u32) usize {
+        return if (path.len == 2) path[1] else 9 + path[0];
+    }
+    fn children(_: *anyopaque, path: []const u32) ?usize {
+        return if (path.len == 0) 51 else if (path.len == 1 and path[0] == 0) 10 else null;
+    }
+    fn item(context: *anyopaque, path: []const u32) error{OutOfMemory}!*fltk.Widget {
+        const l = from(context);
+        l.stamp.flags.state = path.len == 1 and path[0] == 0 and l.is_open;
+        return l.stamp;
+    }
+    fn flagsChanged(context: *anyopaque, path: []const u32, w: *fltk.Widget) void {
+        if (path.len == 1 and path[0] == 0) from(context).is_open = w.flags.state;
+    }
+    fn has(_: *anyopaque, path: []const u32) bool {
+        return path.len == 2 or path[0] != 0;
+    }
+    fn create(_: *anyopaque, g: *fltk.Group) error{OutOfMemory}!*fltk.Widget {
+        return &(try fltk.Input.create(g, .{}, "")).widget;
+    }
+    fn fill(context: *anyopaque, path: []const u32, w: *fltk.Widget) error{OutOfMemory}!void {
+        // The same one is used for all rows, and this may do that, too.
+        _ = try item(context, &.{5});
+        from(context).fillInput(index(path), w);
+    }
+
+    fn rows(context: *anyopaque) usize {
+        return from(context).count;
+    }
+    fn cell(context: *anyopaque, row: usize, _: usize) error{OutOfMemory}!fltk.Table.Cell {
+        return .{ .text = if (from(context).lines[row] == 1) "a" else "b" };
+    }
+    fn hasCell(context: *anyopaque, row: usize, column: usize) bool {
+        return column != 2 or from(context).lines[row] == 2;
+    }
+    fn createCell(_: *anyopaque, g: *fltk.Group, _: usize) error{OutOfMemory}!*fltk.Widget {
+        return &(try fltk.Input.create(g, .{}, "")).widget;
+    }
+    fn fillCell(context: *anyopaque, row: usize, column: usize, w: *fltk.Widget) error{OutOfMemory}!void {
+        const l = from(context);
+        if (column == 1) return l.fillInput(row, w);
+        l.others_filled += 1;
+        const i: *fltk.Input = @alignCast(@fieldParentPtr("widget", w));
+        i.rows = 3;
+    }
+};
+
+fn rowWidget(b: *fltk.Browser, path: []const u32) ?*fltk.Widget {
+    for (b.items.children.items) |w| if (w.visible()) if (b.find(w)) |m| if (std.mem.eql(u32, m.path(), path)) return w;
+    return null;
+}
+
+fn setRows(w: *fltk.Widget, n: u16) void {
+    const i: *fltk.Input = @alignCast(@fieldParentPtr("widget", w));
+    i.rows = n;
+    w.relayout();
+}
+
+test "rows of a browser that are as high as their widgets" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(200, 200, "test");
+    defer window.destroy();
+    const stamp: *fltk.Item = try .create(&window.group, "row", null);
+    defer stamp.widget.destroy();
+    window.group.remove(&stamp.widget);
+    var l: Lines = .start();
+    l.stamp = &stamp.widget;
+    const b: *fltk.Browser = try .create(&window.group, .init(0, 0, 200, 200), "");
+    b.source = .{ .context = &l, .vtable = &.{
+        .children = Lines.children,
+        .item = Lines.item,
+        .flagsChanged = Lines.flagsChanged,
+        .widgets = &.{ .create = Lines.create, .fill = Lines.fill, .has = Lines.has, .measures_each = true },
+    } };
+    b.row_height = 30;
+    try window.show();
+    try app.check();
+    var sum: i32 = 30;
+    for (0..60) |i| sum += try l.heightOf(i, 30);
+    try expectEqual(sum, b.extent.h);
+    // One for each row, and those in sight for a second time at most.
+    try expect(60 <= l.filled and l.filled < 75);
+    try expect(b.pool.items.len < 10);
+    var seen: usize = 0;
+    var y = b.area.view.y + 30;
+    for (0..10) |i| {
+        const h = try l.heightOf(i, 30);
+        const p = rowWidget(b, &.{ 0, @intCast(i) }) orelse break;
+        try expectEqual(y, p.rect.y);
+        try expectEqual(h, p.rect.h);
+        y += h;
+        seen += 1;
+    }
+    try expect(3 <= seen);
+
+    // Scrolling fills only what comes into sight.
+    l.filled = 0;
+    try wheel(&s, window, 50, 50, 3);
+    try app.check();
+    try expect(l.filled < 10);
+    try expectEqual(sum, b.extent.h);
+    try wheel(&s, window, 50, 50, -50);
+    try app.check();
+
+    // A widget changes while it is there.
+    const before = try l.heightOf(1, 30);
+    setRows(rowWidget(b, &.{ 0, 1 }).?, 9);
+    l.filled = 0;
+    try app.check();
+    l.lines[1] = 9;
+    sum += try l.heightOf(1, 30) - before;
+    try expectEqual(sum, b.extent.h);
+    try expectEqual(try l.heightOf(1, 30), rowWidget(b, &.{ 0, 1 }).?.rect.h);
+    try expect(l.filled < 10);
+
+    // It goes on to other rows, and comes back as the source says.
+    setRows(rowWidget(b, &.{ 0, 1 }).?, 4);
+    try app.check();
+    try expectEqual(sum - try l.heightOf(1, 30) + try l.heightOf(3, 30), b.extent.h);
+    b.area.scrollTo(0, 900);
+    b.group.widget.relayout();
+    try app.check();
+    try expectEqual(null, rowWidget(b, &.{ 0, 1 }));
+    b.area.scrollTo(0, 0);
+    b.group.widget.relayout();
+    try app.check();
+    try expectEqual(sum, b.extent.h);
+    try expectEqual(try l.heightOf(1, 30), rowWidget(b, &.{ 0, 1 }).?.rect.h);
+
+    // Closing asks nothing again, and opening does not either.
+    var inside: i32 = 0;
+    for (0..10) |i| inside += try l.heightOf(i, 30);
+    l.filled = 0;
+    try expect(try b.setOpen(.init(&.{0}), false));
+    try app.check();
+    try expectEqual(sum - inside, b.extent.h);
+    try expect(try b.setOpen(.init(&.{0}), true));
+    try app.check();
+    try expectEqual(sum, b.extent.h);
+    try expect(l.filled < 25);
+
+    // Another number of lines, and another size of the letters.
+    l.lines[50] = 7;
+    b.rowsChanged();
+    try app.check();
+    sum = 30;
+    for (0..60) |i| sum += try l.heightOf(i, 30);
+    try expectEqual(sum, b.extent.h);
+    const old = fltk.Input.default_style;
+    defer fltk.Input.default_style = old;
+    fltk.Input.default_style.text_size = 24;
+    app.restyle();
+    try app.check();
+    var larger: i32 = 30;
+    for (0..60) |i| larger += try l.heightOf(i, 30);
+    try expect(sum < larger);
+    try expectEqual(larger, b.extent.h);
+}
+
+test "rows of a table that are as high as their widgets" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(300, 200, "test");
+    defer window.destroy();
+    var l: Lines = .start();
+    const t: *fltk.Table = try .create(&window.group, .init(0, 0, 300, 200), "");
+    try t.setColumns(&.{ .{ .label = "Name", .width = 60, .sort = .text }, .{ .label = "Lines", .width = 100, .widgets = true }, .{ .label = "Some", .width = 100, .widgets = true } });
+    try t.setSource(.{ .context = &l, .vtable = &.{
+        .rows = Lines.rows,
+        .cell = Lines.cell,
+        .widgets = &.{ .create = Lines.createCell, .fill = Lines.fillCell, .has = Lines.hasCell, .measures_each = true },
+    } });
+    try window.show();
+    try app.check();
+    const Check = struct {
+        fn all(table: *fltk.Table, lines: *Lines) !void {
+            var three: Lines = .start();
+            three.lines[0] = 3;
+            const any = table.row_height orelse 0;
+            const least = try three.heightOf(0, any);
+            var y: i32 = 0;
+            var seen: usize = 0;
+            for (0..lines.count) |place| {
+                const row = table.rowAt(place);
+                const h = try lines.heightOf(row, if (lines.lines[row] == 2) least else any);
+                if (table.widgetAt(row, 1)) |w| if (w.visible() and 0 < w.rect.bottom()) {
+                    try expectEqual(table.area.view.y + y - table.area.y, w.rect.y);
+                    try expectEqual(h, w.rect.h);
+                    seen += 1;
+                };
+                y += h;
+            }
+            try expectEqual(y, table.full_height);
+            try expect(3 <= seen);
+        }
+    };
+    try Check.all(t, &l);
+    try expect(60 <= l.filled and l.filled < 75);
+    l.filled = 0;
+    try wheel(&s, window, 50, 100, 4);
+    try app.check();
+    try Check.all(t, &l);
+    try expect(l.filled < 10);
+    // Sorting asks nothing again but what comes into sight.
+    l.filled = 0;
+    t.setSorted(.{ .column = 0, .descending = true });
+    try app.check();
+    try Check.all(t, &l);
+    // A widget changes while it is there.
+    const row = t.rowAt(t.first_visible.?.indexes[0]);
+    setRows(t.widgetAt(row, 1).?, 8);
+    try app.check();
+    l.lines[row] = 8;
+    try Check.all(t, &l);
+    // The rows after the one that is gone keep theirs.
+    t.setSorted(null);
+    std.mem.copyForwards(u16, l.lines[4..59], l.lines[5..60]);
+    // Only what is in sight and what is new gets filled.
+    t.area.scrollTo(0, 0);
+    try app.check();
+    l.filled = 0;
+    l.count = 59;
+    try t.rowsRemoved(4, 1);
+    try app.check();
+    try Check.all(t, &l);
+    try expect(l.filled < 20);
+    std.mem.copyBackwards(u16, l.lines[31..60], l.lines[30..59]);
+    l.lines[30] = 6;
+    l.count = 60;
+    l.filled = 0;
+    try t.rowsInserted(30, 1);
+    try app.check();
+    try Check.all(t, &l);
+    try expect(l.filled < 20);
+    // Out of sight.
+    std.mem.copyForwards(u16, l.lines[41..59], l.lines[42..60]);
+    l.count = 59;
+    try t.rowsRemoved(41, 1);
+    try app.check();
+    try Check.all(t, &l);
+    // This is the least that a row has.
+    t.row_height = 40;
+    try t.rowsChanged();
+    try app.check();
+    try Check.all(t, &l);
+    t.row_height = null;
+    try t.rowsChanged();
+    try app.check();
+    // It goes on to other rows, and comes back as the source says.
+    setRows(t.widgetAt(1, 1).?, 12);
+    try app.check();
+    t.area.scrollTo(0, 900);
+    t.group.widget.relayout();
+    try app.check();
+    try expectEqual(null, t.widgetAt(1, 1));
+    t.area.scrollTo(0, 0);
+    t.group.widget.relayout();
+    try app.check();
+    try Check.all(t, &l);
+    // One with the focus is kept when it is out of sight, but the rest of its row is not filled each time.
+    try expectEqual(2, l.lines[1]);
+    try expect(t.widgetAt(1, 1).?.takeFocus());
+    t.area.scrollTo(0, 900);
+    t.group.widget.relayout();
+    try app.check();
+    try expect(t.widgetAt(1, 1) != null);
+    try expectEqual(null, t.widgetAt(1, 2));
+    l.others_filled = 0;
+    for (0..5) |_| {
+        t.group.widget.relayout();
+        try app.check();
+    }
+    try expectEqual(0, l.others_filled);
+    const old = fltk.Input.default_style;
+    defer fltk.Input.default_style = old;
+    fltk.Input.default_style.text_size = 24;
+    app.restyle();
+    try app.check();
+    try Check.all(t, &l);
+}
+
+/// Rows with a button that shows and hides a text below it.
+const Folds = struct {
+    browser: *fltk.Browser = undefined,
+    stamp: *fltk.Widget = undefined,
+    is_open: [30]bool = @splat(false),
+
+    fn from(context: ?*anyopaque) *Folds {
+        return @ptrCast(@alignCast(context.?));
+    }
+    fn children(context: *anyopaque, path: []const u32) ?usize {
+        return if (path.len == 0) from(context).is_open.len else null;
+    }
+    fn item(context: *anyopaque, _: []const u32) error{OutOfMemory}!*fltk.Widget {
+        return from(context).stamp;
+    }
+    fn create(context: *anyopaque, g: *fltk.Group) error{OutOfMemory}!*fltk.Widget {
+        const card: *fltk.Group = try .create(g, .{}, "");
+        const fold: *fltk.Button = try .createCheck(card, .{}, "More");
+        fold.widget.setCallback(turned, context);
+        const text: *fltk.Input = try .create(card, .{}, "");
+        text.rows = 4;
+        try card.setLayout(layout.column(&.{ layout.fixed(fold), layout.fixed(text) }), .{});
+        return &card.widget;
+    }
+    fn fill(context: *anyopaque, path: []const u32, w: *fltk.Widget) error{OutOfMemory}!void {
+        const parts = w.asGroup().?.children.items;
+        const on = from(context).is_open[path[0]];
+        _ = parts[0].setState(on);
+        if (on) parts[1].show() else parts[1].hide();
+    }
+    fn turned(w: *fltk.Widget, data: ?*anyopaque) void {
+        const f = from(data);
+        f.is_open[f.browser.find(w).?.path()[0]] = w.flags.state;
+        const text = w.parent.?.children.items[1];
+        // Nothing else is needed for the row to become higher.
+        if (w.flags.state) text.show() else text.hide();
+    }
+};
+
+test "a row becomes higher when a part of it is shown" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(200, 200, "test");
+    defer window.destroy();
+    const stamp: *fltk.Item = try .create(&window.group, "row", null);
+    defer stamp.widget.destroy();
+    window.group.remove(&stamp.widget);
+    var f: Folds = .{ .stamp = &stamp.widget };
+    f.is_open[20] = true;
+    f.browser = try .create(&window.group, .init(0, 0, 200, 200), "");
+    const b = f.browser;
+    b.source = .{ .context = &f, .flat = true, .vtable = &.{
+        .children = Folds.children,
+        .item = Folds.item,
+        .widgets = &.{ .create = Folds.create, .fill = Folds.fill, .measures_each = true },
+    } };
+    try window.show();
+    try app.check();
+    const low = rowWidget(b, &.{0}).?.rect.h;
+    const high = b.extent.h - 29 * low;
+    try expect(low + 30 < high);
+    const fold = rowWidget(b, &.{1}).?.asGroup().?.children.items[0];
+    try single(&s, window, 12, low + 10, .{});
+    try app.check();
+    try expect(f.is_open[1]);
+    try expect(fold.flags.state);
+    try expectEqual(28 * low + 2 * high, b.extent.h);
+    try expectEqual(high, rowWidget(b, &.{1}).?.rect.h);
+    const third = rowWidget(b, &.{2}).?;
+    try expectEqual(b.area.view.y + low + high, third.rect.y);
+    try expectEqual(low, third.rect.h);
+    try single(&s, window, 12, low + 10, .{});
+    try app.check();
+    try expectEqual(29 * low + high, b.extent.h);
+    // The one far down is found where it is, and is as high as its widget.
+    try b.reveal(.init(&.{20}));
+    try app.check();
+    const far = rowWidget(b, &.{20}).?;
+    try expectEqual(high, far.rect.h);
+    try expect(far.rect.bottom() <= b.area.view.bottom());
+}

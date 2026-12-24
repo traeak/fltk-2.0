@@ -321,8 +321,12 @@ fn fill(_: *anyopaque, path: []const u32, w: *fltk.Widget) error{OutOfMemory}!vo
 }
 ```
 
-These rows all have the same height, unless there is a `height` that tells it for each, and `has` tells which rows have widgets if not all of them do. Here a callback
-may remove its own row and call `rowsChanged()`.
+These rows all have the same height, unless there is a `height` that tells it for each. With `measures_each` every row is as
+high as its own widget measures, and follows when that changes, such as when a part of it is shown or hidden. Then one
+widget is filled for every row when the rows changed, so that is for thousands of rows, not for millions. A text that is
+wrapped does not make its row higher by itself, as `measure` does not know the width.
+
+`has` tells which rows have widgets if not all of them do. Here a callback may remove its own row and call `rowsChanged()`.
 
 ## Tables
 
@@ -346,7 +350,7 @@ try table.setSource(.{ .context = &data, .vtable = &.{ .rows = rows, .cell = cel
   them, and the colors of the table and its stripes (`stripe_color`) come last. Selected rows have the
   selection colors.
 - All rows have one height, or the source has a `height` for each; 0 hides a row. Then the table asks for all
-  heights when the rows changed. It shows up to 2^30 pixels, which is 67 million rows of 16 pixels.
+  heights when the rows changed. For rows with widgets see also `measures_each` below. It shows up to 2^30 pixels, which is 67 million rows of 16 pixels.
 - The edges in the header can be dragged.
 - A column with a `sort` is sorted by a click on its header, and the other way round by a second one: by `.text`, with
   "a2" before "a10", by the `.number` in it, such as 1.5 in "1.5 km", or with the `compare` of the source.
@@ -399,7 +403,8 @@ fn fill(_: *anyopaque, row: usize, column: usize, w: *fltk.Widget) error{OutOfMe
 ```
 
 - A column without a `width` is as wide as its widget measures, and rows without a `row_height` are as high as the
-  highest one. Both go by the first row.
+  highest one. Both go by the first row. With `measures_each` each row is as high as its own widgets need, as in a `Browser`.
+  After `rowsInserted` and `rowsRemoved` the others keep their heights.
 - A widget fills its cell, unless the column has `.alignment` `.center` or `.right`. Then it keeps its own width.
 - `has` tells which cells have a widget if not all of them do. The others show their text.
 - `cell` is still asked for the color behind a widget, and for the text that ctrl+C copies.
@@ -642,8 +647,6 @@ other programs go away. Set your own handler after `fltk.init` to see them.
 - Images other than PNG, GIF and JPEG, such as BMP and XPM; GIFs that move in an `ImageSymbol`, where they stay at
   their first frame; and SharedImage.
 - The choosers of the system, such as the one of Windows.
-- Rows that come from a `source` and get their heights from different widgets by themselves. The program has to
-  tell the `height` of each row.
 - With the X11 backend, copying or dragging more than the X server takes in one request (it depends on the server,
   often 16 MB) to other programs. Pasting and dropping has no such limit.
 - Dragging files or pictures out, and dragging to windows that only have an XdndProxy, such as
