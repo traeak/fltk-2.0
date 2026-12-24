@@ -53,7 +53,12 @@ im: ?*x.IM = null,
 im_is_substitute: bool = false,
 /// It has ended, and another one is needed.
 im_lost: bool = false,
-im_style: c_ulong = 0,
+/// That of the user, for the input method. See enterLocale().
+im_locale: ?*x.Locale = null,
+/// The way to work with it, an index into input_styles.
+im_style: usize = 0,
+/// Which of them it can do.
+im_can: [input_styles.len]bool = @splat(false),
 im_fonts: ?*x.FontSet = null,
 /// The window that has the keyboard, or zero.
 focused: x.Id = 0,
@@ -82,7 +87,68 @@ const Shown = struct {
     /// Of the text cursor, in pixels: its left end at the bottom.
     spot: x.Point = .{ .x = 0, .y = 0 },
     spot_changed: bool = false,
+    /// What the input method has told about the text that is being composed.
+    composed: std.ArrayList(Composed) = .empty,
+    /// Counted in characters.
+    caret: usize = 0,
+    /// The window does not know yet.
+    composed_changed: bool = false,
+
+    fn forgetComposed(s: *Shown) void {
+        if (s.composed.items.len == 0) return;
+        s.composed.clearRetainingCapacity();
+        s.caret = 0;
+        s.composed_changed = true;
+    }
+
+    /// Replaces a part of it.
+    fn changeComposed(s: *Shown, gpa: std.mem.Allocator, change: *const x.ComposedChange) error{OutOfMemory}!void {
+        const first = @min(s.composed.items.len, @as(usize, @intCast(@max(0, change.first))));
+        const count = @min(s.composed.items.len - first, @as(usize, @intCast(@max(0, change.count))));
+        s.composed_changed = true;
+        defer s.caret = @min(s.composed.items.len, @as(usize, @intCast(@max(0, change.caret))));
+        const new = change.text orelse return s.composed.replaceRangeAssumeCapacity(first, count, &.{});
+        const looks: []const c_ulong = if (new.looks) |l| l[0..new.length] else &.{};
+        const string = new.string orelse {
+            // Only the looks are new.
+            for (s.composed.items[first..][0..count], 0..) |*c, i| if (i < looks.len) {
+                c.chosen = looks[i] & x.look_of_chosen != 0;
+            };
+            return;
+        };
+        var list: std.ArrayList(Composed) = .empty;
+        defer list.deinit(gpa);
+        if (new.is_wide != 0) {
+            const wide: [*]const std.c.wchar_t = @ptrCast(@alignCast(string));
+            for (wide[0..new.length]) |c| try list.append(gpa, .{ .character = std.math.cast(u21, c) orelse 0xfffd, .chosen = false });
+        } else {
+            const text = std.unicode.Utf8View.init(std.mem.span(@as([*:0]const u8, @ptrCast(string)))) catch return;
+            var it = text.iterator();
+            while (it.nextCodepoint()) |c| try list.append(gpa, .{ .character = c, .chosen = false });
+        }
+        for (list.items, 0..) |*c, i| c.chosen = i < looks.len and looks[i] & x.look_of_chosen != 0;
+        try s.composed.replaceRange(gpa, first, count, list.items);
+    }
+
+    fn composedText(s: *const Shown, gpa: std.mem.Allocator, text: *std.ArrayList(u8)) error{OutOfMemory}!platform.Composed {
+        var out: platform.Composed = .{};
+        for (s.composed.items, 0..) |c, i| {
+            const at_byte = text.items.len;
+            if (i == s.caret) out.caret = at_byte;
+            var buffer: [4]u8 = undefined;
+            const n = std.unicode.utf8Encode(c.character, &buffer) catch std.unicode.utf8Encode(0xfffd, &buffer) catch unreachable;
+            try text.appendSlice(gpa, buffer[0..n]);
+            // The first part, if there are several.
+            if (c.chosen and out.chosen[1] == 0) out.chosen = .{ at_byte, at_byte };
+            if (c.chosen and out.chosen[1] == at_byte) out.chosen[1] = text.items.len;
+        }
+        if (s.composed.items.len <= s.caret) out.caret = text.items.len;
+        out.text = text.items;
+        return out;
+    }
 };
+
+const Composed = struct { character: u21, chosen: bool };
 
 const Taken = struct { time: x.Time = 0, repeated: bool = false };
 
@@ -227,6 +293,7 @@ pub fn create(gpa: std.mem.Allocator) app.InitError!platform.Backend {
         .setState = setState,
         .setIcon = setIcon,
         .setTextSpot = setTextSpot,
+        .endComposing = endComposing,
         .drag = drag,
         .screen = screenAt,
         .wait = wait,
@@ -259,9 +326,11 @@ fn deinit(context: *anyopaque) void {
     const b = from(context);
     b.closeInput();
     if (b.im_fonts) |f| x.XFreeFontSet(b.display, f);
+    if (b.im_locale) |l| x.freelocale(l);
     _ = x.XFreeGC(b.display, b.gc);
     _ = x.XCloseDisplay(b.display);
     for (b.pipe) |fd| _ = std.c.close(fd);
+    for (b.shown.items) |*s| s.composed.deinit(b.gpa);
     b.shown.deinit(b.gpa);
     for (&b.copied.values) |*text| text.deinit(b.gpa);
     b.pasting.bytes.deinit(b.gpa);
@@ -338,7 +407,8 @@ fn destroyWindow(context: *anyopaque, handle: platform.Handle) void {
     const b = from(context);
     for (b.shown.items, 0..) |s, i| if (s.id == @backingInt(handle)) {
         if (s.ic) |ic| x.XDestroyIC(ic);
-        _ = b.shown.swapRemove(i);
+        var gone = b.shown.swapRemove(i);
+        gone.composed.deinit(b.gpa);
         break;
     };
     if (b.focused == @backingInt(handle)) b.focused = 0;
@@ -542,6 +612,7 @@ fn wake(context: *anyopaque) void {
 fn wait(context: *anyopaque, timeout_ns: ?u64) Error!void {
     const b = from(context);
     const until_pause = b.sendSpots();
+    b.sendComposed();
     const fds = try app.listFiles(&.{
         .{ .fd = x.XConnectionNumber(b.display), .events = std.posix.POLL.IN, .revents = 0 },
         .{ .fd = b.pipe[0], .events = std.posix.POLL.IN, .revents = 0 },
@@ -563,9 +634,12 @@ fn wait(context: *anyopaque, timeout_ns: ?u64) Error!void {
         if (x.XEventsQueued(b.display, x.QueuedAlready) == 0) break;
         var e: x.Event = undefined;
         _ = x.XNextEvent(b.display, &e);
-        if (!b.takenByInput(&e)) b.dispatch(&e);
+        const taken = b.takenByInput(&e);
+        b.sendComposed();
+        if (!taken) b.dispatch(&e);
         if (b.im_lost) {
             b.im_lost = false;
+            b.sendComposed();
             b.openInput();
             b.focusInput(b.focused, true);
         }
@@ -580,6 +654,7 @@ fn openInput(b: *X11) void {
     const old = useLocale(b.gpa) catch return;
     defer restoreLocale(b.gpa, old);
     if (x.XSupportsLocale() == 0) return;
+    if (b.im_locale == null) b.im_locale = x.newlocale(x.LC_CTYPE_MASK, x.setlocale(x.LC_CTYPE, null) orelse "C", null);
     // This one comes from XMODIFIERS in the environment.
     for ([_][*:0]const u8{ "", "@im=none" }, [_]bool{ false, true }) |modifiers_text, substitute| {
         _ = x.XSetLocaleModifiers(modifiers_text);
@@ -609,6 +684,15 @@ fn restoreLocale(gpa: std.mem.Allocator, old: ?[:0]u8) void {
     gpa.free(name);
 }
 
+/// The best ones first: the text is shown in the field while it is composed, in a small window
+/// next to the cursor, or somewhere.
+const input_styles = [_]c_ulong{
+    x.IMPreeditCallbacks | x.IMStatusNothing,
+    x.IMPreeditPosition | x.IMStatusNothing,
+    x.IMPreeditNothing | x.IMStatusNothing,
+    x.IMPreeditNone | x.IMStatusNone,
+};
+
 /// Finds the best way to work with it.
 fn useInput(b: *X11, im: *x.IM) bool {
     var styles: ?*x.IMStyles = null;
@@ -623,15 +707,20 @@ fn useInput(b: *X11, im: *x.IM) bool {
         b.im_fonts = x.XCreateFontSet(b.display, "-*-fixed-medium-r-normal--14-*,-*-*-*-r-*--*,*", &missing, &count, &default);
         if (missing) |m| x.XFreeStringList(m);
     }
-    const wanted = [_]c_ulong{ x.IMPreeditPosition | x.IMStatusNothing, x.IMPreeditNothing | x.IMStatusNothing, x.IMPreeditNone | x.IMStatusNone };
-    const style = for (wanted[if (b.im_fonts == null) 1 else 0..]) |style| {
-        if (std.mem.indexOfScalar(c_ulong, list.supported[0..list.count], style) != null) break style;
-    } else return false;
+    for (input_styles, &b.im_can) |style, *can| can.* = std.mem.indexOfScalar(c_ulong, list.supported[0..list.count], style) != null;
+    // The text comes in the encoding of the locale.
+    if (!isUtf8(std.mem.span(x.XLocaleOfIM(im) orelse ""))) b.im_can[0] = false;
+    if (b.im_fonts == null) b.im_can[1] = false;
+    const style = std.mem.indexOfScalar(bool, &b.im_can, true) orelse return false;
     const gone: x.IMCallback = .{ .data = b, .function = inputGone };
     _ = x.XSetIMValues(im, "destroyCallback", &gone, end_of_list);
     b.im = im;
     b.im_style = style;
     return true;
+}
+
+fn isUtf8(locale: []const u8) bool {
+    return std.ascii.findIgnoreCase(locale, "utf-8") != null or std.ascii.findIgnoreCase(locale, "utf8") != null;
 }
 
 const end_of_list: ?*const anyopaque = null;
@@ -640,7 +729,10 @@ const end_of_list: ?*const anyopaque = null;
 fn inputGone(_: ?*x.IM, data: ?*anyopaque, _: ?*anyopaque) callconv(.c) void {
     const b = from(data.?);
     b.im = null;
-    for (b.shown.items) |*s| s.ic = null;
+    for (b.shown.items) |*s| {
+        s.ic = null;
+        s.forgetComposed();
+    }
     b.im_lost = true;
 }
 
@@ -648,6 +740,7 @@ fn closeInput(b: *X11) void {
     for (b.shown.items) |*s| {
         if (s.ic) |ic| x.XDestroyIC(ic);
         s.ic = null;
+        s.forgetComposed();
     }
     if (b.im) |im| _ = x.XCloseIM(im);
     b.im = null;
@@ -677,16 +770,123 @@ fn focusInput(b: *X11, id: x.Id, on: bool) void {
 }
 
 fn makeContext(b: *X11, s: *Shown) void {
-    const im = b.im orelse return;
     if (s.kind != .normal) return;
-    if (b.im_style & x.IMPreeditPosition != 0) {
-        const list = x.XVaCreateNestedList(0, "spotLocation", &s.spot, "fontSet", b.im_fonts, end_of_list) orelse return;
-        defer _ = x.XFree(list);
-        s.ic = x.XCreateIC(im, "inputStyle", b.im_style, "clientWindow", s.id, "focusWindow", s.id, "preeditAttributes", list, end_of_list);
-    } else s.ic = x.XCreateIC(im, "inputStyle", b.im_style, "clientWindow", s.id, "focusWindow", s.id, end_of_list);
+    // Xlib only copies these when it makes the context.
+    const start: x.ICCallback = .{ .data = b, .function = composingStarts };
+    const done: x.ICCallback = .{ .data = b, .function = composingEnds };
+    const change: x.ICCallback = .{ .data = b, .function = composedChanges };
+    const caret: x.ICCallback = .{ .data = b, .function = caretMoves };
+    while (true) {
+        const im = b.im orelse return;
+        const style = input_styles[b.im_style];
+        const list = switch (b.im_style) {
+            0 => x.XVaCreateNestedList(0, "preeditStartCallback", &start, "preeditDoneCallback", &done, "preeditDrawCallback", &change, "preeditCaretCallback", &caret, "spotLocation", &s.spot, end_of_list),
+            1 => x.XVaCreateNestedList(0, "spotLocation", &s.spot, "fontSet", b.im_fonts, end_of_list),
+            else => null,
+        };
+        if (list) |attributes| {
+            defer _ = x.XFree(attributes);
+            s.ic = x.XCreateIC(im, "inputStyle", style, "clientWindow", s.id, "focusWindow", s.id, "preeditAttributes", attributes, end_of_list);
+        } else if (1 < b.im_style) s.ic = x.XCreateIC(im, "inputStyle", style, "clientWindow", s.id, "focusWindow", s.id, end_of_list);
+        if (s.ic != null) break;
+        // Older versions of Xlib do not take the place of the cursor in the first style, and
+        // without that the window with the characters to choose from would be somewhere.
+        b.im_style = std.mem.indexOfScalarPos(bool, &b.im_can, b.im_style + 1, true) orelse return;
+    }
     var events: c_long = 0;
     if (x.XGetICValues(s.ic orelse return, "filterEvents", &events, end_of_list) == null)
         _ = x.XSelectInput(b.display, s.id, window_events | events);
+}
+
+// While composing, Xlib calls these from within functions that wait for the input method. So they
+// only take notes, and sendComposed() tells the window.
+
+fn composing(data: ?*anyopaque, ic: ?*x.IC) ?*Shown {
+    for (from(data.?).shown.items) |*s| if (s.ic != null and s.ic == ic) return s;
+    return null;
+}
+
+fn composingStarts(ic: ?*x.IC, data: ?*anyopaque, _: ?*anyopaque) callconv(.c) c_int {
+    if (composing(data, ic)) |s| s.forgetComposed();
+    // As long as it likes.
+    return -1;
+}
+
+fn composingEnds(ic: ?*x.IC, data: ?*anyopaque, _: ?*anyopaque) callconv(.c) c_int {
+    if (composing(data, ic)) |s| s.forgetComposed();
+    return 0;
+}
+
+fn composedChanges(ic: ?*x.IC, data: ?*anyopaque, details: ?*anyopaque) callconv(.c) c_int {
+    const s = composing(data, ic) orelse return 0;
+    const change: *const x.ComposedChange = @ptrCast(@alignCast(details orelse return 0));
+    s.changeComposed(from(data.?).gpa, change) catch |err| app.fail(err);
+    return 0;
+}
+
+fn caretMoves(ic: ?*x.IC, data: ?*anyopaque, details: ?*anyopaque) callconv(.c) c_int {
+    const s = composing(data, ic) orelse return 0;
+    const m: *x.CaretMove = @ptrCast(@alignCast(details orelse return 0));
+    const len = s.composed.items.len;
+    s.caret = switch (m.direction) {
+        x.CaretForward => @min(len, s.caret + 1),
+        x.CaretBackward => s.caret -| 1,
+        x.CaretToStart => 0,
+        x.CaretToEnd => len,
+        x.CaretTo => @min(len, @as(usize, @intCast(@max(0, m.position)))),
+        else => s.caret,
+    };
+    // It wants to know.
+    m.position = @intCast(s.caret);
+    s.composed_changed = true;
+    return 0;
+}
+
+fn sendComposed(b: *X11) void {
+    while (true) {
+        const s = for (b.shown.items) |*s| {
+            if (s.composed_changed) break s;
+        } else return;
+        s.composed_changed = false;
+        const window = s.window;
+        var text: std.ArrayList(u8) = .empty;
+        defer text.deinit(b.gpa);
+        const new = s.composedText(b.gpa, &text) catch |err| return app.fail(err);
+        // The window may be gone after this.
+        app.dispatch(window, .{ .composing = new });
+    }
+}
+
+fn endComposing(context: *anyopaque, handle: platform.Handle) error{OutOfMemory}!?[]u8 {
+    const b = from(context);
+    const s = for (b.shown.items) |*s| {
+        if (s.id == @backingInt(handle)) break s;
+    } else return null;
+    var kept: std.ArrayList(u8) = .empty;
+    errdefer kept.deinit(b.gpa);
+    const old = b.enterLocale();
+    defer leaveLocale(old);
+    const rest = x.Xutf8ResetIC(s.ic orelse return null);
+    defer if (rest) |r| {
+        _ = x.XFree(r);
+    };
+    s.forgetComposed();
+    s.composed_changed = false;
+    // Some type it instead. Then that is at the front of the queue by now.
+    while (0 < x.XEventsQueued(b.display, x.QueuedAlready)) {
+        var e: x.Event = undefined;
+        _ = x.XPeekEvent(b.display, &e);
+        if (e.type != x.KeyPress or e.key.keycode != 0 or e.key.window != s.id) break;
+        _ = x.XNextEvent(b.display, &e);
+        if (b.filter(&e)) continue;
+        var typed: x.KeySym = 0;
+        var small: [64]u8 = undefined;
+        var large: []u8 = &.{};
+        defer b.gpa.free(large);
+        try kept.appendSlice(b.gpa, try b.lookUp(s.ic orelse break, &e.key, &typed, &small, &large));
+    }
+    if (rest) |r| if (std.unicode.utf8ValidateSlice(std.mem.span(r))) try kept.appendSlice(b.gpa, std.mem.span(r));
+    return if (0 < kept.items.len) try kept.toOwnedSlice(b.gpa) else null;
 }
 
 fn setTextSpot(context: *anyopaque, handle: platform.Handle, r: Rectangle) void {
@@ -701,7 +901,9 @@ fn setTextSpot(context: *anyopaque, handle: platform.Handle, r: Rectangle) void 
 /// Xlib mixes up keys that arrive while it does this, as it waits for an answer. So this is only
 /// for pauses in typing. The result is how long to wait until then, if there is something to do.
 fn sendSpots(b: *X11) ?u64 {
-    if (b.im_style & x.IMPreeditPosition == 0) return null;
+    if (1 < b.im_style) return null;
+    const old = b.enterLocale();
+    defer leaveLocale(old);
     for (b.shown.items) |*s| {
         if (!s.spot_changed) continue;
         const ic = s.ic orelse continue;
@@ -717,13 +919,28 @@ fn sendSpots(b: *X11) ?u64 {
     return null;
 }
 
+/// Xlib counts the characters that are being composed with the locale of this thread.
+fn enterLocale(b: *const X11) ?*x.Locale {
+    return x.uselocale(b.im_locale orelse return null);
+}
+
+fn leaveLocale(old: ?*x.Locale) void {
+    if (old) |l| _ = x.uselocale(l);
+}
+
+fn filter(b: *X11, e: *x.Event) bool {
+    const old = b.enterLocale();
+    defer leaveLocale(old);
+    return x.XFilterEvent(e, 0) != 0;
+}
+
 /// Offers it to the input method, which also needs messages to windows of its own.
 fn takenByInput(b: *X11, e: *x.Event) bool {
     const is_key = e.type == x.KeyPress or e.type == x.KeyRelease;
     if (is_key) b.last_key = app.now();
     // Letters choose from a menu then.
     if (is_key and b.grabbed) return false;
-    if (x.XFilterEvent(e, 0) == 0) return false;
+    if (!b.filter(e)) return false;
     if (is_key and e.key.keycode != 0) {
         const code: u8 = @truncate(e.key.keycode);
         const down = e.type == x.KeyPress;
@@ -778,7 +995,7 @@ fn dispatch(b: *X11, e: *x.Event) void {
             if (e.property.atom != b.atoms._NET_WM_STATE or shown.kind != .normal) return;
             break :state .{ .state = b.stateOf(shown.id) };
         },
-        x.FocusIn, x.FocusOut => focus: {
+        x.FocusIn, x.FocusOut => {
             // Grabs, for instance by the window manager, are none of our business.
             if (e.focus.mode == x.NotifyGrab or e.focus.mode == x.NotifyUngrab or
                 e.focus.detail == x.NotifyPointer) return;
@@ -787,8 +1004,11 @@ fn dispatch(b: *X11, e: *x.Event) void {
             var held: [32]u8 = @splat(0);
             if (e.type == x.FocusIn) _ = x.XQueryKeymap(b.display, &held);
             for (0..256) |i| b.keys_down.setValue(i, held[i / 8] >> @intCast(i % 8) & 1 != 0);
+            // What is being composed ends before the input method loses the window.
+            if (e.type == x.FocusOut) app.dispatch(shown.window, .focus_out);
             b.focusInput(shown.id, e.type == x.FocusIn);
-            break :focus if (e.type == x.FocusIn) .focus_in else .focus_out;
+            if (e.type == x.FocusIn) app.dispatch(shown.window, .focus_in);
+            return;
         },
         x.EnterNotify => .{ .pointer_enter = b.at(e.crossing.x, e.crossing.y, e.crossing.state) },
         x.LeaveNotify => if (e.crossing.detail == x.NotifyInferior) return else .pointer_leave,
@@ -1360,17 +1580,7 @@ fn dispatchKey(b: *X11, shown: Shown, e: *x.KeyEvent) void {
     var large: []u8 = &.{};
     defer b.gpa.free(large);
     if (down and shown.ic != null) {
-        const ic = shown.ic.?;
-        var status: c_int = 0;
-        var len = x.Xutf8LookupString(ic, e, &bytes, bytes.len, &typed, &status);
-        var buffer: []u8 = &bytes;
-        if (status == x.BufferOverflow) {
-            large = b.gpa.alloc(u8, @intCast(len)) catch |err| return app.fail(err);
-            buffer = large;
-            len = x.Xutf8LookupString(ic, e, buffer.ptr, len, &typed, &status);
-        }
-        if (status == x.LookupChars or status == x.LookupBoth) text = buffer[0..@intCast(len)];
-        if (!std.unicode.utf8ValidateSlice(text)) text = "";
+        text = b.lookUp(shown.ic.?, e, &typed, &bytes, &large) catch |err| return app.fail(err);
     } else {
         const len = x.XLookupString(e, &bytes, bytes.len, &typed, null);
         if (e.state & 4 != 0 and len == 1) {
@@ -1417,6 +1627,21 @@ fn dispatchKey(b: *X11, shown: Shown, e: *x.KeyEvent) void {
         .modifiers = modifiers(e.state),
         .text = if (down) text else "",
     } });
+}
+
+/// What the input method makes of a key, in one of the two buffers. Free the large one.
+fn lookUp(b: *X11, ic: *x.IC, e: *x.KeyEvent, typed: *x.KeySym, small: []u8, large: *[]u8) error{OutOfMemory}![]const u8 {
+    var status: c_int = 0;
+    var len = x.Xutf8LookupString(ic, e, small.ptr, @intCast(small.len), typed, &status);
+    var buffer = small;
+    if (status == x.BufferOverflow) {
+        large.* = try b.gpa.alloc(u8, @intCast(len));
+        buffer = large.*;
+        len = x.Xutf8LookupString(ic, e, buffer.ptr, len, typed, &status);
+    }
+    if (status != x.LookupChars and status != x.LookupBoth) return "";
+    const text = buffer[0..@intCast(len)];
+    return if (std.unicode.utf8ValidateSlice(text)) text else "";
 }
 
 /// What a key types, for when there is no input method.
@@ -1794,6 +2019,20 @@ const x = struct {
     const Point = extern struct { x: c_short, y: c_short };
     const IMStyles = extern struct { count: c_ushort, supported: [*]c_ulong };
     const IMCallback = extern struct { data: ?*anyopaque, function: *const fn (?*IM, ?*anyopaque, ?*anyopaque) callconv(.c) void };
+    const ICCallback = extern struct { data: ?*anyopaque, function: *const fn (?*IC, ?*anyopaque, ?*anyopaque) callconv(.c) c_int };
+    /// The string is of characters of the locale, or wide ones.
+    const IMText = extern struct { length: c_ushort, looks: ?[*]const c_ulong, is_wide: Bool, string: ?*const anyopaque };
+    /// Without a text it is removed.
+    const ComposedChange = extern struct { caret: c_int, first: c_int, count: c_int, text: ?*const IMText };
+    const CaretMove = extern struct { position: c_int, direction: c_uint, style: c_uint };
+    const CaretForward = 0;
+    const CaretBackward = 1;
+    const CaretToStart = 8;
+    const CaretToEnd = 9;
+    const CaretTo = 10;
+    /// Reversed or highlighted. All of it may be underlined.
+    const look_of_chosen: c_ulong = 0x1 | 0x4;
+    const IMPreeditCallbacks: c_ulong = 0x2;
     const IMPreeditPosition: c_ulong = 0x4;
     const IMPreeditNothing: c_ulong = 0x8;
     const IMPreeditNone: c_ulong = 0x10;
@@ -1803,11 +2042,23 @@ const x = struct {
     const LookupChars = 2;
     const LookupBoth = 4;
     const LC_CTYPE: c_int = if (@import("builtin").os.tag == .linux) 0 else 2;
+    const LC_CTYPE_MASK: c_int = switch (@import("builtin").os.tag) {
+        .linux => 1,
+        .freebsd, .dragonfly => 2,
+        else => 4,
+    };
+    const Locale = opaque {};
+    extern fn newlocale(c_int, [*:0]const u8, ?*Locale) ?*Locale;
+    extern fn uselocale(?*Locale) ?*Locale;
+    extern fn freelocale(*Locale) void;
     extern fn setlocale(c_int, ?[*:0]const u8) ?[*:0]u8;
     extern fn XSupportsLocale() Bool;
     extern fn XSetLocaleModifiers([*:0]const u8) ?[*:0]u8;
     extern fn XOpenIM(*Display, ?*anyopaque, ?[*:0]u8, ?[*:0]u8) ?*IM;
     extern fn XCloseIM(*IM) c_int;
+    extern fn XLocaleOfIM(*IM) ?[*:0]const u8;
+    extern fn Xutf8ResetIC(*IC) ?[*:0]u8;
+    extern fn XPeekEvent(*Display, *Event) c_int;
     extern fn XGetIMValues(*IM, ...) ?[*:0]u8;
     extern fn XSetIMValues(*IM, ...) ?[*:0]u8;
     extern fn XCreateIC(*IM, ...) ?*IC;
@@ -1826,3 +2077,36 @@ const x = struct {
     extern fn XkbKeycodeToKeysym(*Display, u8, c_uint, c_uint) KeySym;
     extern fn XkbSetDetectableAutoRepeat(*Display, Bool, ?*Bool) Bool;
 };
+
+test "changes of what is composed" {
+    const gpa = std.testing.allocator;
+    var s: Shown = .{ .id = 0, .window = undefined, .kind = .normal, .rect = .{} };
+    defer s.composed.deinit(gpa);
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(gpa);
+    const line = 2;
+    const chosen = 1;
+    const Step = struct { string: ?[*:0]const u8, looks: []const c_ulong = &.{}, first: c_int = 0, count: c_int = 0, caret: c_int = 0, expected: []const u8, at: usize = 0, part: [2]usize = .{ 0, 0 } };
+    for ([_]Step{
+        .{ .string = "\u{306b}", .looks = &.{line}, .caret = 1, .expected = "\u{306b}", .at = 3 },
+        .{ .string = "\u{307b}a", .looks = &.{ line, line }, .first = 1, .caret = 2, .expected = "\u{306b}\u{307b}a", .at = 6 },
+        // Only the looks.
+        .{ .string = null, .looks = &.{ chosen, chosen }, .first = 1, .count = 2, .caret = 1, .expected = "\u{306b}\u{307b}a", .at = 3, .part = .{ 3, 7 } },
+        // Fewer looks than characters, and places that are not there.
+        .{ .string = "xyz", .looks = &.{chosen}, .first = 1, .count = 1, .caret = 99, .expected = "\u{306b}xyza", .at = 7, .part = .{ 3, 4 } },
+        .{ .string = "b", .first = 50, .count = 50, .caret = -1, .expected = "\u{306b}xyzab", .part = .{ 3, 4 } },
+        .{ .string = "", .first = 0, .count = 99, .expected = "" },
+    }) |step| {
+        const t: x.IMText = .{ .length = @intCast(step.looks.len), .looks = step.looks.ptr, .is_wide = 0, .string = @ptrCast(step.string) };
+        try s.changeComposed(gpa, &.{ .caret = step.caret, .first = step.first, .count = step.count, .text = &t });
+        text.clearRetainingCapacity();
+        const now = try s.composedText(gpa, &text);
+        try std.testing.expectEqualStrings(step.expected, now.text);
+        try std.testing.expectEqual(step.at, now.caret);
+        try std.testing.expectEqual(step.part, now.chosen);
+    }
+    try s.changeComposed(gpa, &.{ .caret = 0, .first = 0, .count = 0, .text = null });
+    const wide = [_]std.c.wchar_t{ 0x306b, 'a' };
+    try s.changeComposed(gpa, &.{ .caret = 0, .first = 0, .count = 0, .text = &.{ .length = 2, .looks = null, .is_wide = 1, .string = &wide } });
+    try std.testing.expectEqual(2, s.composed.items.len);
+}

@@ -115,7 +115,8 @@ test {
     _ = @import("jpeg.zig");
     _ = @import("nine_patch.zig");
     _ = @import("nine_patch_scale.zig");
-    // Only what needs no SDL.
+    // Only what needs no SDL or Xlib.
     _ = @import("Sdl3.zig");
+    _ = @import("X11.zig");
     _ = @import("tests.zig");
 }

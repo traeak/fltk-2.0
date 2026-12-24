@@ -33,6 +33,10 @@ pub const Event = enum {
     menu_key,
     /// What app.paste() asked for is in current.text.
     paste,
+    /// The user composes text with an input method, and it has changed or is over: see
+    /// app.composedIn(). Widgets that take text show it at the cursor, and return true. It is not
+    /// part of their text. What comes out of it arrives like all that is typed.
+    composing,
     /// Something is dragged over the widget, see current.dragged. True if it would
     /// take that. The innermost widget that does gets the other two events.
     dnd_drag,

@@ -6618,6 +6618,318 @@ test "where the text cursor is" {
     try expectEqual(top.x + 5, s.headless.text_spot.x);
 }
 
+fn composeText(s: *Setup, window: *fltk.Window, text: []const u8, caret: usize, chosen: [2]usize) !void {
+    try s.headless.post(window, .{ .composing = .{ .text = text, .caret = caret, .chosen = chosen } });
+    try app.check();
+}
+
+/// What comes next is typed where it was composed, and the difference is only the line below it.
+fn expectLikeTyped(s: *Setup, window: *fltk.Window, y: i32, text: []const u8) !void {
+    try composeText(s, window, text, text.len, .{ 0, 0 });
+    const shown = try fieldPixels(window, y);
+    defer testing.allocator.free(shown);
+    try s.headless.post(window, .{ .composing = .{} });
+    try s.headless.post(window, .{ .text = text });
+    try app.check();
+    try expectEqual(1, try differentRows(window, y, shown));
+}
+
+/// Of a field that is 200 by 24.
+fn fieldPixels(window: *fltk.Window, y: i32) ![]u32 {
+    var all: std.ArrayList(u32) = .empty;
+    errdefer all.deinit(testing.allocator);
+    for (0..24) |row| try all.appendSlice(testing.allocator, window.surface.row(10, y + @as(i32, @intCast(row)), 200));
+    return all.toOwnedSlice(testing.allocator);
+}
+
+fn differentRows(window: *fltk.Window, y: i32, other: []const u32) !usize {
+    const now = try fieldPixels(window, y);
+    defer testing.allocator.free(now);
+    var count: usize = 0;
+    for (0..24) |row| count += @intFromBool(!std.mem.eql(u32, now[row * 200 ..][0..200], other[row * 200 ..][0..200]));
+    return count;
+}
+
+test "composed text is shown in a field, but not a part of it" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(300, 200, "test");
+    defer window.destroy();
+    const input: *fltk.Input = try .create(&window.group, .init(10, 5, 200, 24), "");
+    const other: *fltk.Input = try .create(&window.group, .init(10, 40, 200, 24), "");
+    const output: *fltk.Input = try .createOutput(&window.group, .init(10, 75, 200, 24), "");
+    for ([_]*fltk.Input{ input, other }) |i| {
+        i.widget.when = .{ .changed = true };
+        i.widget.callback = .{ .function = countCall };
+    }
+    try input.setText("abcd");
+    try window.show();
+    try s.headless.post(window, .focus_in);
+    try app.check();
+    _ = input.widget.takeFocus();
+    input.select(2, 2);
+    try app.check();
+    calls = 0;
+    const spot = s.headless.text_spot;
+    const before = try fieldPixels(window, 5);
+    defer testing.allocator.free(before);
+    // The text after it moves, and the input method hears where it begins.
+    try composeText(&s, window, "xyz", 3, .{ 0, 0 });
+    try expectText("abcd", input.text());
+    try expectEqual(spot, s.headless.text_spot);
+    try expect(2 < try differentRows(window, 5, before));
+    // As if it was typed, except for the line below it.
+    {
+        const same: *fltk.Input = try .create(&window.group, .init(10, 110, 200, 24), "");
+        defer same.widget.destroy();
+        try same.setText("abxyzcd");
+        try composeText(&s, window, "", 0, .{ 0, 0 });
+        _ = same.widget.takeFocus();
+        same.select(5, 5);
+        try app.check();
+        const typed = try fieldPixels(window, 110);
+        defer testing.allocator.free(typed);
+        _ = input.widget.takeFocus();
+        input.select(2, 2);
+        try composeText(&s, window, "xyz", 3, .{ 0, 0 });
+        try expectEqual(1, try differentRows(window, 5, typed));
+        // A thicker one below the chosen part.
+        try composeText(&s, window, "xyz", 3, .{ 1, 3 });
+        try expectEqual(2, try differentRows(window, 5, typed));
+        try expect(spot.x < s.headless.text_spot.x);
+    }
+    try expectEqual(0, calls);
+    // It takes the place of the selection, which is back if nothing comes of it.
+    input.select(1, 3);
+    try composeText(&s, window, "xyz", 0, .{ 0, 0 });
+    try expectText("bc", input.selected());
+    try composeText(&s, window, "", 0, .{ 0, 0 });
+    try expectText("bc", input.selected());
+    try composeText(&s, window, "xyz", 0, .{ 0, 0 });
+    try s.headless.post(window, .{ .composing = .{} });
+    try s.headless.post(window, .{ .text = "XYZ" });
+    try app.check();
+    try expectText("aXYZd", input.text());
+    try expectEqual(1, calls);
+    try expect(app.composedIn(&input.widget) == null);
+    try input.undo();
+    try expectText("abcd", input.text());
+
+    // Where the direction changes the cursor is beside it.
+    input.select(2, 2);
+    try expectLikeTyped(&s, window, 5, "\u{5d0}\u{5d1}");
+    try input.setText("abcd");
+
+    // Another widget with the focus ends it. What the input method keeps goes where it was.
+    calls = 0;
+    input.select(4, 4);
+    s.headless.composed_kept = "kept";
+    s.headless.composing_ended = 0;
+    try composeText(&s, window, "xyz", 0, .{ 0, 0 });
+    _ = other.widget.takeFocus();
+    try expectEqual(1, s.headless.composing_ended);
+    try expectText("abcdkept", input.text());
+    try expectText("", other.text());
+    try expectEqual(1, calls);
+    try expect(app.composedIn(&other.widget) == null);
+    // So does a click, and that the window loses the keyboard.
+    try composeText(&s, window, "xyz", 0, .{ 0, 0 });
+    try s.headless.click(window, 200, 50);
+    try app.check();
+    try expectEqual(2, s.headless.composing_ended);
+    try expectText("kept", other.text());
+    try expectEqual(4, other.cursor);
+    try composeText(&s, window, "xyz", 0, .{ 0, 0 });
+    try s.headless.post(window, .focus_out);
+    try app.check();
+    try expectEqual(3, s.headless.composing_ended);
+    try expectText("keptkept", other.text());
+    try composeText(&s, window, "xyz", 0, .{ 0, 0 });
+    try expectEqual(3, s.headless.composing_ended);
+    try s.headless.post(window, .focus_in);
+    // Not if it comes to another window, or while a menu has the keys.
+    const second: *fltk.Window = try .create(100, 100, "second");
+    try second.show();
+    try composeText(&s, second, "xyz", 0, .{ 0, 0 });
+    try expect(app.composedIn(&other.widget) == null);
+    second.destroy();
+    const saved = app.beginGrab(window.widget(), window.handle.?);
+    try composeText(&s, window, "xyz", 0, .{ 0, 0 });
+    try expect(app.composedIn(&other.widget) == null);
+    app.endGrab(saved);
+    _ = other.widget.takeFocus();
+    // Not in what only shows text.
+    _ = output.widget.takeFocus();
+    try composeText(&s, window, "xyz", 0, .{ 0, 0 });
+    try expect(app.composedIn(&output.widget) == null);
+    // Nobody gets it if the widget goes away.
+    const last: *fltk.Input = try .create(&window.group, .init(10, 110, 200, 24), "");
+    try app.check();
+    _ = last.widget.takeFocus();
+    try composeText(&s, window, "xyz", 0, .{ 0, 0 });
+    try expect(app.composedIn(&last.widget) != null);
+    last.widget.destroy();
+    try expectEqual(4, s.headless.composing_ended);
+    try app.check();
+}
+
+test "what is composed gets into cells and numbers before they lose the focus" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const gpa = testing.allocator;
+    var m: EditTable = .{};
+    defer m.list.deinit(gpa);
+    for (0..3) |i| try m.list.append(gpa, .{ .number = @intCast(2 * i) });
+    const window: *fltk.Window = try .create(320, 240, "test");
+    defer window.destroy();
+    const t: *fltk.Table = try .create(&window.group, .init(10, 10, 300, 120), "");
+    const other: *fltk.Input = try .create(&window.group, .init(100, 200, 100, 25), "");
+    const number: *fltk.ValueInput = try .create(&window.group, .init(100, 160, 100, 25), "");
+    m.table = t;
+    try t.setColumns(&.{.{ .label = "Name", .width = 90, .editable = true }});
+    try t.setSource(.{ .context = &m, .vtable = &.{ .rows = EditTable.rows, .cell = EditTable.cell, .edit = EditTable.edit } });
+    try window.show();
+    try s.headless.post(window, .focus_in);
+    try app.check();
+    s.headless.composed_kept = "42";
+    try expect(try t.startEdit(1, 0));
+    try composeText(&s, window, "xyz", 0, .{ 0, 0 });
+    try expect(app.composedIn(&t.editor.?.widget) != null);
+    _ = other.widget.takeFocus();
+    try expect(t.editing == null);
+    try expectText("42", m.name(1));
+    try expectEqual(1, m.edits);
+
+    number.input.select(number.input.text().len, 0);
+    _ = number.input.widget.takeFocus();
+    try composeText(&s, window, "xyz", 0, .{ 0, 0 });
+    _ = other.widget.takeFocus();
+    try expectEqual(42, number.value());
+
+    // The callback destroys what was going to get the focus.
+    const last: *fltk.Input = try .create(&window.group, .init(210, 200, 100, 25), "");
+    other.widget.when = .{ .changed = true };
+    other.widget.callback = .{ .function = destroyOther, .data = &last.widget };
+    try composeText(&s, window, "xyz", 0, .{ 0, 0 });
+    app.setFocus(&last.widget);
+    try expect(app.focus() == &other.widget);
+    try expectText("42", other.text());
+    try app.check();
+}
+
+fn destroyOther(_: *fltk.Widget, data: ?*anyopaque) void {
+    const w: *fltk.Widget = @ptrCast(@alignCast(data.?));
+    w.destroy();
+}
+
+fn destroyWindowOf(w: *fltk.Widget, _: ?*anyopaque) void {
+    w.topWindow().?.destroy();
+}
+
+test "a window that goes away when composing ends" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(300, 200, "test");
+    const input: *fltk.Input = try .create(&window.group, .init(10, 5, 200, 24), "");
+    input.widget.when = .{ .changed = true };
+    input.widget.callback = .{ .function = destroyWindowOf };
+    try window.show();
+    try s.headless.post(window, .focus_in);
+    try app.check();
+    _ = input.widget.takeFocus();
+    s.headless.composed_kept = "kept";
+    try composeText(&s, window, "xyz", 0, .{ 0, 0 });
+    try s.headless.post(window, .{ .button = .{ .at = .{ .x = 100, .y = 100 }, .button = .left, .down = true, .time_ms = 0 } });
+    try app.check();
+    try expectEqual(0, app.windows.items.len);
+}
+
+test "composed text in an editor" {
+    var prng: std.Random.DefaultPrng = .init(5);
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(300, 400, "test");
+    defer window.destroy();
+    const editor: *fltk.TextDisplay = try .createEditor(&window.group, .init(0, 0, 200, 150), "");
+    const other: *fltk.TextDisplay = try .createEditor(&window.group, .init(0, 200, 200, 150), "");
+    editor.setWrap(true, 0);
+    other.setWrap(true, 0);
+    try editor.setText("one\ntwo words\nthree");
+    try other.setBuffer(editor.buffer);
+    try window.show();
+    try s.headless.post(window, .focus_in);
+    try app.check();
+    _ = editor.group.widget.takeFocus();
+    editor.select(7, 7);
+    try app.check();
+    calls = 0;
+    editor.group.widget.when = .{ .changed = true };
+    editor.group.widget.callback = .{ .function = countCall };
+    const spot = s.headless.text_spot;
+    const word = try editor.placeOf(8);
+    try expectEqual(3, editor.rowCount());
+    try composeText(&s, window, "xyz", 3, .{ 0, 0 });
+    try expectText("one\ntwo words\nthree", editor.text());
+    try expectEqual(spot, s.headless.text_spot);
+    const moved = try editor.placeOf(8);
+    try expect(word.x + 10 < moved.x and moved.row == word.row);
+    try expectEqual(word.x, (try other.placeOf(8)).x);
+    // The mouse finds what is around it.
+    try expectEqual(8, try editor.placeIn(1, moved.x + 0.1));
+    try expectEqual(6, try editor.placeIn(1, (try editor.placeOf(6)).x + 0.1));
+    try expectEqual(7, try editor.placeIn(1, word.x + 0.1));
+    // It takes more rows, and that is over afterwards.
+    try composeText(&s, window, "long words that need much more than a line", 0, .{ 5, 10 });
+    try expect(3 < editor.rowCount());
+    try expectEqual(3, other.rowCount());
+    try expect(spot.x < s.headless.text_spot.x);
+    try editor.expectConsistent(prng.random());
+    // Also when the lines before it change meanwhile.
+    try editor.buffer.insert(0, "new\nlines\n");
+    try app.check();
+    try expect(5 < editor.rowCount());
+    try editor.buffer.insert(0, "new\nlines\n");
+    // Before the next layout.
+    app.dispatch(window, .{ .composing = .{} });
+    try app.check();
+    try expectEqual(7, editor.rowCount());
+    try expectEqual(0, calls);
+    try editor.setText("one\ntwo words\nthree");
+    // The selection goes at once.
+    editor.select(1, 6);
+    try composeText(&s, window, "x", 1, .{ 0, 0 });
+    try expectText("oo words\nthree", editor.text());
+    try expectEqual(1, calls);
+    try s.headless.post(window, .{ .composing = .{} });
+    try s.headless.post(window, .{ .text = "X" });
+    try app.check();
+    try expectText("oXo words\nthree", editor.text());
+    // With a highlighter, and in Hebrew.
+    try editor.setText("abcccd");
+    editor.group.widget.resize(.init(10, 0, 200, 150));
+    editor.setHighlighter(.{ .function = markC }, &.{.{ .background = .rgb(0, 255, 0) }});
+    editor.select(1, 1);
+    try expectLikeTyped(&s, window, 0, "xyz");
+    try expectLikeTyped(&s, window, 0, "\u{5d0}\u{5d1}");
+    try editor.setText("\u{5d0}\u{5d1} abc\nthree");
+    editor.select(2, 2);
+    try composeText(&s, window, "\u{5d2}\u{5d3}", 2, .{ 0, 2 });
+    try app.check();
+    try editor.expectConsistent(prng.random());
+    editor.editable = false;
+    try composeText(&s, window, "x", 1, .{ 0, 0 });
+    try expect(app.composedIn(&editor.group.widget) == null);
+}
+
+fn markC(_: ?*anyopaque, _: u32, line: []const u8, styles: []u8) u32 {
+    for (line, styles) |c, *style| style.* = @intFromBool(c == 'c');
+    return 0;
+}
+
 const TrueType = @import("TrueType.zig");
 const Raster = @import("Raster.zig");
 const Fallback = @import("Fallback.zig");

@@ -177,6 +177,9 @@ pub const VTable = struct {
     /// Where the text cursor is, in units from the corner of the window. Input methods show
     /// what is being typed next to it. Null if the system has none.
     setTextSpot: ?*const fn (*anyopaque, Handle, Rectangle) void = null,
+    /// Makes the input method forget what is being composed. The result is what it keeps of that,
+    /// from app.gpa. Null if the backend never sends `composing`.
+    endComposing: ?*const fn (*anyopaque, Handle) error{OutOfMemory}!?[]u8 = null,
     /// What happens to text that the user drags out of a widget. Null if it cannot
     /// leave the program; app then finds the window below the pointer itself. The
     /// result only counts for `move`.
@@ -241,8 +244,21 @@ pub const Incoming = union(enum) {
     /// For systems that report typed text separately from the keys. Either
     /// use this or `text` above, but not both for the same key.
     text: []const u8,
+    /// All of what the user is composing with an input method, each time it changes. Empty when
+    /// that is over; what comes out of it is `text`.
+    composing: Composed,
     /// Closes the menu that is open.
     grab_lost,
 
     pub const Pointer = struct { x: i32, y: i32, modifiers: event.Modifiers = .{} };
+};
+
+/// Not typed yet, such as sounds that are going to be Chinese or Japanese characters.
+pub const Composed = struct {
+    /// UTF-8. From a backend it is only for the duration of the call.
+    text: []const u8 = "",
+    /// Where the cursor is in it, in bytes.
+    caret: usize = 0,
+    /// The part that the user is choosing characters for. Empty if there is none.
+    chosen: [2]usize = .{ 0, 0 },
 };

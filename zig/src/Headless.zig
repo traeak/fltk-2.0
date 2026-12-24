@@ -34,6 +34,10 @@ scale: f32 = 1,
 state: platform.State = .normal,
 /// Where the text cursor was last, in its window.
 text_spot: Rectangle = .{},
+/// What the input method keeps of composed text when it is interrupted.
+composed_kept: []const u8 = "",
+/// How often it was.
+composing_ended: usize = 0,
 /// The size of the last icon.
 icon_size: Rectangle = .{},
 /// What setShape() was last called with. The pixels are ours.
@@ -65,6 +69,7 @@ pub fn backend(h: *Headless) platform.Backend {
         .setState = setState,
         .setIcon = setIcon,
         .setTextSpot = setTextSpot,
+        .endComposing = endComposing,
         .screen = screen,
         .wait = wait,
         .wake = wake,
@@ -119,6 +124,11 @@ fn setState(context: *anyopaque, _: platform.Handle, state: platform.State) void
 }
 fn setTextSpot(context: *anyopaque, _: platform.Handle, r: Rectangle) void {
     from(context).text_spot = r;
+}
+fn endComposing(context: *anyopaque, _: platform.Handle) error{OutOfMemory}!?[]u8 {
+    const h = from(context);
+    h.composing_ended += 1;
+    return if (0 < h.composed_kept.len) try app.gpa.dupe(u8, h.composed_kept) else null;
 }
 fn setIcon(context: *anyopaque, _: platform.Handle, icon: *const @import("image.zig").Image) Error!void {
     from(context).icon_size = .sized(@intCast(icon.width), @intCast(icon.height));

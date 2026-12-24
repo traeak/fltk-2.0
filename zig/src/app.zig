@@ -95,6 +95,17 @@ var drop_target: ?*Widget = null;
 /// The innermost one so far.
 var drop_found: ?*Widget = null;
 
+/// What the user is composing, and for which widget.
+var composed: platform.Composed = .{};
+var composed_bytes: std.ArrayList(u8) = .empty;
+var composed_in: ?*Widget = null;
+/// Another one for each change.
+pub var composed_id: u32 = 0;
+/// Gets what the input method keeps when it is interrupted.
+var kept_for: ?*Widget = null;
+/// Is going to get the focus, unless it goes away before that.
+var next_focus: ?*Widget = null;
+
 const Push = struct { x: i32 = 0, y: i32 = 0, time_ms: u64 = 0, button: event.Button = .left };
 var last_push: Push = .{};
 
@@ -138,6 +149,11 @@ pub fn init(allocator: std.mem.Allocator, io_: std.Io, options: Options) InitErr
     drag = null;
     drop_target = null;
     drop_found = null;
+    composed = .{};
+    composed_bytes = .empty;
+    composed_in = null;
+    kept_for = null;
+    next_focus = null;
 }
 
 const largest_scale = 16;
@@ -165,6 +181,7 @@ pub fn deinit() void {
     checks.deinit(gpa);
     idle.deinit(gpa);
     watched.deinit(gpa);
+    composed_bytes.deinit(gpa);
     backend.vtable.deinit(backend.context);
     fonts.deinit();
 }
@@ -246,7 +263,9 @@ pub fn flush() Error!void {
 }
 
 /// For widgets that take text: where the cursor is, from their own corner. Call it from draw().
-/// It only counts for the widget with the focus.
+/// It only counts for the widget with the focus. Input methods show their windows there. While
+/// something is composed it is better if this is where that starts, or the chosen part of it, as
+/// then the window does not move all the time.
 pub fn setTextSpot(w: *Widget, r: Rectangle) void {
     if (focus_widget == w) text_spot = .{ .widget = w, .rect = r };
 }
@@ -267,6 +286,75 @@ fn sendTextSpot() void {
     if (sent_spot) |s| if (s.window == window and s.rect.eql(r)) return;
     sent_spot = .{ .window = window, .rect = r };
     send_to(backend.context, handle, r);
+}
+
+// Text that is being composed
+
+/// What the user is composing with an input method, if that is in this widget. Valid until the next
+/// event. See Event.composing.
+pub fn composedIn(w: *const Widget) ?platform.Composed {
+    return if (composed_in == w) composed else null;
+}
+
+fn compose(window: *Window, new: platform.Composed) void {
+    if (new.text.len == 0) {
+        const w = composed_in orelse return;
+        composed_in = null;
+        _ = w.handle(.composing);
+        return;
+    }
+    const w = focus_widget orelse return;
+    if (grabbed or drag != null or w.topWindow() != window or outsideModal(w)) return;
+    composed_bytes.clearRetainingCapacity();
+    composed_bytes.appendSlice(gpa, new.text) catch |err| return fail(err);
+    const len = new.text.len;
+    composed = .{
+        .text = composed_bytes.items,
+        .caret = @min(new.caret, len),
+        .chosen = .{ @min(new.chosen[0], len), @min(@max(new.chosen[0], new.chosen[1]), len) },
+    };
+    composed_in = w;
+    composed_id +%= 1;
+    if (!w.handle(.composing) and composed_in == w) composed_in = null;
+}
+
+/// If the user is composing something this ends it, as when they click somewhere. The input method
+/// decides if that is typed or lost. This may call back.
+pub fn endComposing() void {
+    keepComposed(stopComposing());
+}
+
+/// Returns what the input method wants to keep. Nothing calls back.
+fn stopComposing() ?[]u8 {
+    const w = composed_in orelse return null;
+    composed_in = null;
+    kept_for = w;
+    const rest = tellComposingEnds(w);
+    _ = w.handle(.composing);
+    return rest;
+}
+
+fn tellComposingEnds(w: *Widget) ?[]u8 {
+    const call = backend.vtable.endComposing orelse return null;
+    const window = w.topWindow() orelse return null;
+    return call(backend.context, window.handle orelse return null) catch |err| {
+        fail(err);
+        return null;
+    };
+}
+
+fn keepComposed(rest: ?[]u8) void {
+    const text = rest orelse return;
+    defer gpa.free(text);
+    const w = kept_for orelse return;
+    kept_for = null;
+    const saved = .{ current.key, current.key_repeated, current.modifiers, current.text };
+    defer current.key, current.key_repeated, current.modifiers, current.text = saved;
+    current.key = .none;
+    current.key_repeated = false;
+    current.modifiers = .{};
+    current.text = text;
+    _ = w.handle(.key);
 }
 
 pub fn redraw() void {
@@ -482,6 +570,14 @@ pub fn modal() ?*Widget {
 }
 
 pub fn setFocus(target: ?*Widget) void {
+    if (composed_in != null and target != focus_widget) {
+        // The widget gets what is kept while it still has the focus, as it may finish something
+        // when it loses that. This may call back.
+        next_focus = target;
+        endComposing();
+        if (target != null and next_focus == null) return;
+        next_focus = null;
+    }
     // Last, as the callback may do anything.
     defer if (pending_callback != focus_widget) callPending();
     const old = focus_widget;
@@ -555,6 +651,8 @@ pub fn setModal(target: ?*Widget) void {
 /// Sends all events to the widget and leaves the focus alone. For menus.
 /// Returns what endGrab() needs.
 pub fn beginGrab(target: *Widget, handle: platform.Handle) ?*Widget {
+    // The keys are not going to the input method then.
+    endComposing();
     cancelDrag();
     Tooltip.dismiss();
     const saved = modal_widget;
@@ -582,6 +680,13 @@ pub fn exitingModal() bool {
 /// Forgets a widget that is going away or was hidden.
 pub fn forget(w: *Widget) void {
     Tooltip.forget(w);
+    if (w.containsOptional(composed_in)) {
+        const from = composed_in.?;
+        composed_in = null;
+        if (tellComposingEnds(from)) |text| gpa.free(text);
+    }
+    if (w.containsOptional(kept_for)) kept_for = null;
+    if (w.containsOptional(next_focus)) next_focus = null;
     if (w.containsOptional(pushed_widget)) pushed_widget = null;
     if (w.containsOptional(below_mouse)) {
         below_mouse = null;
@@ -687,7 +792,7 @@ pub fn dispatch(window: *Window, incoming: platform.Incoming) void {
         else => return,
     };
     switch (incoming) {
-        .button, .wheel, .key, .text, .focus_out => Tooltip.dismiss(),
+        .button, .wheel, .key, .text, .composing, .focus_out => Tooltip.dismiss(),
         else => {},
     }
     const was_alone = alt_alone;
@@ -697,10 +802,15 @@ pub fn dispatch(window: *Window, incoming: platform.Incoming) void {
             alt_alone = k.down and !k.repeated and k.key == .left_alt and current.buttons == 0 and !m.ctrl and !m.shift and !m.meta;
         },
         // A window manager that uses alt with the mouse takes the pointer away.
-        .button, .wheel, .text, .focus_in, .focus_out, .pointer_leave, .rect => alt_alone = false,
+        .button, .wheel, .text, .composing, .focus_in, .focus_out, .pointer_leave, .rect => alt_alone = false,
         else => {},
     }
     defer updateCursor();
+    if (incoming == .button and incoming.button.down and composed_in != null) {
+        endComposing();
+        // That may have called back.
+        if (std.mem.indexOfScalar(*Window, windows.items, window) == null) return;
+    }
     switch (incoming) {
         .close => if (!outsideModal(window.widget())) window.widget().doCallback(),
         .rect => |r| window.systemMoved(r),
@@ -772,6 +882,7 @@ pub fn dispatch(window: *Window, incoming: platform.Incoming) void {
             _ = send(.key, window);
             current.text = "";
         },
+        .composing => |new| compose(window, new),
         .grab_lost => if (Popup.active) |p| p.cancel() else if (grabbed) exitModal(),
     }
 }

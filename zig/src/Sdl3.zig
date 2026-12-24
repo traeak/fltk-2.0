@@ -69,6 +69,8 @@ pub fn create(gpa: std.mem.Allocator) app.InitError!platform.Backend {
         // The click that activates a window also counts.
         .{ "SDL_MOUSE_FOCUS_CLICKTHROUGH", "1" },
         .{ "SDL_VIDEO_ALLOW_SCREENSAVER", "1" },
+        // Or else the system may show it, too.
+        .{ "SDL_IME_IMPLEMENTED_UI", "composition" },
         // On X11 only. With it SDL 3.4 sometimes reports each click twice, and
         // menus do not notice clicks elsewhere.
         .{ "SDL_VIDEO_X11_XINPUT2", "0" },
@@ -102,6 +104,7 @@ pub fn create(gpa: std.mem.Allocator) app.InitError!platform.Backend {
         .setState = setState,
         .setIcon = setIcon,
         .setTextSpot = setTextSpot,
+        .endComposing = endComposing,
         .screen = screenAt,
         .wait = wait,
         .wake = wake,
@@ -319,6 +322,12 @@ fn setTextSpot(context: *anyopaque, handle: platform.Handle, r: Rectangle) void 
     const u = b.unitsOf(s);
     const area: sdl.Rect = .{ .x = u.length(r.x), .y = u.length(r.y), .w = size(u.length(r.w)), .h = size(u.length(r.h)) };
     _ = sdl.SDL_SetTextInputArea(s.sdl_window, &area, 0);
+}
+
+/// SDL does not tell what the input method keeps. If it types that, it comes later.
+fn endComposing(context: *anyopaque, handle: platform.Handle) error{OutOfMemory}!?[]u8 {
+    if (from(context).get(handle)) |s| _ = sdl.SDL_ClearComposition(s.sdl_window);
+    return null;
 }
 
 fn setIcon(context: *anyopaque, handle: platform.Handle, icon: *const @import("image.zig").Image) Error!void {
@@ -574,6 +583,7 @@ fn dispatch(b: *Sdl3, e: *const sdl.Event) void {
         sdl.EVENT_WINDOW_FIRST...sdl.EVENT_WINDOW_LAST,
         sdl.EVENT_KEY_DOWN,
         sdl.EVENT_KEY_UP,
+        sdl.EVENT_TEXT_EDITING,
         sdl.EVENT_TEXT_INPUT,
         sdl.EVENT_MOUSE_MOTION,
         sdl.EVENT_MOUSE_BUTTON_DOWN,
@@ -620,6 +630,14 @@ fn dispatch(b: *Sdl3, e: *const sdl.Event) void {
         },
         sdl.EVENT_WINDOW_CLOSE_REQUESTED => .close,
         sdl.EVENT_KEY_DOWN, sdl.EVENT_KEY_UP => return b.dispatchKey(window, &e.key, repeated),
+        sdl.EVENT_TEXT_EDITING => {
+            const text = b.gpa.dupe(u8, if (e.editing.text) |t| std.mem.span(t) else "") catch |err| return app.fail(err);
+            defer b.gpa.free(text);
+            // Without a place the cursor is at the end.
+            const start = if (e.editing.start < 0) text.len else byteOf(text, 0, e.editing.start);
+            const end = byteOf(text, start, e.editing.length);
+            return app.dispatch(window, .{ .composing = .{ .text = text, .caret = end, .chosen = .{ start, end } } });
+        },
         sdl.EVENT_TEXT_INPUT => {
             // Freed when a menu or dialog waits for events.
             const text = b.gpa.dupe(u8, std.mem.span(e.text.text orelse return)) catch |err| return app.fail(err);
@@ -728,6 +746,13 @@ fn modifiers(mod: u16) event.Modifiers {
         .num_lock = mod & 0x1000 != 0,
         .caps_lock = mod & 0x2000 != 0,
     };
+}
+
+fn byteOf(text: []const u8, from_byte: usize, characters: i32) usize {
+    var it: @import("fonts.zig").Codepoints = .{ .bytes = text, .pos = from_byte };
+    var left = characters;
+    while (0 < left) : (left -= 1) _ = it.next() orelse break;
+    return it.pos;
 }
 
 /// True if the key was down already. SDL releases all keys when a window loses
@@ -919,6 +944,7 @@ const sdl = struct {
     const WINDOW_MAXIMIZED = 0x80;
     const EVENT_KEY_DOWN = 0x300;
     const EVENT_KEY_UP = 0x301;
+    const EVENT_TEXT_EDITING = 0x302;
     const EVENT_TEXT_INPUT = 0x303;
     const EVENT_MOUSE_MOTION = 0x400;
     const EVENT_MOUSE_BUTTON_DOWN = 0x401;
@@ -961,6 +987,16 @@ const sdl = struct {
         timestamp: u64,
         window_id: WindowId,
         text: ?[*:0]const u8,
+    };
+    /// Counted in characters, or negative.
+    const TextEditingEvent = extern struct {
+        type: u32,
+        reserved: u32,
+        timestamp: u64,
+        window_id: WindowId,
+        text: ?[*:0]const u8,
+        start: i32,
+        length: i32,
     };
     const MouseMotionEvent = extern struct {
         type: u32,
@@ -1017,6 +1053,7 @@ const sdl = struct {
         window: WindowEvent,
         key: KeyboardEvent,
         text: TextInputEvent,
+        editing: TextEditingEvent,
         motion: MouseMotionEvent,
         button: MouseButtonEvent,
         wheel: MouseWheelEvent,
@@ -1081,6 +1118,7 @@ const sdl = struct {
     extern fn SDL_free(?*anyopaque) void;
 
     extern fn SDL_StartTextInput(*sdl.Window) bool;
+    extern fn SDL_ClearComposition(*sdl.Window) bool;
     extern fn SDL_SetTextInputArea(*sdl.Window, *const sdl.Rect, c_int) bool;
     extern fn SDL_GetModState() u16;
     extern fn SDL_GetMouseState(*f32, *f32) u32;

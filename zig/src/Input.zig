@@ -565,8 +565,44 @@ fn baseline(c: *Canvas, height: i32) Error!f32 {
     return @floor((@as(f32, @floatFromInt(height)) + m.ascent - m.descent + 1) / 2);
 }
 
+/// What is being composed with an input method, within the text that is shown.
+const Composed = struct {
+    all: [2]usize,
+    chosen: [2]usize,
+
+    fn thickness(p: Composed, at: usize) i32 {
+        return if (at < p.all[0] or p.all[1] <= at) 0 else if (p.chosen[0] <= at and at < p.chosen[1]) 2 else 1;
+    }
+    /// See shape.Row.part.
+    pub fn same(p: Composed, a: usize, b: usize) bool {
+        return p.thickness(a) == p.thickness(b);
+    }
+};
+
 fn draw(w: *Widget, c: *Canvas) Error!void {
     const i = from(w);
+    const p = app.composedIn(w) orelse return i.drawShown(c, null);
+    // Only while this draws, it takes the place of what is selected.
+    const start = @min(i.cursor, i.mark);
+    const end = @max(i.cursor, i.mark);
+    const real = .{ i.buffer, i.cursor, i.mark, i.at_line_end, i.drop_at };
+    i.buffer = .fromOwnedSlice(try std.mem.concat(app.gpa, u8, &.{ real[0].items[0..start], p.text, real[0].items[end..] }));
+    defer {
+        i.buffer.deinit(app.gpa);
+        i.buffer, i.cursor, i.mark, i.at_line_end, i.drop_at = real;
+    }
+    i.cursor = start + p.caret;
+    i.mark = i.cursor;
+    if (0 < p.caret) i.at_line_end = true;
+    i.drop_at = null;
+    try i.drawShown(c, .{
+        .all = .{ start, start + p.text.len },
+        .chosen = .{ start + p.chosen[0], start + p.chosen[1] },
+    });
+}
+
+fn drawShown(i: *Input, c: *Canvas, composed: ?Composed) Error!void {
+    const w = &i.widget;
     const flags = w.flags.without(.{ .highlight = true });
     const r = i.textArea();
     if (w.damage.all or w.damage.expose) {
@@ -607,7 +643,12 @@ fn draw(w: *Widget, c: *Canvas) Error!void {
     const selection = w.style.get(.selection_color);
     const selected_text = w.style.get(.selection_text_color).contrast(selection);
 
-    if (focused) app.setTextSpot(w, .init(left + @as(i32, @intFromFloat(cursor_x + 0.5)) - 1, r.y - i.scroll_y + @as(i32, @intCast(cursor_line.number)) * height, 2, height));
+    if (focused) {
+        const spot: Spot = if (composed) |p| .{ .at = if (p.chosen[0] < p.chosen[1]) p.chosen[0] else p.all[0] } else i.cursorSpot();
+        const spot_line = if (composed != null) try i.lineOf(spot) else cursor_line;
+        const x: i32 = @intFromFloat(try i.xOf(spot_line, spot) + 0.5);
+        app.setTextSpot(w, .init(left + x - 1, r.y - i.scroll_y + @as(i32, @intCast(spot_line.number)) * height, 2, height));
+    }
     const caret: ?usize = i.drop_at orelse if (focused and i.cursor == i.mark) i.cursor else null;
     const caret_line = if (i.drop_at) |at| try i.lineOf(.{ .at = at }) else cursor_line;
     var line: ?Line = try i.lineFrom(0, 0);
@@ -620,6 +661,14 @@ fn draw(w: *Widget, c: *Canvas) Error!void {
             const colors: RowColors = .{ .text = text_color, .selection = selection, .selected_text = selected_text };
             const selects_end = from_index < to_index and to_index > l.end and from_index < l.next orelse to_index;
             try i.drawRow(c, row, .{ from_index, to_index }, colors, x0, y, ascent);
+            c.color = text_color;
+            if (composed) |p| {
+                var k: usize = 0;
+                while (k < row.cells.len) {
+                    const part = row.part(&k, p);
+                    underline(c, x0 + part.x, x0 + part.x + part.w, y, ascent, p.thickness(part.at));
+                }
+            }
             if (selects_end) {
                 const x: i32 = @intFromFloat(x0 + row.width);
                 c.color = selection;
@@ -661,11 +710,24 @@ fn draw(w: *Widget, c: *Canvas) Error!void {
             try c.drawText(letter, x, base);
             run = .{ .at = it.pos, .x = x0 + it.x };
         }
+        if (composed) |p| {
+            c.color = text_color;
+            for ([_][2]usize{ p.all, p.chosen }, 1..) |part, thickness| {
+                const a = std.math.clamp(part[0], l.start, l.end);
+                const b = std.math.clamp(part[1], l.start, l.end);
+                if (a < b) underline(c, x0 + try i.xOf(l, .{ .at = a }), x0 + try i.xOf(l, .{ .at = b }), y, ascent, @intCast(thickness));
+            }
+        }
         if (caret) |at| if (l.number == caret_line.number) {
             c.color = text_color;
             c.fillRect(.init(left + @as(i32, @intFromFloat(try i.xOf(l, .{ .at = at }) + 0.5)) - 1, y, 2, height));
         };
     }
+}
+
+fn underline(c: *Canvas, x0: f32, x1: f32, y: i32, ascent: f32, thickness: i32) void {
+    const left: i32 = @intFromFloat(x0);
+    c.fillRect(.init(left, y + @as(i32, @intFromFloat(ascent)) + 1, @as(i32, @intFromFloat(x1)) - left, thickness));
 }
 
 const RowColors = struct { text: Color, selection: Color, selected_text: Color };
@@ -760,6 +822,11 @@ fn handleEvent(i: *Input, e: Event) app.Error!bool {
             return true;
         },
         .key => return i.handleKey(),
+        .composing => {
+            if (i.read_only) return false;
+            i.update();
+            return true;
+        },
         .shortcut => {
             const w = &i.widget;
             if (!w.reallyVisible() or !w.testShortcut() or !w.takeFocus()) return false;

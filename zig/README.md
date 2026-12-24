@@ -528,9 +528,17 @@ punctuation between them counts for the other one.
 ## Input methods
 
 Accents with dead keys, the compose key and input methods such as ibus and fcitx work in all text
-fields, with both backends. A widget of your own that takes text calls `app.setTextSpot` when
-it draws its cursor, so that the input method can show its window there. What to know about the X11
-backend:
+fields, with both backends. What is being composed is shown in the field, at the cursor and with a
+line below it; the part that the user is choosing characters for has a thicker one. It is not a part of
+the text of the widget until it is done, and `undo` and callbacks know nothing about it. But an editor removes what is
+selected as soon as composing starts, and that is an ordinary change. A click, or
+another widget that gets the keyboard, ends it, and the input method decides if it is typed or lost.
+
+A widget of your own that takes text has to do two things. It calls `app.setTextSpot` when it draws its
+cursor, so that the input method can show its window there. And it handles `Event.composing`: draw it again
+with what `app.composedIn` returns, and return true. Without that nobody sees what is composed until it is typed.
+
+What to know about the X11 backend:
 
 - It uses the input method in XMODIFIERS. If that is not running there are still dead keys and the
   compose key, and it looks again each time a window gets the keyboard.
@@ -539,6 +547,11 @@ backend:
 - It tells the input method where the cursor is when typing pauses for 0.1 seconds, because
   Xlib mixes up the keys if that happens while they arrive.
 - While a menu is open the keys go to the menu and not to the input method.
+- What is composed is in a window next to the cursor, or wherever the input method likes, if that or an
+  older Xlib cannot do it in the field, or if the locale of the user is not one with UTF-8.
+
+With SDL3, what is being composed is lost with a click, whatever the input method wants. And if one that uses XIM
+sends only the characters that are new, SDL 3.4 puts them in the wrong order until the text is typed.
 
 ## Windows with a shape
 
@@ -633,8 +646,6 @@ other programs go away. Set your own handler after `fltk.init` to see them.
   tell the `height` of each row.
 - With the X11 backend, copying or dragging more than the X server takes in one request (it depends on the server,
   often 16 MB) to other programs. Pasting and dropping has no such limit.
-- Showing what is being composed with an input method within the text field. It is in a window of the
-  input method, next to the cursor.
 - Dragging files or pictures out, and dragging to windows that only have an XdndProxy, such as
   some desktops.
 - Pictures as mouse cursors: there are only those in `platform.Cursor`.

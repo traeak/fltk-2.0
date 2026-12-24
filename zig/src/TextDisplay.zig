@@ -110,6 +110,10 @@ mark: usize = 0,
 /// a row, if this is set, and at the start of the next one. Where Hebrew or Arabic begins or
 /// ends, it is beside the character before it if this is set.
 at_row_end: bool = false,
+/// The line with the cursor, together with what is being composed there with an input method.
+composed_line: std.ArrayList(u8) = .empty,
+/// What was composed when the rows were counted, and in which line.
+counted_with: ?struct { line: usize, cursor: usize, text_id: u32 } = null,
 /// Of the line that was prepared last.
 paragraph: ?bidi.Paragraph = null,
 /// This part is marked, such as what was found. See highlight().
@@ -219,6 +223,7 @@ fn destroy(w: *Widget) void {
     d.row_counts.deinit(app.gpa);
     d.first_rows.deinit(app.gpa);
     d.style_scratch.deinit(app.gpa);
+    d.composed_line.deinit(app.gpa);
     if (d.paragraph) |p| p.deinit(app.gpa);
     app.gpa.destroy(d);
 }
@@ -366,6 +371,9 @@ fn textChanged(context: *anyopaque, c: TextBuffer.Change) void {
         } else if (t.line > c.line) t.* = .{ .line = c.line, .offset = 0 };
     }
     d.moveStates(c);
+    if (d.counted_with) |*k| {
+        if (c.line + c.lines_removed < k.line) k.line = k.line - c.lines_removed + c.lines_inserted else k.line = @min(k.line, c.line);
+    }
     if (d.wraps) {
         const all = &d.row_counts;
         const ok = all.items.len > c.line + c.lines_removed and !d.looks_differ;
@@ -554,6 +562,25 @@ const Line = struct {
     styles: []const u8,
     /// If some of it is written from right to left.
     paragraph: ?bidi.Paragraph = null,
+    /// This is not in the buffer: the user is composing it.
+    composed: [2]usize = .{ 0, 0 },
+    chosen: [2]usize = .{ 0, 0 },
+
+    /// Where a place in the line of the buffer is in this one. The cursor is after what is
+    /// composed there.
+    fn shown(l: *const Line, column: usize) usize {
+        return if (column < l.composed[0]) column else column + l.composed[1] - l.composed[0];
+    }
+
+    /// The other way around.
+    fn real(l: *const Line, column: usize) usize {
+        return if (column < l.composed[1]) @min(column, l.composed[0]) else column - (l.composed[1] - l.composed[0]);
+    }
+
+    fn kindAt(l: *const Line, base: usize, at: usize) Kind {
+        if (l.composed[0] <= at and at < l.composed[1]) return if (l.chosen[0] <= at and at < l.chosen[1]) .chosen else .composed;
+        return l.d.kindAt(base + l.real(at));
+    }
 
     /// Where the characters between two places are. Null if they are in the order of the text,
     /// one after the other.
@@ -673,13 +700,33 @@ fn prepare(d: *TextDisplay, line: usize) Error!Line {
 }
 
 fn prepareStyles(d: *TextDisplay, line: usize) Error!Line {
+    var l = try d.prepareBytes(line);
     if (d.highlighter) |h| {
         _ = try d.stateOf(line);
-        const bytes = d.buffer.lineText(line);
-        _ = try d.style(h, line, bytes);
-        return .{ .d = d, .bytes = bytes, .styles = d.style_scratch.items };
+        _ = try d.style(h, line, d.buffer.lineText(line));
+        @memset(try d.style_scratch.addManyAt(app.gpa, l.composed[0], l.composed[1] - l.composed[0]), 0);
+        l.styles = d.style_scratch.items;
     }
-    return .{ .d = d, .bytes = d.buffer.lineText(line), .styles = &.{} };
+    return l;
+}
+
+/// With what is being composed, which is only there for as long as it is shown.
+fn prepareBytes(d: *TextDisplay, line: usize) Error!Line {
+    const bytes = d.buffer.lineText(line);
+    const p = app.composedIn(&d.group.widget) orelse return .{ .d = d, .bytes = bytes, .styles = &.{} };
+    if (d.buffer.lineAt(d.cursor) != line) return .{ .d = d, .bytes = bytes, .styles = &.{} };
+    const at = d.cursor - d.buffer.lineStart(line);
+    const all = &d.composed_line;
+    all.clearRetainingCapacity();
+    try all.ensureTotalCapacity(app.gpa, bytes.len + p.text.len);
+    for ([_][]const u8{ bytes[0..at], p.text, bytes[at..] }) |part| all.appendSliceAssumeCapacity(part);
+    return .{
+        .d = d,
+        .bytes = all.items,
+        .styles = &.{},
+        .composed = .{ at, at + p.text.len },
+        .chosen = .{ at + p.chosen[0], at + p.chosen[1] },
+    };
 }
 
 // Rows
@@ -692,7 +739,7 @@ fn wrapLimit(d: *const TextDisplay) f32 {
 fn countRows(d: *TextDisplay, line: usize, limit: f32) Error!u32 {
     // Most lines are short enough in any case.
     if (!d.looks_differ) {
-        const bytes = d.buffer.lineText(line);
+        const bytes = (try d.prepareBytes(line)).bytes;
         if (@as(f32, @floatFromInt(bytes.len)) * d.looks[0].widest <= limit) {
             const plain = for (bytes) |c| {
                 if (c < ' ' or c >= 127) break false;
@@ -700,7 +747,7 @@ fn countRows(d: *TextDisplay, line: usize, limit: f32) Error!u32 {
             if (plain) return 1;
         }
     }
-    const l = if (d.looks_differ) try d.prepare(line) else Line{ .d = d, .bytes = d.buffer.lineText(line), .styles = &.{} };
+    const l = if (d.looks_differ) try d.prepare(line) else try d.prepareBytes(line);
     var n: u32 = 1;
     var at = try l.rowEnd(0, limit);
     while (at < l.bytes.len) : (n += 1) at = try l.rowEnd(at, limit);
@@ -715,6 +762,7 @@ fn updateRows(d: *TextDisplay) Error!void {
         d.counted_for = limit;
         d.rows_changed = true;
     }
+    d.countComposed();
     if (!d.rows_changed) return;
     const n = d.buffer.lineCount();
     if (d.row_counts.items.len != n) {
@@ -730,6 +778,22 @@ fn updateRows(d: *TextDisplay) Error!void {
     }
     d.first_rows.items[n] = sum;
     d.rows_changed = false;
+}
+
+/// What is composed can take another row, and not any more when that is over.
+fn countComposed(d: *TextDisplay) void {
+    const old = d.counted_with;
+    d.counted_with = if (app.composedIn(&d.group.widget) == null) null else .{
+        .line = d.buffer.lineAt(d.cursor),
+        .cursor = d.cursor,
+        .text_id = app.composed_id,
+    };
+    const new = d.counted_with;
+    if (std.meta.eql(old, new)) return;
+    for ([_]@TypeOf(old){ old, new }) |v| if (v) |k| if (k.line < d.row_counts.items.len) {
+        d.row_counts.items[k.line] = 0;
+    };
+    d.rows_changed = true;
 }
 
 /// Lines take several rows if they wrap.
@@ -790,15 +854,27 @@ pub fn placeOf(d: *TextDisplay, at: usize) Error!Place {
 }
 
 fn placeOfCursor(d: *TextDisplay) Error!Place {
-    return d.placeOfSpot(.{ .at = d.cursor, .ends = d.at_row_end });
+    const p = app.composedIn(&d.group.widget) orelse return d.placeOfSpot(.{ .at = d.cursor, .ends = d.at_row_end });
+    return d.placeOfComposed(p.caret);
+}
+
+/// Of a byte in what is being composed.
+fn placeOfComposed(d: *TextDisplay, at: usize) Error!Place {
+    try d.catchUp();
+    const line = d.buffer.lineAt(d.cursor);
+    const l = try d.prepare(line);
+    return d.placeInLine(line, &l, .{ .at = l.composed[0] + at, .ends = 0 < at or d.at_row_end });
 }
 
 fn placeOfSpot(d: *TextDisplay, spot: Spot) Error!Place {
-    const at = spot.at;
     try d.catchUp();
-    const line = d.buffer.lineAt(at);
-    const column = at - d.buffer.lineStart(line);
+    const line = d.buffer.lineAt(spot.at);
     const l = try d.prepare(line);
+    return d.placeInLine(line, &l, .{ .at = l.shown(spot.at - d.buffer.lineStart(line)), .ends = spot.ends });
+}
+
+fn placeInLine(d: *TextDisplay, line: usize, l: *const Line, spot: Spot) Error!Place {
+    const column = spot.at;
     var row = d.firstRow(line);
     var start: usize = 0;
     var end = l.bytes.len;
@@ -838,18 +914,18 @@ fn spotIn(d: *TextDisplay, row: usize, x: f32) Error!Spot {
         const spot = shown.nearest(x);
         // Before the space that the row is divided at.
         const over = end < l.bytes.len and spot.at == end and (l.bytes[end - 1] == ' ' or l.bytes[end - 1] == '\t');
-        return if (over) .{ .at = base + end - 1 } else .{ .at = base + spot.at, .ends = spot.ends };
+        return if (over) .{ .at = base + l.real(end - 1) } else .{ .at = base + l.real(spot.at), .ends = spot.ends };
     }
     var w = l.walk(start);
     var last = start;
     while (w.pos < end) {
         const c = (try w.next()).?;
-        if (x < (c.x + w.x) / 2) return .{ .at = base + c.at };
+        if (x < (c.x + w.x) / 2) return .{ .at = base + l.real(c.at) };
         last = c.at;
     }
     // Before the space that the row is divided at.
-    if (end < l.bytes.len and (l.bytes[last] == ' ' or l.bytes[last] == '\t')) return .{ .at = base + last };
-    return .{ .at = base + end, .ends = true };
+    if (end < l.bytes.len and (l.bytes[last] == ' ' or l.bytes[last] == '\t')) return .{ .at = base + l.real(last) };
+    return .{ .at = base + l.real(end), .ends = true };
 }
 
 fn placeAtMouse(d: *TextDisplay) Error!Spot {
@@ -1009,7 +1085,8 @@ fn drawText(d: *TextDisplay, c: *Canvas) Error!void {
 
     const cursor: ?Place = if (d.drop_at) |at| try d.placeOf(at) else if (d.editable and focused) try d.placeOfCursor() else null;
     if (d.drop_at == null) if (cursor) |p| {
-        const spot = d.cursorRect(p.x, v.y + d.pixels(p.row) - d.area.y, false);
+        const typed = if (app.composedIn(w)) |t| try d.placeOfComposed(if (t.chosen[0] < t.chosen[1]) t.chosen[0] else 0) else p;
+        const spot = d.cursorRect(typed.x, v.y + d.pixels(typed.row) - d.area.y, false);
         if (!spot.intersect(v).isEmpty()) app.setTextSpot(w, spot);
     };
     const block = d.drop_at == null and (d.cursor_shape == .block or d.overstrike);
@@ -1061,7 +1138,7 @@ fn cursorRect(d: *const TextDisplay, x: f32, y: i32, block: bool) Rectangle {
     return .init(if (block) left else left - 1, y, width, d.line_height);
 }
 
-const Kind = enum { normal, marked, selected };
+const Kind = enum { normal, marked, selected, composed, chosen };
 
 fn kindAt(d: *const TextDisplay, at: usize) Kind {
     if (at >= @min(d.cursor, d.mark) and at < @max(d.cursor, d.mark)) return .selected;
@@ -1090,13 +1167,13 @@ fn drawRow(d: *TextDisplay, c: *Canvas, l: *const Line, start: usize, end: usize
     while (next) |run| {
         if (run.x > last) return;
         const number = l.styleAt(run.at);
-        const kind = d.kindAt(base + run.at);
+        const kind = l.kindAt(base, run.at);
         var run_end = w.pos;
         var x_end = w.x;
         next = null;
         while (w.pos < end) {
             const n = (try w.next()).?;
-            if (run.shown != .itself or n.shown != .itself or n.x > last or l.styleAt(n.at) != number or d.kindAt(base + n.at) != kind) {
+            if (run.shown != .itself or n.shown != .itself or last < n.x or l.styleAt(n.at) != number or l.kindAt(base, n.at) != kind) {
                 next = n;
                 break;
             }
@@ -1120,14 +1197,14 @@ const Parts = struct {
     pub fn same(p: Parts, a: usize, b: usize) bool {
         const bytes = p.l.bytes;
         for ([_]usize{ a, b }) |at| if (bytes[at] < ' ' or bytes[at] == 127) return false;
-        return p.l.styleAt(a) == p.l.styleAt(b) and p.l.d.kindAt(p.base + a) == p.l.d.kindAt(p.base + b);
+        return p.l.styleAt(a) == p.l.styleAt(b) and p.l.kindAt(p.base, a) == p.l.kindAt(p.base, b);
     }
 };
 
 /// Characters with the same looks and direction.
 fn drawPart(d: *TextDisplay, c: *Canvas, l: *const Line, p: shape.Row.Part, base: usize, left: f32, y: i32, colors: Colors, what: Paint) Error!void {
     const number = l.styleAt(p.at);
-    const kind = d.kindAt(base + p.at);
+    const kind = l.kindAt(base, p.at);
     const s: TextStyle = if (number > 0) d.styles[number - 1] else .{};
     const x0: i32 = @intFromFloat(@min(left + p.x, 1e9));
     const width = @as(i32, @intFromFloat(@min(left + p.x + p.w, 1e9))) - x0;
@@ -1135,7 +1212,7 @@ fn drawPart(d: *TextDisplay, c: *Canvas, l: *const Line, p: shape.Row.Part, base
         c.color = switch (kind) {
             .selected => colors.selection,
             .marked => colors.marked,
-            .normal => s.background orelse return,
+            .normal, .composed, .chosen => s.background orelse return,
         };
         return c.fillRect(.init(x0, y, width, d.line_height));
     }
@@ -1147,7 +1224,7 @@ fn drawPart(d: *TextDisplay, c: *Canvas, l: *const Line, p: shape.Row.Part, base
     c.color = switch (kind) {
         .selected => colors.selected_text,
         .marked => colors.text.contrast(colors.marked),
-        .normal => s.color orelse colors.text,
+        .normal, .composed, .chosen => s.color orelse colors.text,
     };
     const line = @as(f32, @floatFromInt(y)) + d.baseline;
     if (first < ' ' or first == 127) {
@@ -1156,12 +1233,17 @@ fn drawPart(d: *TextDisplay, c: *Canvas, l: *const Line, p: shape.Row.Part, base
         const run = l.fontRun(p.at);
         try c.drawPart(l.bytes[run[0]..run[1]], p.at - run[0], p.end - run[0], left + p.x, line, p.rtl);
     }
-    if (s.underline) c.fillRect(.init(x0, @as(i32, @intFromFloat(line)) + 1, width, 1));
+    const thickness: i32 = switch (kind) {
+        .chosen => 2,
+        .composed => 1,
+        else => @intFromBool(s.underline),
+    };
+    if (0 < thickness) c.fillRect(.init(x0, @as(i32, @intFromFloat(line)) + 1, width, thickness));
 }
 
 /// A selected line break goes on to the edge.
 fn drawLineBreak(d: *TextDisplay, c: *Canvas, l: *const Line, end: usize, base: usize, x_end: f32, y: i32, colors: Colors, what: Paint) Error!void {
-    if (what != .behind or end != l.bytes.len or base + end >= d.buffer.len() or d.kindAt(base + end) != .selected) return;
+    if (what != .behind or end != l.bytes.len or d.buffer.len() <= base + l.real(end) or l.kindAt(base, end) != .selected) return;
     c.color = colors.selection;
     const x: i32 = @intFromFloat(@min(x_end, 1e9));
     c.fillRect(.init(x, y, d.area.view.right() - x, d.line_height));
@@ -1186,7 +1268,7 @@ fn handle(w: *Widget, e: Event) bool {
     // These are the only ones that can have moved it. After others the widget
     // may be gone.
     switch (e) {
-        .key, .push, .drag, .release, .timeout, .paste, .dnd_drop => {},
+        .key, .push, .drag, .release, .timeout, .paste, .composing, .dnd_drop => {},
         else => return used,
     }
     if (d.cursor != old[0] or d.mark != old[1] or d.changed) if (d.cursor_callback) |call| call.function(w, call.data);
@@ -1272,6 +1354,15 @@ fn handleEvent(d: *TextDisplay, e: Event) app.Error!bool {
             return w.takeFocus();
         },
         .key => return d.handleKey(),
+        .composing => {
+            if (!d.editable) return false;
+            // There may be many lines of it, so it is not only hidden.
+            if (app.composedIn(w) != null and d.cursor != d.mark) try d.edit(d.cursor, d.mark, "");
+            d.keepTop();
+            d.wanted = .cursor;
+            d.refresh();
+            return true;
+        },
         .show, .hide, .activate, .deactivate => {
             if (e == .hide) w.removeTimeout();
             return Group.handleWidget(w, e);
@@ -1400,8 +1491,8 @@ fn moveBeside(d: *TextDisplay, right: bool) Error!bool {
     const line = b.lineAt(d.cursor);
     if (!shape.isNeeded(b.lineText(line))) return false;
     const base = b.lineStart(line);
-    const column = d.cursor - base;
     const l = try d.prepare(line);
+    const column = l.shown(d.cursor - base);
     var start: usize = 0;
     var end = l.bytes.len;
     if (d.wraps) while (true) {
@@ -1421,12 +1512,12 @@ fn moveBeside(d: *TextDisplay, right: bool) Error!bool {
     } else if (row.beside(.{ .at = column, .ends = d.at_row_end }, right)) |found| {
         // The end of the space that the row is divided at is the start of the next one.
         const over = found.at == end and end < l.bytes.len and (l.bytes[end - 1] == ' ' or l.bytes[end - 1] == '\t');
-        spot = .{ .at = base + found.at, .ends = found.ends and !over };
+        spot = .{ .at = base + l.real(found.at), .ends = found.ends and !over };
     } else if (forward) {
-        spot.at = if (end < l.bytes.len) base + end else @min(b.len(), base + end + 1);
+        spot.at = if (end < l.bytes.len) base + l.real(end) else @min(b.len(), base + l.real(end) + 1);
     } else if (start > 0) {
         const space = l.bytes[start - 1] == ' ' or l.bytes[start - 1] == '\t';
-        spot = if (space) .{ .at = base + start - 1 } else .{ .at = base + start, .ends = true };
+        spot = if (space) .{ .at = base + l.real(start - 1) } else .{ .at = base + l.real(start), .ends = true };
     } else spot.at = base -| 1;
     d.move(spot.at);
     d.at_row_end = spot.ends;
