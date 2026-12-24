@@ -277,7 +277,7 @@ pub const VTable = struct {
     /// Makes the input method forget what is being composed. The result is what it keeps of that,
     /// from app.gpa. Null if the backend never sends `composing`.
     endComposing: ?*const fn (*anyopaque, Handle) error{OutOfMemory}!?[]u8 = null,
-    /// What happens to text that the user drags out of a widget. Null if it cannot
+    /// What happens to text and files that the user drags out of a widget. Null if it cannot
     /// leave the program; app then finds the window below the pointer itself. The
     /// result only counts for `move`.
     drag: ?*const fn (*anyopaque, Drag) Error!Below = null,
@@ -290,9 +290,12 @@ pub const VTable = struct {
     wake: *const fn (*anyopaque) void,
 };
 
+/// What is dragged and dropped.
+pub const Content = union(enum) { text: []const u8, files: []const []const u8 };
+
 pub const Drag = union(enum) {
-    /// Copy the text. It may still be asked for after the drop.
-    start: []const u8,
+    /// Copy it. It may still be asked for after the drop. The paths are absolute.
+    start: Content,
     /// Relative to the screen.
     move: struct { x: i32, y: i32 },
     /// On the other program that is there. Those on own windows are up to app.

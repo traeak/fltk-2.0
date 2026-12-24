@@ -29,6 +29,8 @@ const text_size = 4096;
 const largest_picture = 32 << 20;
 
 widget: Widget,
+/// Ours. Null if there is nothing that could be dragged.
+path: ?[]const u8 = null,
 buffer: [text_size]u8 = undefined,
 text: []const u8 = "",
 picture: MovingImage = .{},
@@ -53,6 +55,7 @@ fn from(w: *Widget) *FilePreview {
 fn destroy(w: *Widget) void {
     const p = from(w);
     p.picture.deinit();
+    if (p.path) |old| app.gpa.free(old);
     w.deinit();
     app.gpa.destroy(p);
 }
@@ -62,16 +65,22 @@ fn measure(_: *const Widget) Error!Widget.Size {
 }
 
 /// Null for nothing. Does not care if the file cannot be read.
+/// The user can drag it to other widgets and programs.
 pub fn setFile(p: *FilePreview, path: ?[]const u8) Error!void {
+    const copied = if (path) |name| try app.gpa.dupe(u8, name) else null;
+    if (p.path) |old| app.gpa.free(old);
+    p.path = null;
+    defer if (p.path == null) if (copied) |c| app.gpa.free(c);
     p.picture.deinit();
     p.is_waiting = false;
     p.widget.removeTimeout();
     p.text = "";
     p.info = "";
     p.widget.redraw();
-    const name = path orelse return;
+    const name = copied orelse return;
     const cwd = std.Io.Dir.cwd();
     const s = cwd.statFile(app.io, name, .{}) catch return;
+    if (s.kind == .file or s.kind == .directory) p.path = name;
     // Reading from others might wait forever.
     if (s.kind != .file) return;
     var size_buffer: [16]u8 = undefined;
@@ -116,8 +125,16 @@ fn plainText(bytes: []const u8) []const u8 {
 }
 
 fn handle(w: *Widget, e: Event) bool {
-    if (e != .timeout) return Widget.handleDefault(w, e);
     const p = from(w);
+    if (p.path) |path| switch (e) {
+        .push => return true,
+        .drag => {
+            if (!app.current.is_click) app.startDragFiles(w, &.{path}) catch |err| app.fail(err);
+            return true;
+        },
+        else => {},
+    };
+    if (e != .timeout) return Widget.handleDefault(w, e);
     p.is_waiting = false;
     if (p.picture.goOn() catch |err| {
         app.fail(err);

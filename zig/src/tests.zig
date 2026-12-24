@@ -3011,6 +3011,22 @@ test "places and pictures in the file chooser" {
     try f.preview.setFile(sub);
     try expectText("", f.preview.info);
     try app.check();
+    // Files are taken everywhere, but what is in the preview is no way into a directory.
+    var r = f.preview.widget.rect;
+    var up = f.preview.widget.parentWidget();
+    while (up) |w| : (up = w.parentWidget()) if (w.asWindow() == null) {
+        r.x += w.rect.x;
+        r.y += w.rect.y;
+    };
+    const before = try testing.allocator.dupe(u8, f.directory);
+    defer testing.allocator.free(before);
+    try f.preview.setFile(x.path);
+    const at = [2]i32{ r.x + 20, r.y + 20 };
+    try expect(app.dragOver(window, at[0], at[1], .files));
+    app.dragLeave();
+    try carry(&s, window, at, .{ at[0] + 30, at[1] + 30 }, .{});
+    try expectText(before, f.directory);
+    try f.preview.setFile(sub);
     _ = f.show_preview.widget.setState(false);
     f.show_preview.widget.doCallback();
     try app.check();
@@ -5463,6 +5479,126 @@ test "a drag that is canceled, or loses its widgets" {
 fn clickIn(t: *DropTest, x: i32, y: i32) !void {
     try t.s.headless.click(t.window, x, y);
     try app.check();
+}
+
+const FileTarget = struct {
+    widget: fltk.Widget,
+    takes: bool = true,
+    dragged: ?fltk.event.Dragged = null,
+    left: usize = 0,
+    count: usize = 0,
+    last: [200]u8 = undefined,
+    len: usize = 0,
+
+    const vtable: fltk.Widget.VTable = .{ .handle = handle, .measure = measure, .destroy = fltk.Widget.deinit };
+    fn measure(_: *const fltk.Widget) !fltk.Widget.Size {
+        return .{ .w = 10, .h = 10 };
+    }
+    fn handle(w: *fltk.Widget, e: fltk.Event) bool {
+        const t: *FileTarget = @fieldParentPtr("widget", w);
+        switch (e) {
+            .dnd_drag => {
+                t.dragged = app.current.dragged;
+                return t.takes;
+            },
+            .dnd_leave => t.left += 1,
+            .dnd_drop => {
+                t.count = app.current.files.len;
+                if (t.count == 0) return true;
+                const name = app.current.files[t.count - 1];
+                t.len = name.len;
+                @memcpy(t.last[0..t.len], name);
+            },
+            else => return false,
+        }
+        return true;
+    }
+};
+
+test "dragging files out of a widget" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = testing.io;
+    const base = try tmp.dir.realPathFileAlloc(io, ".", testing.allocator);
+    defer testing.allocator.free(base);
+    try tmp.dir.writeFile(io, .{ .sub_path = "a b.txt", .data = "text" });
+    const name = try std.fs.path.join(testing.allocator, &.{ base, "a b.txt" });
+    defer testing.allocator.free(name);
+
+    const window: *fltk.Window = try .create(300, 200, "test");
+    defer window.destroy();
+    const preview: *fltk.FilePreview = try .create(&window.group, .init(0, 0, 100, 100));
+    const field: *fltk.Input = try .create(&window.group, .init(100, 0, 200, 24), "");
+    const path: *fltk.FileInput = try .create(&window.group, .init(100, 30, 200, 40), "");
+    var target: FileTarget = .{ .widget = .{ .vtable = &FileTarget.vtable, .rect = .init(100, 100, 100, 50) } };
+    try window.group.add(&target.widget);
+    try window.show();
+    try s.headless.post(window, .focus_in);
+    try app.check();
+    const from = [2]i32{ 50, 50 };
+
+    // Nothing to drag yet, and not one that is not there.
+    try carry(&s, window, from, .{ 150, 120 }, .{});
+    try preview.setFile("/does/not/exist");
+    try carry(&s, window, from, .{ 150, 120 }, .{});
+    if (@import("builtin").os.tag != .windows) {
+        try preview.setFile("/dev/null");
+        try carry(&s, window, from, .{ 150, 120 }, .{});
+    }
+    try expectEqual(null, target.dragged);
+
+    try preview.setFile(name);
+    try expect(preview.path.?.ptr != name.ptr);
+    // Its own name may be given to it.
+    try preview.setFile(preview.path);
+    try carry(&s, window, from, .{ 150, 120 }, .{});
+    try expectEqual(.files, target.dragged.?);
+    try expectEqual(1, target.count);
+    try testing.expectEqualStrings(name, target.last[0..target.len]);
+    try carry(&s, window, from, .{ 250, 12 }, .{});
+    try testing.expectEqualStrings(name, field.text());
+    try carry(&s, window, from, .{ 250, 60 }, .{});
+    try testing.expectEqualStrings(name, path.text());
+
+    // It is not taken, or the user thinks better of it.
+    target.count = 0;
+    target.takes = false;
+    try carry(&s, window, from, .{ 150, 120 }, .{});
+    try expectEqual(0, target.count);
+    target.takes = true;
+    target.dragged = null;
+    try mouse(&s, window, from[0], from[1], true);
+    try moveTo(&s, window, 150, 120);
+    try app.check();
+    try expectEqual(.hand, s.headless.cursor);
+    try expectEqual(.files, target.dragged.?);
+    const left = target.left;
+    try s.headless.post(window, .{ .key = .{ .key = .escape, .down = true } });
+    try mouse(&s, window, 150, 120, false);
+    try app.check();
+    try expectEqual(left + 1, target.left);
+    try expectEqual(0, target.count);
+
+    // Relative ones become absolute. What was given is copied, and the source may go away.
+    app.current.is_click = false;
+    try mouse(&s, window, from[0], from[1], true);
+    try app.check();
+    var given = "x/y".*;
+    try app.startDragFiles(&preview.widget, &.{});
+    try app.startDragFiles(&preview.widget, &.{""});
+    try app.startDragFiles(&preview.widget, &.{ name, "", &given });
+    given = "???".*;
+    preview.widget.destroy();
+    try moveTo(&s, window, 150, 120);
+    try mouse(&s, window, 150, 120, false);
+    try app.check();
+    try expectEqual(2, target.count);
+    const last = target.last[0..target.len];
+    try expect(std.fs.path.isAbsolute(last));
+    try expect(std.mem.endsWith(u8, last, std.fs.path.sep_str ++ "x/y"));
 }
 
 test "dragging to another window, and with a dialog in front" {

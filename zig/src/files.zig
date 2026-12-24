@@ -200,6 +200,36 @@ pub fn fromAddresses(arena: std.mem.Allocator, text: []const u8) error{OutOfMemo
     return if (0 < all.items.len) all.items else null;
 }
 
+/// The other way round, for absolute paths.
+pub fn appendAddresses(gpa: std.mem.Allocator, to: *std.ArrayList(u8), paths: []const []const u8) error{OutOfMemory}!void {
+    for (paths) |path| {
+        try to.appendSlice(gpa, "file://");
+        for (path) |c| switch (c) {
+            'a'...'z', 'A'...'Z', '0'...'9', '/', '-', '.', '_', '~' => try to.append(gpa, c),
+            else => {
+                const digits = "0123456789ABCDEF";
+                try to.appendSlice(gpa, &.{ '%', digits[c >> 4], digits[c & 15] });
+            },
+        };
+        try to.appendSlice(gpa, "\r\n");
+    }
+}
+
+test appendAddresses {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var text: std.ArrayList(u8) = .empty;
+    try appendAddresses(a, &text, &.{ "/tmp/a b", "/c\xc3\xa4" });
+    try std.testing.expectEqualStrings("file:///tmp/a%20b\r\nfile:///c%C3%A4\r\n", text.items);
+    const names = [_][]const u8{ "/a%20b", "/#x?y=1&z", "/two\nlines\r", "/\xff\x01", "/~a-b_c.d/", "/'\"\\;:@+" };
+    text.clearRetainingCapacity();
+    try appendAddresses(a, &text, &names);
+    const back = (try fromAddresses(a, text.items)).?;
+    try std.testing.expectEqual(names.len, back.len);
+    for (names, back) |name, b| try std.testing.expectEqualStrings(name, b);
+}
+
 test "addresses of files" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

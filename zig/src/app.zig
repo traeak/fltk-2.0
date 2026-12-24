@@ -84,8 +84,9 @@ const Drag = struct {
     /// Where the pointer events go meanwhile.
     window: *Window,
     source: ?*Widget,
-    /// Ours.
-    text: []const u8,
+    what: Dropped,
+    /// For what is dragged.
+    arena: std.heap.ArenaAllocator,
     /// The window of this program that it is over.
     over: ?*Window = null,
     accepted: bool = false,
@@ -930,17 +931,52 @@ pub fn pasted(text: []const u8) void {
 /// button is released. Call it for .drag, and return true. The widget gets no more
 /// events for this push, not even .release.
 pub fn startDrag(source: *Widget, text: []const u8) Error!void {
-    if (drag != null or grabbed or current.buttons == 0 or text.len == 0) return;
+    if (0 < text.len) try beginDrag(source, .{ .text = text });
+}
+
+/// The same for files and directories. Other programs are only asked to copy them.
+/// Widgets that take text get the paths, one in each line.
+pub fn startDragFiles(source: *Widget, paths: []const []const u8) Error!void {
+    try beginDrag(source, .{ .files = paths });
+}
+
+fn beginDrag(source: *Widget, what: Dropped) Error!void {
+    if (drag != null or grabbed or current.buttons == 0) return;
     const window = event_window orelse return;
-    const copied = try gpa.dupe(u8, text);
-    errdefer gpa.free(copied);
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    errdefer arena.deinit();
+    const copied: Dropped = switch (what) {
+        .text => |text| .{ .text = try arena.allocator().dupe(u8, text) },
+        .files => |paths| .{ .files = try absolutePaths(arena.allocator(), paths) },
+    };
+    if (copied == .files and copied.files.len == 0) return arena.deinit();
     if (backend.vtable.drag) |call| _ = try call(backend.context, .{ .start = copied });
     Tooltip.dismiss();
     pushed_widget = null;
     current.is_click = false;
-    drag = .{ .window = window, .source = source, .text = copied };
+    drag = .{ .window = window, .source = source, .what = copied, .arena = arena };
     setBelowMouse(null);
     dragTo();
+}
+
+/// Other programs are in other directories. Leaves out what is no path.
+fn absolutePaths(arena: std.mem.Allocator, paths: []const []const u8) Error![]const []const u8 {
+    var all: std.ArrayList([]const u8) = .empty;
+    var here: ?[]const u8 = null;
+    for (paths) |path| {
+        if (path.len == 0) continue;
+        if (std.fs.path.isAbsolute(path)) {
+            try all.append(arena, try arena.dupe(u8, path));
+            continue;
+        }
+        if (here == null) here = std.Io.Dir.cwd().realPathFileAlloc(io, ".", arena) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            // It was removed, and then there is nothing in it.
+            else => continue,
+        };
+        try all.append(arena, try std.fs.path.join(arena, &.{ here.?, path }));
+    }
+    return all.items;
 }
 
 pub fn cancelDrag() void {
@@ -963,7 +999,7 @@ fn dragging(e: Event) void {
 fn dragTo() void {
     const x = current.x_root;
     const y = current.y_root;
-    const source = (drag orelse return).source;
+    const d = drag orelse return;
     const below: platform.Below = if (backend.vtable.drag) |call|
         call(backend.context, .{ .move = .{ .x = x, .y = y } }) catch |err| return fail(err)
     else if (windowAt(x, y)) |window|
@@ -971,17 +1007,24 @@ fn dragTo() void {
     else
         .{ .elsewhere = false };
     const accepted = switch (below) {
-        .window => |window| offer(window, x, y, .text, source),
+        .window => |window| offer(window, x, y, kindOf(d.what), d.source),
         .elsewhere => |accepted| elsewhere: {
             dragLeave();
             break :elsewhere accepted;
         },
     };
     // The widgets may have ended it.
-    if (drag) |*d| {
-        d.over = if (below == .window and accepted) below.window else null;
-        d.accepted = accepted;
+    if (drag) |*still| {
+        still.over = if (below == .window and accepted) below.window else null;
+        still.accepted = accepted;
     }
+}
+
+fn kindOf(what: Dropped) event.Dragged {
+    return switch (what) {
+        .text => .text,
+        .files => .files,
+    };
 }
 
 fn windowAt(x: i32, y: i32) ?*Window {
@@ -992,9 +1035,9 @@ fn windowAt(x: i32, y: i32) ?*Window {
 }
 
 fn endDrag(dropping: bool) void {
-    const d = drag orelse return;
+    var d = drag orelse return;
     drag = null;
-    defer gpa.free(d.text);
+    defer d.arena.deinit();
     if (backend.vtable.drag) |call| {
         const what: platform.Drag = if (dropping and d.over == null) .drop else .cancel;
         if (call(backend.context, what)) |_| {} else |err| fail(err);
@@ -1003,7 +1046,7 @@ fn endDrag(dropping: bool) void {
     const y = current.y_root;
     const window = if (dropping) d.over else null;
     if (window) |over| {
-        _ = give(over, x, y, .{ .text = d.text }, d.source);
+        _ = give(over, x, y, d.what, d.source);
     } else dragLeave();
     // That it left the window was not told.
     if (pointer_window) |last| if (!last.widget().rect.contains(x, y)) {
@@ -1041,7 +1084,7 @@ pub fn leaveDropTarget(w: *Widget) void {
     if (w.containsOptional(drop_target)) dragLeave();
 }
 
-pub const Dropped = union(enum) { text: []const u8, files: []const []const u8 };
+pub const Dropped = platform.Content;
 
 /// Backends call this when it was dropped, without dragLeave(). True if a widget
 /// took it.
@@ -1082,7 +1125,7 @@ fn offer(window: *Window, x: i32, y: i32, dragged: event.Dragged, source: ?*Widg
 }
 
 fn give(window: *Window, x: i32, y: i32, what: Dropped, source: ?*Widget) bool {
-    if (!offer(window, x, y, if (what == .files) .files else .text, source)) return false;
+    if (!offer(window, x, y, kindOf(what), source)) return false;
     const target = drop_target orelse return false;
     drop_target = null;
     const joined: ?[]const u8 = switch (what) {

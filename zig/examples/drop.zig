@@ -4,7 +4,8 @@
 // see COPYING at the top of the repository.
 
 //! Drag selected text to another field, or to another program. The panel takes files
-//! from a file manager and text, the field for a file its name.
+//! from a file manager and text, the field for a file its name. The file in the preview
+//! can be dragged out again.
 
 const std = @import("std");
 const fltk = @import("fltk");
@@ -68,6 +69,12 @@ const Target = struct {
     }
 };
 
+fn pathChanged(w: *fltk.Widget, data: ?*anyopaque) void {
+    const path: *fltk.FileInput = @alignCast(@fieldParentPtr("group", w.asGroup().?));
+    const preview: *fltk.FilePreview = @ptrCast(@alignCast(data.?));
+    preview.setFile(path.text()) catch |err| fltk.app.fail(err);
+}
+
 pub fn main(process: std.process.Init) !void {
     try common.init(process);
     defer fltk.deinit();
@@ -88,6 +95,8 @@ pub fn main(process: std.process.Init) !void {
     );
     const preview: *fltk.FilePreview = try .create(g, .{});
     const target: *Target = try .create(g, preview);
+    path.group.widget.when = .{ .changed = true };
+    path.group.widget.setCallback(pathChanged, preview);
     try g.setLayout(column(&.{
         fixed(field),
         fixed(path),

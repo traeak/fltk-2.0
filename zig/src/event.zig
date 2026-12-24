@@ -182,7 +182,7 @@ pub const State = struct {
     dragged: Dragged = .unknown,
     /// The paths that were dropped. Then `text` has them, too, one in each line.
     files: []const []const u8 = &.{},
-    /// Where the dragged text is from, if that is a widget of this program.
+    /// Where what is dragged is from, if that is a widget of this program.
     dragged_from: ?*Widget = null,
 
     /// The key as one ASCII character, also if held modifiers keep it from

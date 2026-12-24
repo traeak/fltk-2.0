@@ -36,6 +36,8 @@ copied: std.EnumArray(event.Clipboard, std.ArrayList(u8)) = .initFill(.empty),
 pasting: Transfer = .{},
 /// What is dragged from here to other programs.
 dragged: std.ArrayList(u8) = .empty,
+/// The same as addresses, if it is files. Else empty.
+dragged_files: std.ArrayList(u8) = .empty,
 drag_out: DragOut = .{},
 drag_in: DragIn = .{},
 dropping: Transfer = .{},
@@ -160,7 +162,7 @@ const Transfer = struct {
     in_pieces: bool = false,
 };
 
-/// To another program. After each position it answers if it would take the text. The
+/// To another program. After each position it answers if it would take it. The
 /// next one is only sent after that, as programs may be slow.
 const DragOut = struct {
     /// Zero if there is none that can take anything.
@@ -338,6 +340,7 @@ fn deinit(context: *anyopaque) void {
     b.pasting.bytes.deinit(b.gpa);
     b.dropping.bytes.deinit(b.gpa);
     b.dragged.deinit(b.gpa);
+    b.dragged_files.deinit(b.gpa);
     b.gpa.destroy(b);
 }
 
@@ -1149,7 +1152,11 @@ fn receive(b: *X11, t: *Transfer, property: x.Atom, piece: bool) error{OutOfMemo
 fn answerRequest(b: *X11, r: *const x.SelectionRequestEvent) void {
     // Very old programs give no property.
     const property = if (r.property != 0) r.property else r.target;
-    const text = if (r.selection == b.atoms.XdndSelection)
+    const has_files = r.selection == b.atoms.XdndSelection and 0 < b.dragged_files.items.len;
+    const is_files = has_files and r.target == b.atoms.@"text/uri-list";
+    const text = if (is_files)
+        b.dragged_files.items
+    else if (r.selection == b.atoms.XdndSelection)
         b.dragged.items
     else
         b.copied.get(if (r.selection == x.XA_PRIMARY) .primary else .clipboard).items;
@@ -1160,10 +1167,14 @@ fn answerRequest(b: *X11, r: *const x.SelectionRequestEvent) void {
     } else true;
     var given = true;
     if (r.target == b.atoms.TARGETS) {
-        const targets = [_]x.Atom{ b.atoms.TARGETS, b.atoms.UTF8_STRING, plain, b.atoms.@"text/plain", x.XA_STRING };
-        const n: c_int = if (is_ascii) targets.len else targets.len - 1;
-        _ = x.XChangeProperty(b.display, r.requestor, property, x.XA_ATOM, 32, 0, &targets, n);
-    } else if ((is_utf8 or (r.target == x.XA_STRING and is_ascii)) and
+        var buffer: [6]x.Atom = undefined;
+        var targets: std.ArrayList(x.Atom) = .initBuffer(&buffer);
+        targets.appendAssumeCapacity(b.atoms.TARGETS);
+        if (has_files) targets.appendAssumeCapacity(b.atoms.@"text/uri-list");
+        targets.appendSliceAssumeCapacity(&.{ b.atoms.UTF8_STRING, plain, b.atoms.@"text/plain" });
+        if (is_ascii) targets.appendAssumeCapacity(x.XA_STRING);
+        _ = x.XChangeProperty(b.display, r.requestor, property, x.XA_ATOM, 32, 0, targets.items.ptr, @intCast(targets.items.len));
+    } else if ((is_files or is_utf8 or (r.target == x.XA_STRING and is_ascii)) and
         text.len < 4 * @max(x.XMaxRequestSize(b.display), x.XExtendedMaxRequestSize(b.display)) - 100)
     {
         _ = x.XChangeProperty(b.display, r.requestor, property, r.target, 8, 0, text.ptr, @intCast(text.len));
@@ -1207,11 +1218,24 @@ fn drag(context: *anyopaque, what: platform.Drag) Error!platform.Below {
     const b = from(context);
     const o = &b.drag_out;
     switch (what) {
-        .start => |text| {
+        .start => |content| {
             // The last one may still wait for an answer.
             b.leaveTarget();
             b.dragged.clearRetainingCapacity();
-            try b.dragged.appendSlice(b.gpa, text);
+            b.dragged_files.clearRetainingCapacity();
+            switch (content) {
+                .text => |text| try b.dragged.appendSlice(b.gpa, text),
+                .files => |paths| {
+                    for (paths, 0..) |path, i| {
+                        if (0 < i) try b.dragged.append(b.gpa, '\n');
+                        try b.dragged.appendSlice(b.gpa, path);
+                    }
+                    try files.appendAddresses(b.gpa, &b.dragged_files, paths);
+                    // For more than the three that fit into the message.
+                    const all = b.dragTypes();
+                    _ = x.XChangeProperty(b.display, b.clip_window, b.atoms.XdndTypeList, x.XA_ATOM, 32, 0, &all, all.len);
+                },
+            }
             _ = x.XSetSelectionOwner(b.display, b.atoms.XdndSelection, b.clip_window, b.time);
         },
         .move => |p| {
@@ -1227,12 +1251,15 @@ fn drag(context: *anyopaque, what: platform.Drag) Error!platform.Below {
             if (target != o.target) {
                 b.leaveTarget();
                 o.target = target;
+                const has_files = 0 < b.dragged_files.items.len;
+                const all = b.dragTypes();
+                const first = if (has_files) all[0..3] else all[1..4];
                 if (target != 0) b.sendMessage(target, b.atoms.XdndEnter, .{
                     long(b.clip_window),
-                    @as(c_long, @min(xdnd_version, b.versionOf(target))) << 24,
-                    long(b.atoms.UTF8_STRING),
-                    long(b.atoms.@"text/plain;charset=utf-8"),
-                    long(b.atoms.@"text/plain"),
+                    @as(c_long, @min(xdnd_version, b.versionOf(target))) << 24 | @intFromBool(has_files),
+                    long(first[0]),
+                    long(first[1]),
+                    long(first[2]),
                 });
             }
             if (target == 0) return .{ .elsewhere = false };
@@ -1248,6 +1275,11 @@ fn drag(context: *anyopaque, what: platform.Drag) Error!platform.Below {
         .cancel => b.leaveTarget(),
     }
     return .{ .elsewhere = o.accepted };
+}
+
+/// The first one is only for files.
+fn dragTypes(b: *const X11) [4]x.Atom {
+    return .{ b.atoms.@"text/uri-list", b.atoms.UTF8_STRING, b.atoms.@"text/plain;charset=utf-8", b.atoms.@"text/plain" };
 }
 
 /// Zero if the other one does not know the protocol.

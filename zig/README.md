@@ -606,14 +606,17 @@ moves. After that comes either `.dnd_leave` or `.dnd_drop`, with the text in
 FLTK 2. To drag something else out, call `app.startDrag(widget, text)` for `.drag`; unlike
 `fltk::dnd()` it returns at once. See examples/drop.zig.
 
-Only text can be dragged out, not files. With SDL 3 it cannot leave the program, as SDL
-has no way to do that, and:
+`app.startDragFiles(widget, paths)` does the same for files and directories. Other programs
+get their addresses, and are only asked to copy them; those that want text get the paths.
+A `FilePreview` does this with its file, also the one in the file chooser.
+
+With SDL 3 nothing can be dragged out of the program, as SDL has no way to do that, and:
 
 - What is dragged is only known when it is dropped, and other programs are told that it is
   taken even where it is not.
 - Empty lines in dropped text get lost.
 - Very large texts of other programs do not arrive (3 MB did not, 80 kB did).
-- With Wayland, text can only be dragged within one window.
+- With Wayland, things can only be dragged within one window.
 
 ## High resolution screens
 
@@ -675,8 +678,8 @@ other programs go away. Set your own handler after `fltk.init` to see them.
 - The choosers of the system, such as the one of Windows.
 - With the X11 backend, copying or dragging more than the X server takes in one request (it depends on the server,
   often 16 MB) to other programs. Pasting and dropping has no such limit.
-- Dragging files or pictures out, and dragging to windows that only have an XdndProxy, such as
-  some desktops.
+- Dragging pictures out that are not files, dragging the rows of the file chooser, and dragging to windows
+  that only have an XdndProxy, such as some desktops.
 - Letters that change with their neighbors in the scripts that are not in the list above, such as Khmer, Burmese,
   Sinhala and Tibetan, whose characters are drawn one by one; forms that a font has for one language only;
   and in AnsiWidget, which draws every character by itself.

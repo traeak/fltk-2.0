@@ -325,7 +325,8 @@ fn handle(w: *Widget, e: Event) bool {
         return f.name.widget.send(.key);
     }
     switch (e) {
-        .dnd_drag => if (app.current.dragged != .text) return true,
+        // It is already there if it is from here. A directory would be opened.
+        .dnd_drag => if (app.current.dragged != .text and app.current.dragged_from != &f.preview.widget) return true,
         .dnd_drop => {
             if (app.current.files.len == 0) return false;
             f.showDropped(app.current.files[0]) catch |err| app.fail(err);
