@@ -54,6 +54,31 @@ pub fn build(b: *std.Build) void {
         b.step(b.fmt("run-{s}", .{name}), b.fmt("Run the {s} example", .{name})).dependOn(&run.step);
     }
 
+    // Needs headers that the others do not, so it is only built when asked for.
+    if (backend != .none) {
+        const headers = b.addTranslateC(.{
+            .root_source_file = b.path(if (backend == .x11) "examples/cube/vulkan.h" else "examples/cube/sdl.h"),
+            .target = target,
+            .optimize = optimize,
+        });
+        headers.linkSystemLibrary(if (backend == .x11) "vulkan" else "SDL3", .{
+            .use_pkg_config = if (target.result.os.tag == .linux) .no else .yes,
+        });
+        const cube = b.addExecutable(.{
+            .name = "cube",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("examples/cube.zig"),
+                .target = target,
+                .optimize = optimize,
+                .imports = &.{ .{ .name = "fltk", .module = fltk }, .{ .name = "c", .module = headers.createModule() } },
+            }),
+        });
+        b.step("cube", "Build the cube example, which needs the headers of Vulkan or SDL 3").dependOn(&b.addInstallArtifact(cube, .{}).step);
+        const run = b.addRunArtifact(cube);
+        run.addPassthruArgs();
+        b.step("run-cube", "Run the cube example").dependOn(&run.step);
+    }
+
     const tests = b.addTest(.{ .root_module = fltk });
     b.step("test", "Run the tests; they need no display").dependOn(&b.addRunArtifact(tests).step);
 }

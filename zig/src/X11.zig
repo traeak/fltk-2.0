@@ -677,7 +677,13 @@ fn wait(context: *anyopaque, timeout_ns: ?u64) Error!void {
     });
     defer app.gpa.free(fds);
     // Rounded up, or else it would spin until the time is over.
-    const limit = if (until_pause) |p| @min(p, timeout_ns orelse p) else timeout_ns;
+    var limit = if (until_pause) |p| @min(p, timeout_ns orelse p) else timeout_ns;
+    // While a picture is about to be shown a thread of Vulkan may take events from the connection. They are
+    // kept for us, but then poll() does not notice them.
+    if (0 < b.views.items.len) if (GpuView.last_drawn) |drawn| if (app.now() - drawn < 2 * std.time.ns_per_s) {
+        const often = 10 * std.time.ns_per_ms;
+        limit = @min(limit orelse often, often);
+    };
     var ms: i32 = if (limit) |ns| std.math.lossyCast(i32, (ns +| 999_999) / 1_000_000) else -1;
     // This also flushes the requests made so far.
     if (0 < x.XPending(b.display)) ms = 0;

@@ -335,6 +335,8 @@ fn draw(context: *anyopaque, _: *fltk.GpuView, target: fltk.GpuView.Target) fltk
 
 - `draw` is called when the view is first seen, when its size changes and after `view.redraw()`. With `every` it is
   called again after so many seconds, but only while the view can be seen.
+- `draw` should not wait for the screen, as the program does not react meanwhile. If there is no free image yet it calls
+  `view.redrawAfter(0.005)` and returns. With Vulkan, the present mode MAILBOX is the best one for this.
 - `close` has to release what was made with the target. After it the window is gone. `handle` gets the events.
 - With SDL 3 the program uses SDL's GPU functions, which work with Vulkan, Direct3D 12 and Metal. The picture is
   copied into the window, as SDL can only show a whole window from the graphics card. That takes time for each picture, and
@@ -344,7 +346,10 @@ fn draw(context: *anyopaque, _: *fltk.GpuView, target: fltk.GpuView.Target) fltk
 - The toolkit does not need Vulkan or OpenGL, and has no declarations for them. `fltk.backend` tells which backend was built.
 - If there is nothing to draw with, `is_unavailable` is set and the view shows its label.
 
-`zig build run-gpu` shows how it works with both, but only fills the view with a color.
+`zig build run-gpu` only fills the view with a color. `zig build run-cube` has a cube that spins and can be turned with the mouse:
+examples/cube/sdl.zig draws it with SDL's GPU functions, and examples/cube/vulkan.zig with Vulkan on X11. It needs the headers of
+SDL 3 or Vulkan, so it is not built with the others. Its shaders are for Vulkan and Metal; there are none for Direct3D, and
+those for Metal have not been tried yet.
 
 ## Lists and trees
 

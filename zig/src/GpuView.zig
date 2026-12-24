@@ -45,7 +45,8 @@ pub const Target = struct {
     on: union(enum) { texture: Texture, window: NativeWindow },
 };
 
-/// None of these may destroy the view or wait for events.
+/// None of these may destroy the view or wait for events. draw() should not wait for the screen either, or else the
+/// program does not react meanwhile; see redrawAfter().
 pub const Program = struct {
     context: *anyopaque,
     /// Draws all of it. Called when the view is seen first, after redraw(), and when the size has changed.
@@ -67,8 +68,13 @@ every: ?f64 = null,
 /// The system has nothing to draw with. Then this will not be tried again until setProgram().
 is_unavailable: bool = false,
 wants_frame: bool = true,
+/// The program wants to try again.
+is_waiting: bool = false,
 opened: ?Opened = null,
 next: ?*GpuView = null,
+
+/// When the last one of all was drawn, by app.now(). For the backend.
+pub var last_drawn: ?i96 = null;
 
 /// All that exist.
 var first: ?*GpuView = null;
@@ -116,7 +122,15 @@ pub fn setProgram(v: *GpuView, program: ?Program) void {
     v.widget.redraw();
 }
 
-/// Has the program draw again. Not from its draw(), see "every".
+/// Has the program draw again once this time is over. Its draw() can call this and return, for instance if there is
+/// no free image yet. Goes before "every".
+pub fn redrawAfter(v: *GpuView, seconds: f64) Error!void {
+    v.widget.removeTimeout();
+    try v.widget.addTimeout(seconds);
+    v.is_waiting = true;
+}
+
+/// Has the program draw again. Not from its draw(), see "every" and redrawAfter().
 pub fn redraw(v: *GpuView) void {
     v.wants_frame = true;
     v.widget.redrawFor(.{ .value = true });
@@ -223,7 +237,7 @@ fn measure(w: *const Widget) Error!Widget.Size {
 
 fn handle(w: *Widget, e: Event) bool {
     const v = from(w);
-    if (e == .timeout and v.every != null) {
+    if (e == .timeout) {
         v.redraw();
         return true;
     }
@@ -301,8 +315,11 @@ fn drawPicture(v: *GpuView, c: *Canvas) app.Error!void {
 fn drawFrame(v: *GpuView, target: Target) Error!void {
     const p = v.program.?;
     v.wants_frame = false;
+    v.is_waiting = false;
+    v.widget.removeTimeout();
     // Its own mistakes are not a reason to go on without it.
     p.draw(p.context, v, target) catch |err| app.fail(err);
-    v.widget.removeTimeout();
+    last_drawn = app.now();
+    if (v.is_waiting) return;
     if (v.every) |seconds| try v.widget.addTimeout(seconds);
 }

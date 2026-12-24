@@ -1465,11 +1465,17 @@ const Scene = struct {
     pushed: u32 = 0,
     last: ?fltk.GpuView.Target = null,
     fails: bool = false,
+    /// So often it has to try again.
+    retries: u32 = 0,
     /// It must still be there when close() is called.
     headless: *fltk.Headless,
 
-    fn draw(context: *anyopaque, _: *fltk.GpuView, target: fltk.GpuView.Target) app.Error!void {
+    fn draw(context: *anyopaque, view: *fltk.GpuView, target: fltk.GpuView.Target) app.Error!void {
         const s: *Scene = @ptrCast(@alignCast(context));
+        if (0 < s.retries) {
+            s.retries -= 1;
+            try view.redrawAfter(0.001);
+        }
         s.drawn += 1;
         s.last = target;
         if (s.fails) return error.BackendFailed;
@@ -1545,6 +1551,23 @@ test "a view whose picture comes from the graphics card" {
         if (before + 3 <= scene.drawn) break;
         try app.wait(0.02);
     } else return error.TestUnexpectedResult;
+    // Once more a bit later, without "every" or before that time is over.
+    for ([_]?f64{ null, 1000 }) |every| {
+        v.every = every;
+        scene.retries = 2;
+        const drawn = scene.drawn;
+        v.redraw();
+        for (0..200) |_| {
+            if (drawn + 3 <= scene.drawn) break;
+            try app.wait(0.02);
+        } else return error.TestUnexpectedResult;
+        try app.wait(0.02);
+        try app.check();
+        try expectEqual(drawn + 3, scene.drawn);
+    }
+    v.every = 0.01;
+    v.redraw();
+    try app.check();
     v.every = null;
     v.widget.hide();
     try app.check();
