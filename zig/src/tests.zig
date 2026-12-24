@@ -1371,11 +1371,16 @@ fn checkEveryWidget(change: ?struct { theme: *fltk.Theme, stays: bool }) ![]u32 
     const table: *fltk.Table = try .create(g, .{}, "");
     try table.setColumns(&.{ .{ .label = "One", .width = 50 }, .{ .label = "Two", .width = 60 } });
     table.rows = 3;
+    var orders: Orders = .{};
+    defer orders.list.deinit(testing.allocator);
+    try orders.start(g, .{}, 5);
+    orders.table.rows = 2;
     const belongs: *fltk.Label = try .create(g, "Belongs to it", &check.widget);
     const leads: *fltk.Label = try .createLeading(g, "In front:", &check.widget);
     const cells = [_]fltk.layout.Cell{
         fixed(colors),
         fixed(table),
+        fixed(orders.table),
         fixed(belongs),
         fixed(leads),
         fixed(help),
@@ -8223,8 +8228,13 @@ test "rows of a source with widgets that work" {
     try wheel(&s, window, 50, 50, 100);
     try expect(app.focus() == only_focused and t.part(4, 0) == only_focused);
     try expect(only_focused.parent.?.widget.rect.bottom() <= 0);
+    // But not when a button is clicked in another one.
+    const far = t.names.items[b.first_visible.?.path()[0] + 1];
+    const far_check = t.part(far, 0).?;
+    try t.click(&s, far, 0);
+    try expect(far_check.flags.state and app.focus() == &b.group.widget);
     try wheel(&s, window, 50, 50, -200);
-    try expect(only_focused.parent.?.widget.rect.y > 0);
+    try expect(t.part(4, 0).?.parent.?.widget.rect.y > 0);
 
     // The arrow keys stay in the column, also where nothing was before.
     b.setCurrent(.init(&.{0}));
@@ -8667,4 +8677,356 @@ test "editing the cells of a table" {
     try expectText("a\nb\nc", m.name(1));
     // It is fine to end with an open field.
     try expect(try t.startEdit(1, 0));
+}
+
+/// A table with an input field, a check, a choice, a bar and a button in each row.
+const Orders = struct {
+    const Order = struct { number: u32, text: u8 = 0, is_paid: bool = false, way: u8 = 0, name: u8 = 'n' };
+
+    list: std.ArrayList(Order) = .empty,
+    table: *fltk.Table = undefined,
+    made: u32 = 0,
+    filled: u32 = 0,
+    reports: u32 = 0,
+    replaces: bool = false,
+
+    fn from(context: ?*anyopaque) *Orders {
+        return @ptrCast(@alignCast(context.?));
+    }
+    fn rows(context: *anyopaque) usize {
+        return from(context).list.items.len;
+    }
+    fn cell(context: *anyopaque, row: usize, column: usize) error{OutOfMemory}!fltk.Table.Cell {
+        const order = &from(context).list.items[row];
+        return switch (column) {
+            0 => .{ .text = (&order.name)[0..1] },
+            2 => .{ .text = if (order.is_paid) "paid" else "open", .color = .rgb(220, 240, 220) },
+            else => .{ .text = "-" },
+        };
+    }
+    fn edit(context: *anyopaque, row: usize, _: usize, text: []const u8) error{OutOfMemory}!bool {
+        const o = from(context);
+        o.list.items[row].name = if (text.len == 1) text[0] else return false;
+        if (o.replaces) {
+            std.mem.reverse(Order, o.list.items);
+            try o.table.rowsChanged();
+        }
+        return true;
+    }
+    fn has(context: *anyopaque, row: usize, column: usize) bool {
+        return column != 5 or from(context).list.items[row].number != 3;
+    }
+    fn create(context: *anyopaque, g: *fltk.Group, column: usize) error{OutOfMemory}!*fltk.Widget {
+        from(context).made += 1;
+        const w = switch (column) {
+            1 => input: {
+                const input: *fltk.Input = try .create(g, .{}, "");
+                input.widget.when = .{ .release = true };
+                break :input &input.widget;
+            },
+            2 => &(try fltk.Button.createCheck(g, .{}, "")).widget,
+            3 => choice: {
+                const menu: *fltk.Menu = try .create(.choice, g, .{}, "");
+                for ([_][]const u8{ "train", "ship", "bicycle" }) |name| _ = try menu.add(name, null, null);
+                break :choice &menu.group.widget;
+            },
+            4 => &(try fltk.ProgressBar.create(.horizontal, g, .{}, "")).widget,
+            else => &(try fltk.Button.create(g, .{}, "Remove")).widget,
+        };
+        w.setCallback(used, context);
+        return w;
+    }
+    fn fill(context: *anyopaque, row: usize, column: usize, w: *fltk.Widget) error{OutOfMemory}!void {
+        const o = from(context);
+        o.filled += 1;
+        const order = &o.list.items[row];
+        switch (column) {
+            1 => {
+                const input: *fltk.Input = @alignCast(@fieldParentPtr("widget", w));
+                const text: []const u8 = if (order.text == 0) "" else (&order.text)[0..1];
+                if (!std.mem.eql(u8, text, input.text())) try input.setText(text);
+            },
+            2 => _ = w.setState(order.is_paid),
+            else => {},
+        }
+    }
+    fn used(w: *fltk.Widget, data: ?*anyopaque) void {
+        const o = from(data);
+        const place = o.table.placeOf(w) orelse return;
+        const order = &o.list.items[place.row];
+        o.reports += 1;
+        switch (place.column) {
+            1 => {
+                const input: *fltk.Input = @alignCast(@fieldParentPtr("widget", w));
+                order.text = if (input.text().len == 0) 0 else input.text()[0];
+            },
+            2 => order.is_paid = w.flags.state,
+            5 => {
+                _ = o.list.orderedRemove(place.row);
+                o.table.rowsRemoved(place.row, 1) catch unreachable;
+            },
+            else => {},
+        }
+    }
+    const kit: fltk.Table.Source.Widgets = .{ .create = create, .fill = fill, .has = has };
+    const vtable: fltk.Table.Source.VTable = .{ .rows = rows, .cell = cell, .edit = edit, .widgets = &kit };
+    const columns = [_]fltk.Table.Column{
+        .{ .label = "Name", .width = 40, .editable = true },
+        .{ .label = "Note", .width = 60, .widgets = true },
+        .{ .label = "Paid", .widgets = true, .alignment = .center },
+        .{ .label = "By", .widgets = true },
+        .{ .label = "Done", .width = 50, .widgets = true, .editable = true },
+        .{ .widgets = true },
+    };
+
+    fn start(o: *Orders, parent: *fltk.Group, rect: fltk.Rectangle, count: usize) !void {
+        for (0..count) |i| try o.list.append(testing.allocator, .{ .number = @intCast(i) });
+        o.table = try .create(parent, rect, "");
+        try o.table.setColumns(&columns);
+        try o.table.setSource(.{ .context = o, .vtable = &vtable });
+    }
+    fn part(o: *Orders, number: u32, column: usize) ?*fltk.Widget {
+        for (o.list.items, 0..) |order, row| if (order.number == number) return o.table.widgetAt(row, column);
+        return null;
+    }
+    fn click(o: *Orders, s: *Setup, w: *const fltk.Widget) !void {
+        const at = o.table.group.widget.rect;
+        try s.headless.click(o.table.group.widget.topWindow().?, at.x + w.rect.x + @divTrunc(w.rect.w, 2), at.y + w.rect.y + @divTrunc(w.rect.h, 2));
+        try app.check();
+    }
+};
+
+test "a table with widgets in its cells" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(440, 220, "test");
+    defer window.destroy();
+    var o: Orders = .{};
+    defer o.list.deinit(testing.allocator);
+    const count = 100_000;
+    try o.start(&window.group, .init(10, 10, 420, 200), count);
+    const t = o.table;
+    // It measures them even before it is shown.
+    const size = try t.group.widget.measure();
+    try window.show();
+    try s.headless.post(window, .focus_in);
+    try app.check();
+    try expectEqual(size, try t.group.widget.measure());
+
+    // Rows are as high as the highest one, and columns without a width as wide as theirs.
+    var high: i32 = 0;
+    for (1..6) |column| high = @max(high, (try o.part(0, column).?.measure()).h);
+    try expectEqual(high * count, t.area.content.h);
+    try expectEqual((try o.part(0, 5).?.measure()).w, t.columnWidth(5));
+    try expect(t.columnWidth(3) >= (try o.part(0, 3).?.measure()).w);
+    // Only one that is not at the left keeps its own width.
+    const check = o.part(0, 2).?;
+    try expectEqual((try check.measure()).w, check.rect.w);
+    try expect(@abs(check.rect.x + @divTrunc(check.rect.w, 2) - (t.area.view.x + 100 + @divTrunc(t.columnWidth(2), 2))) <= 1);
+    try expectEqual(60, o.part(0, 1).?.rect.w);
+    const shown: u32 = @intCast(@divTrunc(t.area.view.h, high) + 2);
+    try expect(o.made <= 5 * shown);
+    // One row has text there.
+    try expect(o.part(3, 5) == null and o.part(3, 4) != null);
+
+    // Each row has its own state, and the click selects the row.
+    try o.click(&s, o.part(1, 2).?);
+    try expect(o.list.items[1].is_paid and !o.list.items[0].is_paid and !o.list.items[2].is_paid);
+    try expectEqual(1, t.current.?);
+    try expect(o.part(1, 2).?.takeFocus());
+    for ([_]fltk.event.Key{ .end, .page_up, .home }) |key| try press(&s, window, key, "");
+    try expect(app.focus() == o.part(0, 2).?);
+    try expect(o.part(1, 2).?.flags.state and !o.part(0, 2).?.flags.state);
+    try expect(o.made <= 5 * (shown + 2));
+    // What takes no clicks leaves them to the table. It is not edited.
+    try o.click(&s, o.part(2, 4).?);
+    try expectEqual(2, t.current.?);
+    try o.click(&s, o.part(2, 4).?);
+    try expect(t.editing == null and t.reason == .activated);
+    try expect(!try t.startEdit(2, 4) and try t.startEdit(2, 0));
+    // Tab goes over it to the next name.
+    try press(&s, window, .tab, "");
+    try expectEqual(fltk.Table.Place{ .row = 3, .column = 0 }, t.editing.?);
+    try press(&s, window, .escape, "");
+    try expectEqual(3, t.current.?);
+
+    // The keys go from cell to cell, but not to a bar, and at the end to other widgets.
+    t.chosen_column = 0;
+    try press(&s, window, @fromBackingInt(' '), " ");
+    try expect(app.focus() == o.part(3, 1).?);
+    try expectText(" ", @as(*fltk.Input, @alignCast(@fieldParentPtr("widget", o.part(3, 1).?))).text());
+    try press(&s, window, .backspace, "");
+    try press(&s, window, .tab, "");
+    try expect(app.focus() == o.part(3, 2).?);
+    try press(&s, window, @fromBackingInt(' '), " ");
+    try expect(o.list.items[3].is_paid);
+    try press(&s, window, .down, "");
+    try expect(app.focus() == o.part(4, 2).? and t.current.? == 4);
+    try press(&s, window, .right, "");
+    try expect(app.focus() == o.part(4, 3).?);
+    try press(&s, window, .right, "");
+    try expect(app.focus() == o.part(4, 5).?);
+    try hold(&s, window, .tab, .{ .shift = true });
+    try expect(app.focus() == o.part(4, 3).?);
+    try press(&s, window, .escape, "");
+    try expect(app.focus() == &t.group.widget and window.handle != null);
+    // Where there is none in the next row the table gets the focus.
+    try expect(o.part(4, 5).?.takeFocus());
+    try press(&s, window, .up, "");
+    try expect(app.focus() == &t.group.widget and t.current.? == 3);
+
+    // What is typed stays in its row when that moves or is scrolled away.
+    const field = o.part(2, 1).?;
+    try o.click(&s, field);
+    try expect(app.focus() == field);
+    try press(&s, window, @fromBackingInt('x'), "x");
+    const reports = o.reports;
+    try o.list.insertSlice(testing.allocator, 0, &.{ .{ .number = 900_000 }, .{ .number = 900_001 } });
+    try t.rowsInserted(0, 2);
+    try expectEqual(fltk.Table.Place{ .row = 4, .column = 1 }, t.placeOf(field).?);
+    try app.check();
+    try expect(o.part(2, 1).? == field and field.rect.y == t.area.view.y + 4 * high - t.area.y);
+    try wheel(&s, window, 50, 50, 100);
+    try app.check();
+    try expect(app.focus() == field and field.rect.bottom() <= 0);
+    try expectEqual(4, t.placeOf(field).?.row);
+    app.setFocus(&t.group.widget);
+    try expectEqual(reports + 1, o.reports);
+    try expectEqual('x', o.list.items[4].text);
+    try wheel(&s, window, 50, 50, -200);
+    try app.check();
+    const others = @as(*fltk.Input, @alignCast(@fieldParentPtr("widget", o.part(1, 1).?)));
+    try expectText("", others.text());
+    try expectText("x", @as(*fltk.Input, @alignCast(@fieldParentPtr("widget", o.part(2, 1).?))).text());
+
+    // A row may go away in its own callback.
+    try o.click(&s, o.part(1, 5).?);
+    try expectEqual(count + 1, o.list.items.len);
+    try expect(o.part(1, 2) == null and o.part(2, 2) != null);
+    try expect(!o.part(2, 2).?.flags.state and o.part(3, 2).?.flags.state);
+    // With the focus in it, and by the program.
+    try expect(o.part(0, 2).?.takeFocus());
+    const row = t.placeOf(app.focus().?).?.row;
+    _ = o.list.orderedRemove(row);
+    try t.rowsRemoved(row, 1);
+    try app.check();
+    try expect(app.focus() == &t.group.widget);
+
+    // The click ends editing, which sorts the rows. It is for the row that is there after that.
+    o.replaces = true;
+    try expect(try t.startEdit(0, 0));
+    try app.check();
+    try press(&s, window, @fromBackingInt('z'), "z");
+    const place = o.part(2, 2).?.rect;
+    const place_row = t.placeOf(o.part(2, 2).?).?.row;
+    // It is not the same as the row that is there before.
+    o.list.items[count - 1 - place_row].is_paid = !o.list.items[place_row].is_paid;
+    const paid = o.list.items[count - 1 - place_row].is_paid;
+    try s.headless.click(window, 10 + place.x + 6, 10 + place.y + 10);
+    try app.check();
+    o.replaces = false;
+    try expectEqual('z', o.list.items[count - 1].name);
+    try expectEqual(!paid, o.list.items[place_row].is_paid);
+
+    // The focus does not stay in a row out of sight when a button is clicked elsewhere, and what
+    // was typed there is kept.
+    const left = t.widgetAt(1, 1).?;
+    const left_number = o.list.items[1].number;
+    try expect(left.takeFocus());
+    try press(&s, window, @fromBackingInt('q'), "q");
+    try wheel(&s, window, 50, 50, 30);
+    try app.check();
+    try expect(app.focus() == left);
+    const seen = for (t.pool.items) |p| {
+        if (p.column == 2 and p.widget.visible() and p.widget.rect.y > t.area.view.y + 2) break p.widget;
+    } else unreachable;
+    const seen_row = t.placeOf(seen).?.row;
+    const was_paid = o.list.items[seen_row].is_paid;
+    try o.click(&s, seen);
+    try expect(app.focus() == &t.group.widget);
+    for (o.list.items) |order| if (order.number == left_number) try expectEqual('q', order.text);
+    try press(&s, window, @fromBackingInt(' '), " ");
+    try expect(app.focus() == seen);
+    try expectEqual(was_paid, o.list.items[seen_row].is_paid);
+    try press(&s, window, .home, "");
+    app.setFocus(&t.group.widget);
+    try app.check();
+    // Text can be dropped there.
+    const target = t.widgetAt(1, 1).?;
+    try expect(app.dragOver(window, 10 + target.rect.x + 5, 10 + target.rect.y + 5, .text));
+    app.dragLeave();
+    // Drawing one of them looks like drawing all, also in a selected row.
+    _ = t.selectOnly(1);
+    try app.check();
+    for (1..6) |column| {
+        const w = t.widgetAt(1, column) orelse continue;
+        w.redraw();
+        try app.check();
+    }
+    const before = try testing.allocator.dupe(u32, window.surface.pixels);
+    defer testing.allocator.free(before);
+    const changing = t.widgetAt(1, 2).?;
+    try expect(changing.setState(!changing.flags.state));
+    try app.check();
+    const alone = try testing.allocator.dupe(u32, window.surface.pixels);
+    defer testing.allocator.free(alone);
+    try expect(!std.mem.eql(u32, before, alone));
+    window.widget().redraw();
+    try app.check();
+    try testing.expectEqualSlices(u32, alone, window.surface.pixels);
+    // The program changes a row that is in sight.
+    o.list.items[1].is_paid = !changing.flags.state;
+    try t.rowsChanged();
+    try app.check();
+    try expectEqual(o.list.items[1].is_paid, t.widgetAt(1, 2).?.flags.state);
+    // The text for copying comes from the source.
+    const copied = try t.selectedText(testing.allocator);
+    defer testing.allocator.free(copied);
+    try expectText(if (o.list.items[1].is_paid) "n\t-\tpaid\t-\t-\t-\n" else "n\t-\topen\t-\t-\t-\n", copied);
+
+    // Many selected rows stay so when a widget is used.
+    t.multiple = true;
+    try t.rowsChanged();
+    _ = t.setSelected(4, true);
+    try app.check();
+    try o.click(&s, t.widgetAt(2, 2).?);
+    try expect(t.isSelected(4) and !t.isSelected(2) and t.current.? == 2);
+
+    // A theme with larger text makes the rows higher, and back.
+    const old_size = fltk.Style.default.label_size;
+    fltk.Style.default.label_size = 30;
+    app.restyle();
+    defer fltk.Style.default.label_size = old_size;
+    try app.check();
+    try expect(t.area.content.h > high * count);
+    fltk.Style.default.label_size = old_size;
+    app.restyle();
+    try app.check();
+    try expectEqual(high * count, t.area.content.h);
+
+    // Other columns, from the callback of a widget in the old ones, and no rows, and no source.
+    const Change = struct {
+        fn columns(_: *fltk.Widget, data: ?*anyopaque) void {
+            const table: *fltk.Table = @ptrCast(@alignCast(data.?));
+            table.setColumns(Orders.columns[0..3]) catch unreachable;
+        }
+    };
+    const last = t.widgetAt(0, 3).?;
+    last.setCallback(Change.columns, t);
+    try expect(last.takeFocus());
+    last.doCallback();
+    try expect(t.placeOf(last) == null and app.focus() == &t.group.widget);
+    // It still calls back, so it is only destroyed after that.
+    try expect(std.mem.indexOfScalar(*fltk.Widget, t.retired.items, last) != null);
+    try app.check();
+    try expect(t.widgetAt(0, 2) != null and t.pool.items.len <= 2 * (shown + 1));
+    try expect(t.widgetAt(0, 2).?.takeFocus());
+    o.list.clearRetainingCapacity();
+    try t.rowsChanged();
+    try app.check();
+    try expect(app.focus() == &t.group.widget);
+    try t.setSource(null);
+    try app.check();
+    try expectEqual(0, t.pool.items.len + t.retired.items.len);
 }

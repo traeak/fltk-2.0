@@ -116,6 +116,17 @@ pub fn height(h: *const Columns) Error!i32 {
     return high;
 }
 
+/// Makes a column wide enough for this and for its header. What the user has chosen stays.
+pub fn fit(h: *Columns, column: usize, width: i32) Error!void {
+    const p = &h.list[column];
+    const head = if (p.button) |button| (try button.widget.measure()).w else 0;
+    const wanted = @max(min_column, width, head);
+    if (p.wanted == wanted) return;
+    p.wanted = wanted;
+    p.least = wanted;
+    p.base = wanted;
+}
+
 fn canGrow(h: *const Columns) bool {
     return for (h.list) |p| {
         if (p.grow > 0) break true;

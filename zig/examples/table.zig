@@ -3,8 +3,8 @@
 // Licensed under the FLTK Library License (GNU LGPL v2 with exceptions);
 // see COPYING at the top of the repository.
 
-//! Two tables: one that can be sorted and edited, with a color for each column, and one with a million
-//! rows. Double click a number in the first one, or press F2.
+//! Three tables: one that can be sorted and edited, with a color for each column, one with widgets in its
+//! cells, and one with a million rows. Double click a number in the first one, or press F2.
 
 const std = @import("std");
 const fltk = @import("fltk");
@@ -85,6 +85,74 @@ fn planetsCallback(w: *fltk.Widget, data: ?*anyopaque) void {
     w.redraw();
 }
 
+/// The rows of the second table, with widgets that belong to whatever row is in sight.
+const Downloads = struct {
+    table: *fltk.Table,
+    list: std.ArrayList(File) = .empty,
+    text: [40]u8 = undefined,
+
+    const File = struct { number: u32, is_wanted: bool = true, speed: u8 = 1 };
+    const count = 1000;
+
+    fn from(context: ?*anyopaque) *Downloads {
+        return @ptrCast(@alignCast(context.?));
+    }
+    fn rows(context: *anyopaque) usize {
+        return from(context).list.items.len;
+    }
+    fn cell(context: *anyopaque, row: usize, i: usize) error{OutOfMemory}!fltk.Table.Cell {
+        const d = from(context);
+        const file = d.list.items[row];
+        if (i != 1) return .{};
+        return .{ .text = std.fmt.bufPrint(&d.text, "picture{d}.png", .{file.number}) catch unreachable };
+    }
+    fn create(context: *anyopaque, group: *fltk.Group, i: usize) error{OutOfMemory}!*fltk.Widget {
+        switch (i) {
+            0 => {
+                const wanted: *fltk.Button = try .createCheck(group, .{}, "");
+                wanted.widget.setCallback(want, context);
+                return &wanted.widget;
+            },
+            2 => return &(try fltk.ProgressBar.create(.horizontal, group, .{}, "")).widget,
+            3 => {
+                const speed: *fltk.Menu = try .create(.choice, group, .{}, "");
+                for ([_][]const u8{ "slow", "normal", "fast" }) |name| _ = try speed.add(name, null, .{ .function = chooseSpeed, .data = context });
+                return &speed.group.widget;
+            },
+            else => {
+                const button: *fltk.Button = try .create(group, .{}, "Remove");
+                button.widget.setCallback(remove, context);
+                return &button.widget;
+            },
+        }
+    }
+    fn fill(context: *anyopaque, row: usize, i: usize, w: *fltk.Widget) error{OutOfMemory}!void {
+        const file = from(context).list.items[row];
+        switch (i) {
+            0 => _ = w.setState(file.is_wanted),
+            2 => @as(*fltk.ProgressBar, @alignCast(@fieldParentPtr("widget", w))).setValue(@floatFromInt(file.number * 37 % 101)),
+            3 => @as(*fltk.Menu, @alignCast(@fieldParentPtr("group", w.asGroup().?))).setValue(file.speed),
+            else => {},
+        }
+    }
+    fn want(w: *fltk.Widget, data: ?*anyopaque) void {
+        const d = from(data);
+        d.list.items[d.table.placeOf(w).?.row].is_wanted = w.flags.state;
+    }
+    fn chooseSpeed(item: *fltk.Widget, data: ?*anyopaque) void {
+        const d = from(data);
+        d.list.items[d.table.placeOf(item).?.row].speed = @intCast(item.parent.?.find(item).?);
+    }
+    fn remove(w: *fltk.Widget, data: ?*anyopaque) void {
+        const d = from(data);
+        const row = d.table.placeOf(w).?.row;
+        _ = d.list.orderedRemove(row);
+        d.table.rowsRemoved(row, 1) catch |err| std.debug.panic("{t}", .{err});
+    }
+    const widgets: fltk.Table.Source.Widgets = .{ .create = create, .fill = fill };
+    const vtable: fltk.Table.Source.VTable = .{ .rows = rows, .cell = cell, .widgets = &widgets };
+};
+
 /// Makes up its cells.
 const Numbers = struct {
     text: [40]u8 = undefined,
@@ -132,6 +200,21 @@ pub fn main(process: std.process.Init) !void {
     first.group.widget.setCallback(planetsCallback, first);
     try first.setSource(.{ .context = &planets, .vtable = &Planets.vtable });
 
+    var downloads: Downloads = .{ .table = try .create(&window.group, .{}, "") };
+    defer downloads.list.deinit(process.gpa);
+    for (0..Downloads.count) |i| try downloads.list.append(process.gpa, .{ .number = @intCast(i + 1), .is_wanted = i % 3 != 0, .speed = @intCast(i % 3) });
+    const middle = downloads.table;
+    // Those without a width are as wide as their widgets.
+    try middle.setColumns(&.{
+        .{ .label = "Load", .widgets = true, .alignment = .center },
+        .{ .label = "File", .width = 100, .grow = 1 },
+        .{ .label = "Done", .width = 100, .widgets = true },
+        .{ .label = "Speed", .widgets = true },
+        .{ .label = "", .widgets = true },
+    });
+    middle.rows = 4;
+    try middle.setSource(.{ .context = &downloads, .vtable = &Downloads.vtable });
+
     var numbers: Numbers = .{};
     const second: *fltk.Table = try .create(&window.group, .{}, "");
     try second.setColumns(&.{
@@ -144,8 +227,9 @@ pub fn main(process: std.process.Init) !void {
     second.stripe_color = .rgb(240, 244, 250);
     try second.setSource(.{ .context = &numbers, .vtable = &Numbers.vtable });
 
-    try window.group.setLayout(column(&.{ fixed(first), grow(second) }), .{});
+    try window.group.setLayout(column(&.{ fixed(first), fixed(middle), grow(second) }), .{});
     if (common.isPicture()) {
+        _ = middle.selectOnly(1);
         std.mem.sort(Planet, &planets.list, fltk.Table.Sorted{ .column = 1, .descending = true }, Planets.less);
         first.setSorted(.{ .column = 1, .descending = true });
         for ([_]usize{ 2, 3, 6 }) |row| _ = second.setSelected(row, true);

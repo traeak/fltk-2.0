@@ -4,8 +4,9 @@
 // see COPYING at the top of the repository.
 
 //! A table for any number of rows. It asks the program for the text and the look of a cell when that
-//! has to be drawn, and only then. So a million rows cost no more than those that can be seen. The
-//! only widget in it is a field for the cell that the user is editing, see Source.VTable.edit.
+//! has to be drawn, and only then. So a million rows cost no more than those that can be seen. There is
+//! a field for the cell that the user is editing, see Source.VTable.edit. Columns can also have widgets
+//! that work, see Source.Widgets; there are only as many of them as can be seen.
 //!
 //! The table remembers which rows are selected by their numbers, so it has to know when rows
 //! come and go: see rowsInserted(), rowsRemoved() and rowsChanged().
@@ -69,16 +70,35 @@ pub const Source = struct {
         /// false if it cannot be used: then the user may go on, or press escape. This may add, remove
         /// or sort rows, but not destroy the table. The text is only valid during the call.
         edit: ?*const fn (*anyopaque, row: usize, column: usize, text: []const u8) Error!bool = null,
+        /// For the columns that have "widgets" set.
+        widgets: ?*const Widgets = null,
+    };
+
+    /// Makes widgets and fills them for a cell. They go on to other rows when the user scrolls, but stay
+    /// in their column. `cell` still tells the color behind them, and the text for copying.
+    ///
+    /// The table owns the widgets. In a callback placeOf() tells the cell, and rowsChanged(),
+    /// rowsInserted() and rowsRemoved() may be called at once.
+    pub const Widgets = struct {
+        /// Adds one widget to the group. It can be a Group with a layout.
+        create: *const fn (*anyopaque, *Group, column: usize) Error!*Widget,
+        /// Sets everything that is different from row to row. Also called after rowsChanged(), so do
+        /// not set a text that is there already, as that moves the cursor.
+        fill: *const fn (*anyopaque, row: usize, column: usize, *Widget) Error!void,
+        /// Which cells of these columns have one. The others show their text. Null is for all.
+        has: ?*const fn (*anyopaque, row: usize, column: usize) bool = null,
     };
 };
 
 pub const Column = struct {
     /// For a button above the rows. There are none if all of these are empty.
     label: []const u8 = "",
-    /// In pixels. At least this much if the column can grow.
+    /// In pixels. At least this much if the column can grow. With "widgets" 0 is for as wide as
+    /// they measure in the first row.
     width: i32 = 0,
     /// Its part of the room that is left, as in Browser.Column.
     grow: u16 = 0,
+    /// At the left a widget fills its cell. Else it is only as wide as it measures.
     alignment: Alignment = .left,
     /// Behind the text.
     color: ?Color = null,
@@ -88,6 +108,8 @@ pub const Column = struct {
     editable: bool = false,
     /// What can be typed.
     accepts: Input.Accepts = .anything,
+    /// There are widgets in the cells, if the source has some.
+    widgets: bool = false,
 
     pub const Alignment = enum { left, center, right };
 };
@@ -109,7 +131,7 @@ group: Group,
 /// Change it with setSource().
 source: ?Source = null,
 /// Of all rows, if the source does not tell their heights. If null it goes by the size of
-/// the text. Call rowsChanged() after setting this.
+/// the text and by the widgets in the first row. Call rowsChanged() after setting this.
 row_height: ?i32 = null,
 /// If more than one row can be selected.
 multiple: bool = false,
@@ -145,9 +167,37 @@ wanted_in_view: ?usize = null,
 editing: ?Place = null,
 /// Made for the first cell that is edited.
 editor: ?*Input = null,
+/// The widgets of the source.
+pool: std.ArrayList(Pooled) = .empty,
+/// Those of another source or other columns. One of them may be calling back now.
+retired: std.ArrayList(*Widget) = .empty,
+/// As high as the highest widget in the first row.
+widget_height: i32 = 0,
+must_measure_widgets: bool = true,
+restyled: u32 = 0,
 push: enum { nothing, select, deselect, column_edge } = .nothing,
 
-const Look = struct { alignment: Column.Alignment, color: ?Color, text_color: ?Color, editable: bool, accepts: Input.Accepts };
+const Look = struct {
+    alignment: Column.Alignment,
+    color: ?Color,
+    text_color: ?Color,
+    editable: bool,
+    accepts: Input.Accepts,
+    widgets: bool,
+    fits_widgets: bool,
+};
+
+const Pooled = struct {
+    widget: *Widget,
+    column: usize,
+    /// The row it is for now, if any.
+    row: ?usize = null,
+    /// Its row was removed, or is another one. This is found out by layout, as it may be calling back now.
+    is_gone: bool = false,
+    is_filled: bool = false,
+    /// Only used while placing them.
+    is_seen: bool = false,
+};
 
 /// Pixels are counted with 31 bits, and there has to be some room for sums. That is enough for
 /// 67 million rows of 16 pixels.
@@ -181,6 +231,8 @@ fn destroy(w: *Widget) void {
     t.heads.deinit();
     app.gpa.free(t.looks);
     t.selection.deinit(app.gpa);
+    t.pool.deinit(app.gpa);
+    t.retired.deinit(app.gpa);
     t.group.deinit();
     app.gpa.destroy(t);
 }
@@ -190,6 +242,8 @@ fn destroy(w: *Widget) void {
 /// Nothing is selected after this.
 pub fn setSource(t: *Table, source: ?Source) Error!void {
     t.closeEditor();
+    const same = if (t.source) |old| if (source) |new| old.context == new.context and old.vtable == new.vtable else false else false;
+    if (!same) try t.retirePool();
     t.source = source;
     t.current = null;
     t.selection.unsetAll();
@@ -199,11 +253,12 @@ pub fn setSource(t: *Table, source: ?Source) Error!void {
 
 /// Call this when there are other rows or heights than before. Those with the same number stay
 /// selected; see selectOnly() if they mean something else now. If only the looks of
-/// cells changed then `group.widget.redraw()` is enough. A cell that is being edited stays open if
+/// cells changed then `group.widget.redraw()` is enough, but not for widgets. A cell that is being edited stays open if
 /// there still is a row with its number.
 pub fn rowsChanged(t: *Table) Error!void {
     const n = if (t.source) |s| s.vtable.rows(s.context) else 0;
     if (t.editing) |e| if (e.row >= n) t.closeEditor();
+    for (t.pool.items) |*p| p.is_filled = false;
     try t.selection.resize(app.gpa, n, false);
     t.setCount(n);
     if (t.current) |row| if (row >= n) {
@@ -216,6 +271,7 @@ fn setCount(t: *Table, n: usize) void {
     t.shown = @min(n, if (t.uniformHeight()) |h| @as(usize, @intCast(@divTrunc(highest, h))) else highest);
     t.first_visible = null;
     t.must_measure = true;
+    t.must_measure_widgets = true;
     t.group.widget.relayout();
     t.group.widget.redraw();
 }
@@ -238,6 +294,9 @@ pub fn rowsInserted(t: *Table, at: usize, n: usize) Error!void {
     if (t.editing) |*e| if (e.row >= start) {
         e.row += n;
     };
+    for (t.pool.items) |*p| if (p.row) |*row| if (row.* >= start) {
+        row.* += n;
+    };
     t.count = old + n;
     try t.rowsChanged();
 }
@@ -250,6 +309,11 @@ pub fn rowsRemoved(t: *Table, at: usize, n: usize) Error!void {
     if (t.editing) |*e| if (e.row >= start + gone) {
         e.row -= gone;
     } else if (e.row >= start) t.closeEditor();
+    for (t.pool.items) |*p| if (p.row) |*row| if (row.* >= start + gone) {
+        row.* -= gone;
+    } else if (row.* >= start) {
+        p.is_gone = true;
+    };
     for (start + gone..old) |i| t.selection.setValue(i - gone, t.selection.isSet(i));
     t.selection.setRangeValue(.{ .start = old - gone, .end = old }, false);
     if (t.current) |row| if (row >= start) {
@@ -271,7 +335,7 @@ fn uniformHeight(t: *const Table) ?i32 {
 
 fn lineHeight(t: *const Table) i32 {
     const style = t.group.widget.style;
-    return @max(1, t.row_height orelse @as(i32, @intFromFloat(style.get(.text_size) + style.get(.leading) + 2.5)));
+    return @max(1, t.row_height orelse @max(t.widget_height, @as(i32, @intFromFloat(style.get(.text_size) + style.get(.leading) + 2.5))));
 }
 
 /// 0 if it is hidden.
@@ -346,14 +410,17 @@ pub fn setColumns(t: *Table, columns: []const Column) Error!void {
     const plain = try app.gpa.alloc(Columns.Column, columns.len);
     defer app.gpa.free(plain);
     for (columns, looks, plain) |column, *look, *p| {
-        look.* = .{ .alignment = column.alignment, .color = column.color, .text_color = column.text_color, .editable = column.editable, .accepts = column.accepts };
+        look.* = .{ .alignment = column.alignment, .color = column.color, .text_color = column.text_color, .editable = column.editable, .accepts = column.accepts, .widgets = column.widgets, .fits_widgets = column.widgets and column.width == 0 };
         p.* = .{ .label = column.label, .width = column.width, .grow = column.grow };
     }
+    try t.retirePool();
     try t.heads.set(&t.group, plain, headerClicked, t);
     app.gpa.free(t.looks);
     t.looks = looks;
     t.sorted = null;
     t.chosen_column = 0;
+    t.must_measure = true;
+    t.must_measure_widgets = true;
     if (t.push == .column_edge) t.push = .nothing;
     t.group.widget.relayout();
     t.group.widget.redraw();
@@ -409,6 +476,7 @@ pub fn startEdit(t: *Table, row: usize, column: usize) Error!bool {
     // The rows are only known after that.
     if (w.layout_damage.any()) try w.layout();
     const m = t.find(row) orelse return false;
+    if (t.hasWidget(row, column)) return false;
     if (t.heightOf(row) == 0 or !w.reallyActive()) return false;
     const cell = try s.vtable.cell(s.context, row, column);
     if (cell.read_only) return false;
@@ -557,7 +625,7 @@ fn editNext(t: *Table, back: bool) Error!void {
     for (0..1000) |_| {
         while (next >= 0 and next < columns) : (next += step) {
             const column: usize = @intCast(next);
-            if (!t.looks[column].editable or (try s.vtable.cell(s.context, m.indexes[0], column)).read_only) continue;
+            if (!t.looks[column].editable or t.hasWidget(m.indexes[0], column) or (try s.vtable.cell(s.context, m.indexes[0], column)).read_only) continue;
             return t.goOn(m, column);
         }
         m = (if (back) try walk.previous(all, m) else try walk.next(all, m)) orelse return;
@@ -593,6 +661,254 @@ fn editorAtMouse(t: *const Table) ?*Widget {
     if (t.editing == null or !Widget.eventInside(t.area.view)) return null;
     const w = &t.editor.?.widget;
     return if (Widget.eventInside(w.rect)) w else null;
+}
+
+// Widgets
+
+/// The cell that this widget is in, also if it is somewhere within the one from Widgets.create. Only
+/// valid until rows are added, removed or sorted.
+pub fn placeOf(t: *const Table, w: *const Widget) ?Place {
+    for (t.pool.items) |*p| if (p.widget.contains(w)) return placeOfPooled(p);
+    return null;
+}
+
+/// The widget in a cell, if that can be seen now.
+pub fn widgetAt(t: *const Table, row: usize, column: usize) ?*Widget {
+    return if (t.pooledFor(row, column)) |p| p.widget else null;
+}
+
+fn placeOfPooled(p: *const Pooled) ?Place {
+    return if (p.is_gone) null else .{ .row = p.row orelse return null, .column = p.column };
+}
+
+fn hasWidget(t: *const Table, row: usize, column: usize) bool {
+    if (!t.looks[column].widgets) return false;
+    const s = t.source orelse return false;
+    const kit = s.vtable.widgets orelse return false;
+    return if (kit.has) |has| has(s.context, row, column) else true;
+}
+
+fn pooledFor(t: *const Table, row: usize, column: usize) ?*Pooled {
+    for (t.pool.items) |*p| if (p.row == row and p.column == column and !p.is_gone) return p;
+    return null;
+}
+
+/// What the user is busy with stays in its row, also when that is scrolled away.
+fn isBusy(p: *const Pooled) bool {
+    return p.widget.containsOptional(app.focus()) or p.widget.containsOptional(app.pushed()) or app.isCallbackPending(p.widget);
+}
+
+fn takeFromRow(p: *Pooled) void {
+    p.row = null;
+    p.is_gone = false;
+    p.is_filled = false;
+    // Or else the next row would look as if the mouse was there.
+    p.widget.throwFocus();
+    p.widget.hide();
+}
+
+fn sparePooled(t: *Table, column: usize) Error!*Pooled {
+    for (t.pool.items) |*p| if (p.row == null and p.column == column) return p;
+    const s = t.source.?;
+    try t.pool.ensureUnusedCapacity(app.gpa, 1);
+    const w = try s.vtable.widgets.?.create(s.context, &t.group, column);
+    t.pool.appendAssumeCapacity(.{ .widget = w, .column = column });
+    w.hide();
+    return &t.pool.items[t.pool.items.len - 1];
+}
+
+fn fillPooled(t: *Table, p: *Pooled) Error!void {
+    // What was typed there comes first.
+    if (p.is_filled or app.isCallbackPending(p.widget)) return;
+    const s = t.source.?;
+    try s.vtable.widgets.?.fill(s.context, p.row.?, p.column, p.widget);
+    p.is_filled = true;
+}
+
+/// They are destroyed when the table gets its layout.
+fn retirePool(t: *Table) Error!void {
+    try t.retired.ensureUnusedCapacity(app.gpa, t.pool.items.len);
+    for (t.pool.items) |*p| {
+        t.keepFocus(p.widget);
+        takeFromRow(p);
+        t.retired.appendAssumeCapacity(p.widget);
+    }
+    t.pool.clearRetainingCapacity();
+    t.widget_height = 0;
+}
+
+/// Takes the focus from something whose row is gone. Does not call back, as this may be
+/// while the widgets get their places.
+fn keepFocus(t: *Table, w: *Widget) void {
+    const f = app.focus() orelse return;
+    if (!w.contains(f)) return;
+    _ = app.cancelPendingCallback(f);
+    app.setFocus(&t.group.widget);
+}
+
+/// Before rows are measured.
+fn checkPool(t: *Table) void {
+    for (t.retired.items) |w| w.destroy();
+    t.retired.clearRetainingCapacity();
+    for (t.pool.items) |*p| if (p.row) |row| {
+        if (!p.is_gone and row < t.count and t.hasWidget(row, p.column)) continue;
+        t.keepFocus(p.widget);
+        takeFromRow(p);
+    };
+}
+
+/// All rows are as high as the first one needs.
+fn measureWidgets(t: *Table) Error!void {
+    if (!t.must_measure_widgets and t.restyled == app.restyled) return;
+    t.must_measure_widgets = false;
+    t.restyled = app.restyled;
+    const s = t.source orelse return;
+    if (s.vtable.widgets == null) return;
+    var high: i32 = 0;
+    for (t.looks, 0..) |look, column| {
+        if (!look.widgets) continue;
+        const has_first = t.count > 0 and t.hasWidget(0, column);
+        const p = (if (has_first) t.pooledFor(0, column) else null) orelse try t.sparePooled(column);
+        if (has_first) {
+            p.row = 0;
+            try t.fillPooled(p);
+        }
+        const size = try p.widget.measure();
+        high = @max(high, size.h);
+        if (look.fits_widgets) try t.heads.fit(column, size.w);
+    }
+    if (high == t.widget_height) return;
+    t.widget_height = high;
+    t.must_measure = true;
+}
+
+fn placeWidgets(t: *Table) Error!void {
+    const s = t.source orelse return;
+    if (s.vtable.widgets == null) return;
+    const all = t.walked();
+    const bottom = t.area.y + t.area.view.h;
+    for (t.pool.items) |*p| p.is_seen = false;
+    for ([_]bool{ false, true }) |takes| {
+        var it = t.first_visible;
+        while (it) |m| : (it = try walk.next(all, m)) {
+            if (m.y >= bottom) break;
+            const row: usize = m.indexes[0];
+            for (t.looks, 0..) |look, column| {
+                if (!look.widgets or !t.hasWidget(row, column)) continue;
+                const p = t.pooledFor(row, column) orelse if (takes) try t.sparePooled(column) else continue;
+                p.is_seen = true;
+                if (!takes) continue;
+                p.row = row;
+                try t.fillPooled(p);
+                p.widget.show();
+                var r = t.cellRect(m, column);
+                if (look.alignment != .left) {
+                    const w = @min(r.w, (try p.widget.measure()).w);
+                    r.x += if (look.alignment == .right) r.w - w else @divTrunc(r.w - w, 2);
+                    r.w = w;
+                }
+                try placeWidget(p.widget, r);
+            }
+        }
+        if (takes) break;
+        // First all that are free, so that no more are made than needed.
+        for (t.pool.items) |*p| if (p.row != null and !p.is_seen) {
+            if (!isBusy(p)) {
+                takeFromRow(p);
+                continue;
+            }
+            try t.fillPooled(p);
+            // Where no click gets.
+            const r = p.widget.rect;
+            try placeWidget(p.widget, .init(r.x, -r.h, r.w, r.h));
+        };
+    }
+}
+
+fn placeWidget(v: *Widget, r: Rectangle) Error!void {
+    v.layout_damage = v.layout_damage.with(.{ .x = r.x != v.rect.x, .y = r.y != v.rect.y, .w = r.w != v.rect.w, .h = r.h != v.rect.h });
+    v.rect = r;
+    if (!v.layout_damage.any()) return;
+    try v.layout();
+    v.layout_damage = .{};
+}
+
+fn layoutNow(t: *Table) Error!void {
+    const w = &t.group.widget;
+    if (w.layout_damage.any()) try w.layout();
+}
+
+fn widgetAtMouse(t: *const Table) ?*Widget {
+    if (!Widget.eventInside(t.area.view)) return null;
+    for (t.pool.items) |*p| if (placeOfPooled(p) != null and p.widget.visible() and Widget.eventInside(p.widget.rect)) return p.widget;
+    return null;
+}
+
+fn sendToWidget(t: *const Table, e: Event) bool {
+    return if (t.widgetAtMouse()) |v| v.send(e) else false;
+}
+
+/// This may call back, so do nothing after it.
+fn pushWidget(t: *Table) Error!bool {
+    if (t.widgetAtMouse() == null) return false;
+    // The field that was just left may have changed the rows.
+    try t.layoutNow();
+    const v = t.widgetAtMouse() orelse return false;
+    if (!v.send(.push)) return false;
+    // Buttons do not take the focus. But keys should not go to another row, which may be out of sight.
+    if (t.focusedPlace() != null and !t.poolHasFocused(v)) app.setFocus(&t.group.widget);
+    // A menu has called back by now, so the row may be another one or gone.
+    const place = for (t.pool.items) |*p| {
+        if (p.widget == v) break placeOfPooled(p) orelse return true;
+    } else return true;
+    t.chosen_column = place.column;
+    // With many the selection is only for clicks beside the widgets.
+    if (t.multiple) t.setCurrent(place.row) else if (t.selectOnly(place.row)) t.tellAndFinish();
+    return true;
+}
+
+/// The cell whose widget has the focus, or a part of it.
+fn focusedPlace(t: *const Table) ?Place {
+    return t.placeOf(app.focus() orelse return null);
+}
+
+/// If it is still there, and has the focus.
+fn poolHasFocused(t: *const Table, v: *const Widget) bool {
+    for (t.pool.items) |*p| if (p.widget == v) return v.containsOptional(app.focus());
+    return false;
+}
+
+/// Scrolls to the cell. False if there is nothing that takes the focus.
+fn focusWidget(t: *Table, row: usize, column: usize) Error!bool {
+    if (!t.hasWidget(row, column)) return false;
+    try t.layoutNow();
+    t.showCell(t.find(row) orelse return false, column);
+    try t.layoutNow();
+    const p = t.pooledFor(row, column) orelse return false;
+    // Or else "up" would begin at the last one in a group.
+    const key = app.current.key;
+    app.current.key = .none;
+    defer app.current.key = key;
+    if (!p.widget.takeFocus()) return false;
+    t.chosen_column = column;
+    return true;
+}
+
+/// The one that was used last, or the first one in the row.
+fn focusRow(t: *Table, row: usize) Error!bool {
+    if (t.chosen_column < t.looks.len and try t.focusWidget(row, t.chosen_column)) return true;
+    for (0..t.looks.len) |column| if (try t.focusWidget(row, column)) return true;
+    return false;
+}
+
+/// To the next widget in the row.
+fn focusNext(t: *Table, place: Place, back: bool) Error!bool {
+    var column = place.column;
+    while (if (back) column > 0 else column + 1 < t.looks.len) {
+        if (back) column -= 1 else column += 1;
+        if (try t.focusWidget(place.row, column)) return true;
+    }
+    return false;
 }
 
 // Selection. None of these functions call back.
@@ -693,6 +1009,7 @@ pub fn copy(t: *const Table, to: event.Clipboard) app.Error!void {
 
 fn measure(w: *const Widget) Error!Widget.Size {
     const t = from(@constCast(w));
+    try t.measureWidgets();
     const inside = w.style.get(.box).inset(w.flags, .sized(1000, 1000));
     return .{
         .w = @max(40, t.heads.wantedWidth()) + Scrollbar.thickness + 1000 - inside.w,
@@ -703,6 +1020,8 @@ fn measure(w: *const Widget) Error!Widget.Size {
 fn layout(w: *Widget) Error!void {
     const t = from(w);
     try Widget.layoutDefault(w);
+    if (t.must_measure) t.checkPool();
+    try t.measureWidgets();
     if (t.must_measure) {
         t.must_measure = false;
         t.measureRows();
@@ -723,6 +1042,7 @@ fn layout(w: *Widget) Error!void {
     t.heads.place(&t.area);
     t.first_visible = t.seek(t.area.y);
     t.placeEditor();
+    try t.placeWidgets();
     for (t.group.children.items) |child| {
         if (!child.layout_damage.any()) continue;
         try child.layout();
@@ -797,14 +1117,20 @@ fn handleEvent(t: *Table, e: Event) app.Error!bool {
             return true;
         },
         .focus_change => return true,
-        .dnd_drag => return if (t.editorAtMouse()) |i| i.send(e) else Widget.handleDefault(w, e),
+        .dnd_drag => return if (t.editorAtMouse() orelse t.widgetAtMouse()) |i| i.send(e) else Widget.handleDefault(w, e),
         .enter, .move => {
             t.setEdgeCursor();
             if (t.editorAtMouse()) |i| if (i.send(e)) return true;
             if (t.area.send(e) or (t.heads.isBelowMouse(&t.area) and t.heads.send(e))) return true;
+            if (t.sendToWidget(e)) return true;
             return Widget.handleDefault(w, e);
         },
-        .shortcut => return w.reallyVisible() and t.heads.sendShortcut(),
+        .shortcut => {
+            if (!w.reallyVisible()) return false;
+            if (t.heads.sendShortcut()) return true;
+            for (t.pool.items) |*p| if (p.is_seen and placeOfPooled(p) != null and p.widget.send(e)) return true;
+            return false;
+        },
         .mouse_wheel => return t.area.send(e) or t.area.turn(app.current.dx, app.current.dy),
         .push => {
             if (w.isPushed()) return true;
@@ -817,6 +1143,7 @@ fn handleEvent(t: *Table, e: Event) app.Error!bool {
             if (!Widget.eventInside(t.area.view)) return t.area.send(e);
             // Before the click selects something, as this may change the rows.
             try t.leaveEditor();
+            if (try t.pushWidget()) return true;
             t.pushed();
             return true;
         },
@@ -907,8 +1234,14 @@ fn handleKey(t: *Table) app.Error!bool {
     const m = app.current.modifiers;
     const key = app.current.key;
     // The places are only right if there were no changes.
-    if (w.layout_damage.any()) try w.layout();
+    try t.layoutNow();
+    const focused = t.focusedPlace();
     if (key.character()) |c| {
+        // It got the key already, or gets the focus now.
+        if (focused != null) return false;
+        if (c == ' ' and !m.ctrl and !m.alt and !m.meta) if (t.current) |row| if (try t.focusRow(row)) {
+            return if (app.focus()) |f| f.send(.key) else true;
+        };
         if (c == 'c' and m.ctrl) {
             if (t.nextSelected(0) == null) return false;
             try t.copy(.clipboard);
@@ -931,6 +1264,16 @@ fn handleKey(t: *Table) app.Error!bool {
         return true;
     }
     if (m.alt or m.meta) return false;
+    if (focused) |place| switch (key) {
+        .escape => {
+            app.setFocus(w);
+            return true;
+        },
+        .left, .right => if (try t.focusNext(place, key == .left)) return true,
+        // At the end of the row it leaves the table.
+        .tab => return !m.ctrl and try t.focusNext(place, m.shift),
+        else => {},
+    };
     if (key == .f2) {
         const row = t.current orelse return false;
         if (try t.startEdit(row, t.chosen_column)) return true;
@@ -965,6 +1308,8 @@ fn handleKey(t: *Table) app.Error!bool {
         t.setCurrent(row);
     } else changed = t.selectOnly(row);
     t.show(target);
+    // The focus goes along.
+    if (focused) |place| if (!try t.focusWidget(row, place.column)) app.setFocus(w);
     if (changed) t.tellAndFinish();
     return true;
 }
@@ -988,6 +1333,15 @@ fn draw(w: *Widget, c: *Canvas) Error!void {
         try c.pushClip(t.area.view);
         defer c.popClip();
         try t.drawRows(c);
+    } else for (t.pool.items) |*p| {
+        if (!p.widget.damage.any()) continue;
+        // With what is behind it.
+        try c.pushClip(t.area.view);
+        defer c.popClip();
+        try c.pushClip(p.widget.rect);
+        defer c.popClip();
+        if (p.widget.visible()) try t.drawRows(c);
+        p.widget.damage = .{};
     }
     if (t.editor) |i| {
         try c.pushClip(t.area.view);
@@ -1064,6 +1418,19 @@ fn drawRows(t: *Table, c: *Canvas) Error!void {
                         color = own;
                     }
                     ink = cell.text_color orelse look.text_color orelse ink.contrast(color);
+                }
+                if (if (look.widgets) t.pooledFor(row, i) else null) |p| {
+                    if (selected) {
+                        // Light, as the widgets have their own colors for text.
+                        c.color = w.style.get(.color).lerp(base, 0.25);
+                        c.fillRect(r);
+                    }
+                    p.widget.flags.inactive_r = p.widget.flags.inactive or inactive;
+                    p.widget.damage = .{ .all = true, .expose = true };
+                    try c.pushClip(r);
+                    defer c.popClip();
+                    try Group.drawChild(p.widget, c);
+                    continue;
                 }
                 c.color = if (inactive) ink.lerp(color, 0.5) else ink;
                 c.background = color;

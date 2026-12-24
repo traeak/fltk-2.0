@@ -363,7 +363,34 @@ fn edit(context: *anyopaque, row: usize, column: usize, text: []const u8) error{
 - A text with several lines is edited with all of them; there ctrl+enter makes a new line.
 - `edit` may sort, add or remove rows.
 
-There are no other widgets in the cells; a `Browser` can have those. See examples/table.zig.
+Cells can also have widgets that work all the time, such as check buttons, choices and bars. Set `widgets` for their
+columns and in the `VTable` of the source, where `create` makes the widget for a cell of a column, and `fill` sets it to
+what is in a certain row. As in a `Browser` there are only as many as can be seen, and what the user is busy with
+stays in its row:
+
+```zig
+fn create(_: *anyopaque, group: *fltk.Group, column: usize) error{OutOfMemory}!*fltk.Widget {
+    const paid: *fltk.Button = try .createCheck(group, .{}, "");
+    paid.widget.setCallback(changed, null); // Uses table.placeOf(widget).
+    return &paid.widget;
+}
+fn fill(_: *anyopaque, row: usize, column: usize, w: *fltk.Widget) error{OutOfMemory}!void {
+    _ = w.setState(orders[row].paid);
+}
+```
+
+- A column without a `width` is as wide as its widget measures, and rows without a `row_height` are as high as the
+  highest one. Both go by the first row.
+- A widget fills its cell, unless the column has `.alignment` `.center` or `.right`. Then it keeps its own width.
+- `has` tells which cells have a widget if not all of them do. The others show their text.
+- `cell` is still asked for the color behind a widget, and for the text that ctrl+C copies.
+- Space moves the focus into the current row. Then tab and the left and right keys go to the next widget there,
+  the up and down keys to the same one in the next row, and escape goes back to the table. A choice uses the up and
+  down keys for itself.
+- A callback may add, remove and sort rows, also its own. Call `rowsChanged` when a widget has to show
+  something else.
+
+See examples/table.zig.
 
 ## Windows
 
@@ -583,7 +610,8 @@ other programs go away. Set your own handler after `fltk.init` to see them.
 - Images other than PNG, GIF and JPEG, such as BMP and XPM; moving GIFs, which stay at their
   first frame; and SharedImage.
 - The choosers of the system, such as the one of Windows.
-- Widgets of different heights in rows of a Browser that come from a `source`, and widgets in the cells of a Table, other than the field for editing one.
+- Widgets of different heights in rows that come from a `source`, unless the program tells the `height` of
+  each row of a Table.
 - With the X11 backend, copying or dragging more than the X server takes in one request (it depends on the server,
   often 16 MB) to other programs. Pasting and dropping has no such limit.
 - Showing what is being composed with an input method within the text field. It is in a window of the

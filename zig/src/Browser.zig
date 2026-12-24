@@ -903,6 +903,15 @@ fn handleEvent(b: *Browser, e: Event) Error!bool {
             if (!Widget.eventInside(b.area.view)) return b.area.send(e);
             if (try b.liveAtMouse()) |m| if ((try b.liveWidget(&m)).?.send(e)) {
                 if (!b.exists(&m)) return true;
+                // Buttons do not take the focus. But keys should not go to another row, which may be out of sight.
+                if (b.focusIsInside()) {
+                    const v = try b.liveWidget(&m);
+                    if (v == null or !v.?.containsOptional(app.focus())) {
+                        app.setFocus(w);
+                        // This may have called back.
+                        if (!b.exists(&m)) return true;
+                    }
+                }
                 // With many the selection is only for clicks beside the widgets.
                 if (b.multiple) b.setCurrent(m) else if (try b.selectOnly(m)) b.tell(.selected);
                 return true;
