@@ -13,6 +13,7 @@ const app = @import("app.zig");
 const html = @import("html.zig");
 const label_text = @import("label.zig");
 const images = @import("image.zig");
+const MovingImage = @import("MovingImage.zig");
 const Canvas = @import("Canvas.zig");
 const Color = @import("color.zig").Color;
 const Event = @import("event.zig").Event;
@@ -78,7 +79,7 @@ document: html.Document,
 /// Of each byte of the text, if some of it is written from right to left. Odd ones are. At the
 /// line break after a block it is that of the whole block.
 levels: []u8 = &.{},
-pictures: []?images.Image = &.{},
+pictures: []Shown = &.{},
 /// Where position() was before the last link or load(), for a way back.
 previous_position: usize = 0,
 
@@ -94,6 +95,18 @@ wanted: ?Wanted = null,
 /// What find() has found.
 found: [2]usize = .{ 0, 0 },
 pushed_link: ?usize = null,
+
+/// An image of the page, or nothing if it cannot be shown.
+const Shown = struct {
+    moving: MovingImage = .{},
+    /// Where it was drawn last, if it could be seen then.
+    place: ?Rectangle = null,
+    has_moved: bool = false,
+
+    pub fn image(s: *const Shown) ?images.Image {
+        return s.moving.image();
+    }
+};
 
 const vtable: Widget.VTable = .{
     .draw = draw,
@@ -142,7 +155,8 @@ fn destroy(w: *Widget) void {
 }
 
 fn freePictures(v: *HelpView) void {
-    for (v.pictures) |p| if (p) |i| i.deinit(app.gpa);
+    v.group.widget.removeTimeout();
+    for (v.pictures) |*p| p.moving.deinit();
     app.gpa.free(v.pictures);
     v.pictures = &.{};
 }
@@ -254,12 +268,12 @@ fn readPage(name: []const u8) ![]u8 {
     return read(name, largest_page);
 }
 
-fn readPicture(name: []const u8) ?images.Image {
+fn readPicture(name: []const u8) ?MovingImage {
     const bytes = read(name, largest_picture) catch return null;
     defer app.gpa.free(bytes);
     const size = images.sizeOf(bytes) orelse return null;
     if (size.isTooLarge()) return null;
-    return images.decode(app.gpa, bytes) catch null;
+    return MovingImage.init(bytes) catch null;
 }
 
 fn replacePage(v: *HelpView, source: []const u8, name: []const u8, local: []const u8) Error!void {
@@ -267,13 +281,13 @@ fn replacePage(v: *HelpView, source: []const u8, name: []const u8, local: []cons
     errdefer new.deinit();
     const kept = try app.gpa.dupe(u8, name);
     errdefer app.gpa.free(kept);
-    const pictures = try app.gpa.alloc(?images.Image, new.images.len);
+    const pictures = try app.gpa.alloc(Shown, new.images.len);
     errdefer app.gpa.free(pictures);
-    @memset(pictures, null);
+    @memset(pictures, .{});
     for (new.images, pictures) |image, *p| {
         const path = resolve(local, image.source) catch continue;
         defer app.gpa.free(path);
-        p.* = readPicture(path);
+        if (readPicture(path)) |moving| p.moving = moving;
     }
     const levels = try levelsOf(&new);
     v.freePictures();
@@ -431,7 +445,7 @@ const Tokens = struct {
             }
             if (r.image) |i| {
                 t.at = r.end;
-                const w: f32 = if (t.v.pictures[i]) |p| @floatFromInt(p.width) else if (r.end > r.start)
+                const w: f32 = if (t.v.pictures[i].image()) |p| @floatFromInt(p.width) else if (r.end > r.start)
                     try t.v.textWidth(r.look, t.v.document.text[r.start..r.end]) + 8
                 else
                     0;
@@ -728,8 +742,8 @@ fn endLine(v: *HelpView, alignment: html.Align, is_rtl: bool, marker: ?usize, le
         const r = v.document.runs[p.run];
         if (known != p.run) {
             known = p.run;
-            const up, const down = if (r.image != null and v.pictures[r.image.?] != null)
-                .{ @as(i32, @intCast(v.pictures[r.image.?].?.height)), 0 }
+            const up, const down = if (r.image != null and v.pictures[r.image.?].image() != null)
+                .{ @as(i32, @intCast(v.pictures[r.image.?].image().?.height)), 0 }
             else
                 try v.heights(r);
             ascent = @max(ascent, up);
@@ -851,10 +865,42 @@ fn draw(w: *Widget, c: *Canvas) Error!void {
     const all = w.damage.all or w.damage.expose;
     w.flags.highlight = false;
     if (w.damage.own()) {
+        var other = w.damage;
+        other.value = false;
         if (all) try w.drawBox(c);
-        try v.drawPage(c);
+        if (other.own()) {
+            for (v.pictures) |*p| p.place = null;
+            try v.drawPage(c);
+        } else for (v.pictures) |*p| if (p.has_moved) if (p.place) |at| {
+            // With what is behind it.
+            try c.pushClip(at);
+            defer c.popClip();
+            try v.drawPage(c);
+        };
+        for (v.pictures) |*p| p.has_moved = false;
+        try v.waitForNext();
     }
     try v.area.draw(c, all);
+}
+
+/// For the next frame of a picture that can be seen.
+fn waitForNext(v: *HelpView) Error!void {
+    const w = &v.group.widget;
+    var soonest: ?i96 = null;
+    for (v.pictures) |*p| if (p.place != null) if (p.moving.untilNext()) |left| {
+        soonest = @min(left, soonest orelse left);
+    };
+    w.removeTimeout();
+    if (soonest) |left| try w.addTimeout(@as(f64, @floatFromInt(left)) / std.time.ns_per_s);
+}
+
+fn movePictures(v: *HelpView) Error!void {
+    var has_moved = false;
+    for (v.pictures) |*p| if (p.place != null and p.moving.isDue() and try p.moving.goOn()) {
+        p.has_moved = true;
+        has_moved = true;
+    };
+    if (has_moved) v.group.widget.redrawFor(.{ .value = true }) else try v.waitForNext();
 }
 
 fn drawPage(v: *HelpView, c: *Canvas) Error!void {
@@ -881,14 +927,18 @@ fn drawPage(v: *HelpView, c: *Canvas) Error!void {
     const marked_text = w.style.get(.selection_text_color).contrast(marked);
     for (v.lines.items) |l| {
         if (l.y + l.h + dy <= view.y or l.y + dy >= view.bottom()) continue;
+        // Letters may be a bit higher than their line.
+        if (!c.isVisible(.init(view.x, l.y + dy - 8, view.w, l.h + 16))) continue;
         for (v.pieces.items[l.first..l.last]) |p| {
             const r = d.runs[p.run];
             const x = p.x + @as(f32, @floatFromInt(dx));
             const left = pixels(x);
             const right = pixels(x + p.w);
             if (right <= view.x or left >= view.right()) continue;
-            if (r.image) |i| if (v.pictures[i]) |picture| {
-                c.drawImage(picture.rgba, picture.width, left, l.baseline + dy - @as(i32, @intCast(picture.height)));
+            if (r.image) |i| if (v.pictures[i].image()) |picture| {
+                const at: Rectangle = .init(left, l.baseline + dy - @as(i32, @intCast(picture.height)), @intCast(picture.width), @intCast(picture.height));
+                v.pictures[i].place = at;
+                c.drawImageIn(picture.rgba, picture.width, at);
                 continue;
             };
             c.font = v.fontOf(r.look);
@@ -979,6 +1029,10 @@ fn handle(w: *Widget, e: Event) bool {
             return true;
         },
         .key => return v.handleKey(),
+        .timeout => {
+            v.movePictures() catch |err| app.fail(err);
+            return true;
+        },
         .show, .hide, .activate, .deactivate => return Group.handleWidget(w, e),
         else => return Widget.handleDefault(w, e),
     }

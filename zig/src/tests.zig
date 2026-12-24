@@ -2928,12 +2928,12 @@ test "places and pictures in the file chooser" {
     const picture = try std.fs.path.join(testing.allocator, &.{ x.path, "p.png" });
     defer testing.allocator.free(picture);
     try f.preview.setFile(picture);
-    try expect(f.preview.picture != null);
+    try expect(f.preview.picture.image() != null);
     try app.check();
     // Broken, or not a file.
     try x.tmp.dir.writeFile(testing.io, .{ .sub_path = "p.png", .data = bytes[0..200] });
     try f.preview.setFile(picture);
-    try expectEqual(null, f.preview.picture);
+    try expectEqual(null, f.preview.picture.image());
     try f.preview.setFile(sub);
     try expectText("", f.preview.info);
     try app.check();
@@ -4841,13 +4841,13 @@ test "GIF and JPEG pictures in the widgets" {
         defer testing.allocator.free(path);
         if (i == 0) {
             try v.load(path);
-            for (v.pictures) |p| try expectEqual(61, p.?.width);
+            for (v.pictures) |p| try expectEqual(61, p.image().?.width);
             continue;
         }
         const p: *fltk.FilePreview = try .create(&window.group, .init(0, 0, 100, 100));
         try p.setFile(path);
         try expect(std.mem.startsWith(u8, p.info, "61 x 43"));
-        try expectEqual(43, p.picture.?.height);
+        try expectEqual(43, p.picture.image().?.height);
     }
     var symbol: fltk.ImageSymbol = try .init(testing.allocator, @embedFile("testdata/420.jpg"));
     defer symbol.deinit(testing.allocator);
@@ -9277,7 +9277,7 @@ test "a picture that moves" {
             try app.check();
         }
         fn index(picture: *fltk.Picture) usize {
-            return picture.content.moving.frames.index;
+            return picture.moving.content.moving.frames.index;
         }
     };
     try expectEqual(fltk.Widget.Size{ .w = 0, .h = 0 }, try w.measure());
@@ -9298,10 +9298,10 @@ test "a picture that moves" {
     try expect(app.now() - start > 40 * std.time.ns_per_ms);
     try expectEqual(1, Do.index(p));
     // Drawing it again does not make it wait longer.
-    const due = p.due.?;
+    const due = p.moving.due.?;
     w.redraw();
     try app.check();
-    if (Do.index(p) == 1 and p.is_waiting) try expectEqual(due, p.due.?);
+    if (Do.index(p) == 1 and p.is_waiting) try expectEqual(due, p.moving.due.?);
 
     // Nothing happens while it is hidden, or if it is outside of what is seen.
     try app.check();
@@ -9343,7 +9343,7 @@ test "a picture that moves" {
     }
     for (0..6) |_| try Do.tick(p);
     try expectEqual(1, calls);
-    try expect(p.isAtEnd() and Do.index(p) == 5 and !p.is_waiting);
+    try expect(p.moving.isAtEnd() and Do.index(p) == 5 and !p.is_waiting);
     w.redraw();
     try app.check();
     try expect(!p.is_waiting);
@@ -9351,14 +9351,14 @@ test "a picture that moves" {
     try p.play();
     try app.check();
     try expect(Do.index(p) == 0 and p.is_waiting);
-    p.repeats = .{ .times = 0 };
+    p.moving.repeats = .{ .times = 0 };
     for (0..6) |_| try Do.tick(p);
-    try expect(p.isAtEnd() and calls == 2);
-    p.repeats = .forever;
+    try expect(p.moving.isAtEnd() and calls == 2);
+    p.moving.repeats = .forever;
     try p.play();
     try app.check();
     for (0..6) |_| try Do.tick(p);
-    try expect(!p.isAtEnd() and p.is_waiting);
+    try expect(!p.moving.isAtEnd() and p.is_waiting);
 
     // What is behind it is seen where a frame leaves it free, and no old frame.
     const moved = try testing.allocator.dupe(u32, window.surface.pixels);
@@ -9374,7 +9374,7 @@ test "a picture that moves" {
     for ([_][]const u8{ @embedFile("testdata/plain.gif"), @embedFile("testdata/plain.png") }) |bytes| {
         try p.setBytes(bytes);
         try app.check();
-        try expect(p.content == .still and !p.is_waiting);
+        try expect(p.moving.content == .still and !p.is_waiting);
         try expect(!try p.step());
     }
     try p.setBytes(@embedFile("testdata/moving.gif"));
@@ -9388,4 +9388,190 @@ test "a picture that moves" {
     try expect(p.is_waiting);
     w.destroy();
     try app.check();
+}
+
+test "pictures that move in a page and in a preview" {
+    const io = testing.io;
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "moving.gif", .data = @embedFile("testdata/moving.gif") });
+    try tmp.dir.writeFile(io, .{ .sub_path = "plain.png", .data = @embedFile("testdata/plain.png") });
+    // The last one is far below.
+    try tmp.dir.writeFile(io, .{
+        .sub_path = "page.html",
+        .data = "<body bgcolor=#ffeecc>Some text <img src=moving.gif> and <i>jfjf</i> <img src=plain.png><br>jgjg <img src=moving.gif> more<br>" ++
+            "x<br><br><br><br><br><br><br><br><br><br><br><br><br><br><br><br><br><br><br><br><br><img src=moving.gif>",
+    });
+    const root = try tmp.dir.realPathFileAlloc(io, ".", testing.allocator);
+    defer testing.allocator.free(root);
+    const window, const v = try helpWindow(&s, 300, 200);
+    defer window.destroy();
+    const page = try std.fs.path.join(testing.allocator, &.{ root, "page.html" });
+    defer testing.allocator.free(page);
+    try v.load(page);
+    try app.check();
+    try expectEqual(4, v.pictures.len);
+    const Do = struct {
+        fn index(view: *fltk.HelpView, i: usize) usize {
+            return view.pictures[i].moving.content.moving.frames.index;
+        }
+        /// As when the time is over for these.
+        fn tick(view: *fltk.HelpView, which: []const usize) !void {
+            const now = app.now();
+            for (view.pictures) |*p| if (p.moving.due) |*due| {
+                due.* = now + std.time.ns_per_s;
+            };
+            for (which) |i| view.pictures[i].moving.due = now;
+            _ = view.group.widget.handle(.timeout);
+            try app.check();
+        }
+    };
+    try expect(v.pictures[0].place != null and v.pictures[2].place != null and v.pictures[3].place == null);
+    try expect(v.pictures[1].moving.content == .still);
+    // By themselves.
+    while (Do.index(v, 0) == 0) try app.wait(null);
+    // Each has its own time.
+    try v.pictures[0].moving.restart();
+    try v.pictures[2].moving.restart();
+    v.group.widget.redraw();
+    try app.check();
+    try Do.tick(v, &.{0});
+    try expect(Do.index(v, 0) == 1 and Do.index(v, 2) == 0);
+    for (0..4) |i| {
+        try Do.tick(v, if (i % 2 == 0) &.{ 0, 2 } else &.{2});
+        // Drawing only these looks like drawing all.
+        const alone = try testing.allocator.dupe(u32, window.surface.pixels);
+        defer testing.allocator.free(alone);
+        window.widget().redraw();
+        try app.check();
+        try testing.expectEqualSlices(u32, alone, window.surface.pixels);
+    }
+    try expect(Do.index(v, 0) == 3 and Do.index(v, 2) == 4);
+    // The one that cannot be seen waits until then, and then the others do.
+    try expect(Do.index(v, 3) == 0 and v.pictures[3].moving.due == null);
+    try press(&s, window, .end, "");
+    try app.check();
+    try expect(v.pictures[3].moving.due != null and v.pictures[0].place == null);
+    try Do.tick(v, &.{ 0, 3 });
+    try expect(Do.index(v, 0) == 3 and Do.index(v, 3) == 1);
+    // Another page forgets about it.
+    try v.setText("text");
+    try app.check();
+    try expectEqual(0, v.pictures.len);
+    _ = v.group.widget.handle(.timeout);
+
+    const p: *fltk.FilePreview = try .create(&window.group, .init(0, 0, 150, 150));
+    const picture = try std.fs.path.join(testing.allocator, &.{ root, "moving.gif" });
+    defer testing.allocator.free(picture);
+    try p.setFile(picture);
+    try app.check();
+    try expect(p.is_waiting);
+    while (p.picture.content.moving.frames.index == 0) try app.wait(null);
+    try p.setFile(page);
+    try expect(!p.is_waiting and p.picture.image() == null);
+    try app.check();
+    try p.setFile(picture);
+    try app.check();
+    p.widget.destroy();
+    try app.check();
+}
+
+/// Rows with a field whose size the program knows.
+const Notes = struct {
+    stamp: *fltk.Widget,
+    heights: [40]i32,
+
+    fn from(context: *anyopaque) *Notes {
+        return @ptrCast(@alignCast(context));
+    }
+    fn children(context: *anyopaque, path: []const u32) ?usize {
+        return if (path.len == 0) from(context).heights.len else null;
+    }
+    fn get(context: *anyopaque, _: []const u32) error{OutOfMemory}!*fltk.Widget {
+        return from(context).stamp;
+    }
+    fn create(_: *anyopaque, g: *fltk.Group) error{OutOfMemory}!*fltk.Widget {
+        return &(try fltk.Input.create(g, .{}, "")).widget;
+    }
+    fn fill(_: *anyopaque, path: []const u32, w: *fltk.Widget) error{OutOfMemory}!void {
+        var buffer: [10]u8 = undefined;
+        const text = std.fmt.bufPrint(&buffer, "{d}", .{path[0]}) catch unreachable;
+        const input: *fltk.Input = @alignCast(@fieldParentPtr("widget", w));
+        if (!std.mem.eql(u8, text, input.text())) try input.setText(text);
+    }
+    fn height(context: *anyopaque, path: []const u32) i32 {
+        return from(context).heights[path[0]];
+    }
+};
+
+test "rows of a browser with widgets of different heights" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const window: *fltk.Window = try .create(200, 200, "test");
+    defer window.destroy();
+    const stamp: *fltk.Item = try .create(&window.group, "row", null);
+    defer stamp.widget.destroy();
+    window.group.remove(&stamp.widget);
+    var notes: Notes = .{ .stamp = &stamp.widget, .heights = undefined };
+    var sum: i32 = 0;
+    for (&notes.heights, 0..) |*h, i| {
+        // The third one is hidden.
+        h.* = if (i == 2) 0 else 20 + 10 * @as(i32, @intCast(i % 4));
+        sum += h.*;
+    }
+    const b: *fltk.Browser = try .create(&window.group, .init(0, 0, 200, 200), "");
+    b.source = .{ .context = &notes, .flat = true, .vtable = &.{
+        .children = Notes.children,
+        .item = Notes.get,
+        .widgets = &.{ .create = Notes.create, .fill = Notes.fill, .height = Notes.height },
+    } };
+    // This is for rows without widgets.
+    b.row_height = 16;
+    try window.show();
+    try s.headless.post(window, .focus_in);
+    try app.check();
+    try expectEqual(sum, b.extent.h);
+    const Check = struct {
+        fn places(browser: *fltk.Browser, model: *const Notes) !void {
+            var seen: usize = 0;
+            for (browser.items.children.items) |w| {
+                if (!w.visible() or w.rect.bottom() <= 0) continue;
+                const row = browser.find(w).?.path()[0];
+                var y: i32 = browser.area.view.y - browser.area.y;
+                for (model.heights[0..row]) |h| y += h;
+                try expectEqual(y, w.rect.y);
+                try expectEqual(model.heights[row], w.rect.h);
+                seen += 1;
+            }
+            try expect(seen >= 4);
+        }
+    };
+    try Check.places(b, &notes);
+    try single(&s, window, 50, b.area.view.y + 25, .{});
+    try expectEqual(1, b.current.?.path()[0]);
+    // Over the hidden one.
+    try press(&s, window, .down, "");
+    try expectEqual(3, b.current.?.path()[0]);
+    try wheel(&s, window, 50, 50, 7);
+    try app.check();
+    try Check.places(b, &notes);
+    // A field that has the focus uses these keys itself.
+    app.setFocus(&b.group.widget);
+    try press(&s, window, .end, "");
+    try app.check();
+    try expectEqual(39, b.current.?.path()[0]);
+    try expectEqual(sum - b.area.view.h, b.area.y);
+    try Check.places(b, &notes);
+    // One becomes higher.
+    app.setFocus(&b.group.widget);
+    try press(&s, window, .home, "");
+    notes.heights[0] = 77;
+    b.rowsChanged();
+    try app.check();
+    try expectEqual(sum + 57, b.extent.h);
+    try Check.places(b, &notes);
 }

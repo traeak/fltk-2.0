@@ -54,6 +54,7 @@ pub const ValueSlider = @import("ValueSlider.zig");
 pub const Dial = @import("Dial.zig");
 pub const ThumbWheel = @import("ThumbWheel.zig");
 pub const Clock = @import("Clock.zig");
+pub const MovingImage = @import("MovingImage.zig");
 /// Also moving ones.
 pub const Picture = @import("Picture.zig");
 pub const WizardGroup = @import("WizardGroup.zig");

@@ -66,8 +66,8 @@ pub const Source = struct {
     /// Makes widgets and fills them for a row. They go on to other rows when the user scrolls.
     /// `item` still tells if the row is open, selected or hidden, but is not drawn.
     ///
-    /// The browser owns the widgets. All of these rows are as high as row_height, or else as
-    /// high as the first one measures. In a callback Browser.find() tells the row, and
+    /// The browser owns the widgets. These rows are as high as `height` says. Without that all of them are
+    /// as high as row_height, or else as high as the first one measures. In a callback Browser.find() tells the row, and
     /// rowsChanged() may be called at once.
     pub const Widgets = struct {
         /// Adds one widget to the group, such as a Group with a layout.
@@ -77,6 +77,9 @@ pub const Source = struct {
         fill: *const fn (*anyopaque, []const u32, *Widget) Error!void,
         /// Which rows have them. The others show their `item`. Null is for all.
         has: ?*const fn (*anyopaque, []const u32) bool = null,
+        /// For rows of different heights. A row is hidden if this is 0. Every row that is not inside of a closed
+        /// one is asked for its height when the rows changed.
+        height: ?*const fn (*anyopaque, []const u32) i32 = null,
     };
 
     fn ignoreFlags(_: *anyopaque, _: []const u32, _: *Widget) void {}
@@ -256,6 +259,7 @@ const Rows = struct {
     pub fn uniform(r: Rows) ?i32 {
         const s = r.b.source orelse return null;
         if (!s.flat) return null;
+        if (s.vtable.widgets) |kit| if (kit.height != null) return null;
         if (r.b.row_height) |h| return h;
         const kit = s.vtable.widgets orelse return null;
         return if (kit.has == null) r.b.pooledHeight() else null;
@@ -292,6 +296,9 @@ fn itemAt(b: *const Browser, path: []const u32) Error!*Widget {
 
 /// The widget is that of item().
 fn rowHeight(b: *const Browser, m: *const Mark, w: *Widget) Error!i32 {
+    if (b.isPooled(m)) if (b.source.?.vtable.widgets.?.height) |height| {
+        return std.math.clamp(height(b.source.?.context, m.path()), 0, 1 << 20);
+    };
     if (b.row_height) |h| return h;
     if (b.isPooled(m)) return b.pooledHeight();
     // From measureRows().

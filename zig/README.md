@@ -278,9 +278,10 @@ const picture: *fltk.Picture = try .create(&window.group, .{});
 try picture.setBytes(@embedFile("moving.gif"));
 ```
 
-`pause`, `play`, `step` and `restart` control it, and `repeats` says how often if not as the file does. It calls back
+`pause`, `play`, `step` and `restart` control it, and `moving.repeats` says how often if not as the file does. It calls back
 at the end. It reads one frame at a time, so long ones need no more memory, and it only wakes the program while it
-can be seen. Without a widget `fltk.gif.Frames` gives the frames. See examples/moving.zig.
+can be seen. HelpView and the preview of the file chooser play them, too. For widgets of your own `fltk.MovingImage` knows the
+frames and when they are due. See examples/moving.zig.
 
 `StateImage` (MultiImage in FLTK 2) shows another symbol while a widget is on, pushed,
 inactive and so on, and `TiledImage` repeats one, as a background for example. Both take
@@ -320,7 +321,7 @@ fn fill(_: *anyopaque, path: []const u32, w: *fltk.Widget) error{OutOfMemory}!vo
 }
 ```
 
-These rows all have the same height, and `has` tells which rows have widgets if not all of them do. Here a callback
+These rows all have the same height, unless there is a `height` that tells it for each, and `has` tells which rows have widgets if not all of them do. Here a callback
 may remove its own row and call `rowsChanged()`.
 
 ## Tables
@@ -625,11 +626,11 @@ other programs go away. Set your own handler after `fltk.init` to see them.
   PackedGroup, BarGroup, StatusBar, Browser, Table, TextDisplay (also as an editor), Menu,
   which is a menu bar, a choice, a menu button, a cycle button or a context menu,
   HelpView, FileInput, AnsiWidget, ColorMap, Label, and the choosers above.
-- Images other than PNG, GIF and JPEG, such as BMP and XPM; GIFs that move outside of a `Picture`, as they stay at their
-  first frame; and SharedImage.
+- Images other than PNG, GIF and JPEG, such as BMP and XPM; GIFs that move in an `ImageSymbol`, where they stay at
+  their first frame; and SharedImage.
 - The choosers of the system, such as the one of Windows.
-- Widgets of different heights in rows that come from a `source`, unless the program tells the `height` of
-  each row of a Table.
+- Rows that come from a `source` and get their heights from different widgets by themselves. The program has to
+  tell the `height` of each row.
 - With the X11 backend, copying or dragging more than the X server takes in one request (it depends on the server,
   often 16 MB) to other programs. Pasting and dropping has no such limit.
 - Showing what is being composed with an input method within the text field. It is in a window of the

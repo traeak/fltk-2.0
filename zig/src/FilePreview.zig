@@ -12,6 +12,8 @@ const Canvas = @import("Canvas.zig");
 const Group = @import("Group.zig");
 const Style = @import("Style.zig");
 const Widget = @import("Widget.zig");
+const Event = @import("event.zig").Event;
+const MovingImage = @import("MovingImage.zig");
 const Picture = @import("Picture.zig");
 const files = @import("files.zig");
 const label_text = @import("label.zig");
@@ -29,11 +31,12 @@ const largest_picture = 32 << 20;
 widget: Widget,
 buffer: [text_size]u8 = undefined,
 text: []const u8 = "",
-picture: ?images.Image = null,
+picture: MovingImage = .{},
+is_waiting: bool = false,
 info_buffer: [120]u8 = undefined,
 info: []const u8 = "",
 
-const vtable: Widget.VTable = .{ .draw = draw, .measure = measure, .destroy = destroy };
+const vtable: Widget.VTable = .{ .draw = draw, .handle = handle, .measure = measure, .destroy = destroy };
 
 pub fn create(parent: *Group, rect: Rectangle) Error!*FilePreview {
     const p = try app.gpa.create(FilePreview);
@@ -49,7 +52,7 @@ fn from(w: *Widget) *FilePreview {
 
 fn destroy(w: *Widget) void {
     const p = from(w);
-    if (p.picture) |i| i.deinit(app.gpa);
+    p.picture.deinit();
     w.deinit();
     app.gpa.destroy(p);
 }
@@ -60,8 +63,9 @@ fn measure(_: *const Widget) Error!Widget.Size {
 
 /// Null for nothing. Does not care if the file cannot be read.
 pub fn setFile(p: *FilePreview, path: ?[]const u8) Error!void {
-    if (p.picture) |i| i.deinit(app.gpa);
-    p.picture = null;
+    p.picture.deinit();
+    p.is_waiting = false;
+    p.widget.removeTimeout();
     p.text = "";
     p.info = "";
     p.widget.redraw();
@@ -85,11 +89,11 @@ pub fn setFile(p: *FilePreview, path: ?[]const u8) Error!void {
         defer app.gpa.free(bytes);
         const claimed = images.sizeOf(bytes) orelse break :picture;
         if (claimed.isTooLarge()) break :picture;
-        const image = images.decode(app.gpa, bytes) catch |err| switch (err) {
+        p.picture = MovingImage.init(bytes) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => break :picture,
         };
-        p.picture = image;
+        const image = p.picture.image().?;
         p.info = std.fmt.bufPrint(&p.info_buffer, "{d} x {d}, {s}", .{ image.width, image.height, size }) catch "";
         return;
     }
@@ -111,6 +115,17 @@ fn plainText(bytes: []const u8) []const u8 {
     return bytes[0..i];
 }
 
+fn handle(w: *Widget, e: Event) bool {
+    if (e != .timeout) return Widget.handleDefault(w, e);
+    const p = from(w);
+    p.is_waiting = false;
+    if (p.picture.goOn() catch |err| {
+        app.fail(err);
+        return true;
+    }) w.redraw();
+    return true;
+}
+
 fn draw(w: *Widget, c: *Canvas) Error!void {
     const p = from(w);
     w.flags.highlight = false;
@@ -127,7 +142,13 @@ fn draw(w: *Widget, c: *Canvas) Error!void {
         try label_text.drawText(c, p.info, .init(r.x, r.bottom() - line, r.w, line), .{ .raw_label = true });
         r.h -= line + 3;
     }
-    if (p.picture) |image| return Picture.drawIn(c, image, r);
+    if (p.picture.image()) |image| {
+        try Picture.drawIn(c, image, r);
+        if (p.is_waiting) return;
+        const left = p.picture.untilNext() orelse return;
+        p.is_waiting = true;
+        return w.addTimeout(@as(f64, @floatFromInt(left)) / std.time.ns_per_s);
+    }
     c.font = w.style.get(.text_font);
     c.size = w.style.get(.text_size);
     var y = r.y;

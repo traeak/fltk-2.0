@@ -14,7 +14,7 @@ const Group = @import("Group.zig");
 const Style = @import("Style.zig");
 const Widget = @import("Widget.zig");
 const boxes = @import("boxes.zig");
-const gif = @import("gif.zig");
+const MovingImage = @import("MovingImage.zig");
 const images = @import("image.zig");
 const Rectangle = @import("geometry.zig").Rectangle;
 const Picture = @This();
@@ -24,42 +24,12 @@ const Error = Widget.Error;
 /// With another box than boxes.none a moving picture need not draw what is around it again.
 pub var default_style: Style = .{ .parent = &Style.default, .box = &boxes.flat.symbol };
 
-pub const Repeats = union(enum) {
-    /// What the file says.
-    file,
-    forever,
-    /// So often after the first time.
-    times: u16,
-};
-
-const Content = union(enum) {
-    nothing,
-    still: images.Image,
-    moving: struct { bytes: []u8, frames: gif.Frames },
-
-    fn deinit(c: *Content) void {
-        switch (c.*) {
-            .nothing => {},
-            .still => |i| i.deinit(app.gpa),
-            .moving => |*m| {
-                m.frames.deinit();
-                app.gpa.free(m.bytes);
-            },
-        }
-        c.* = .nothing;
-    }
-};
-
 widget: Widget,
-content: Content = .nothing,
+/// Whether it repeats, and how far it is.
+moving: MovingImage = .{},
 /// If it moves, as long as there are frames left. Change it with play() and pause().
 plays: bool = true,
-repeats: Repeats = .file,
-/// How often it was shown to the end.
-rounds: u32 = 0,
-/// When the next frame is due.
-due: ?i96 = null,
-/// For that. Only drawing starts it, so nothing happens while the picture cannot be seen.
+/// For the next frame. Only drawing starts this, so nothing happens while the picture cannot be seen.
 is_waiting: bool = false,
 
 const vtable: Widget.VTable = .{ .draw = draw, .handle = handle, .measure = measure, .destroy = destroy };
@@ -79,38 +49,26 @@ fn from(w: *Widget) *Picture {
 
 fn destroy(w: *Widget) void {
     const p = from(w);
-    p.content.deinit();
+    p.moving.deinit();
     w.deinit();
     app.gpa.destroy(p);
 }
 
 /// A PNG, GIF or JPEG file, which is copied if need be. If it cannot be read the old picture stays.
 pub fn setBytes(p: *Picture, bytes: []const u8) images.Error!void {
-    const content: Content = if (images.formatOf(bytes) == .gif) moving: {
-        const copy = try app.gpa.dupe(u8, bytes);
-        errdefer app.gpa.free(copy);
-        var frames: gif.Frames = try .init(app.gpa, copy);
-        errdefer frames.deinit();
-        if (try frames.next()) {
-            try frames.restart();
-            break :moving .{ .moving = .{ .bytes = copy, .frames = frames } };
-        }
-        app.gpa.free(frames.saved);
-        app.gpa.free(copy);
-        break :moving .{ .still = frames.image };
-    } else .{ .still = try images.decode(app.gpa, bytes) };
-    p.replace(content);
+    p.replace(try .init(bytes));
 }
 
 /// Shows nothing.
 pub fn clear(p: *Picture) void {
-    p.replace(.nothing);
+    p.replace(.{});
 }
 
-fn replace(p: *Picture, content: Content) void {
-    p.content.deinit();
-    p.content = content;
-    p.rounds = 0;
+fn replace(p: *Picture, new: MovingImage) void {
+    const repeats = p.moving.repeats;
+    p.moving.deinit();
+    p.moving = new;
+    p.moving.repeats = repeats;
     p.stopWaiting();
     p.widget.relayout();
     p.widget.redrawBehind();
@@ -118,17 +76,13 @@ fn replace(p: *Picture, content: Content) void {
 
 /// What is shown now. Only valid until the next frame or picture.
 pub fn image(p: *const Picture) ?images.Image {
-    return switch (p.content) {
-        .nothing => null,
-        .still => |i| i,
-        .moving => |m| m.frames.image,
-    };
+    return p.moving.image();
 }
 
 /// Goes on, or begins again if it was at the end.
 pub fn play(p: *Picture) Error!void {
     p.plays = true;
-    if (p.isAtEnd()) try p.restart();
+    if (p.moving.isAtEnd()) try p.restart();
     p.widget.redrawBehind();
 }
 
@@ -140,70 +94,36 @@ pub fn pause(p: *Picture) void {
 
 /// Shows the first frame. It goes on from there if it plays.
 pub fn restart(p: *Picture) Error!void {
-    p.rounds = 0;
     p.stopWaiting();
-    if (p.content == .moving) try p.content.moving.frames.restart();
+    try p.moving.restart();
     p.widget.redrawBehind();
-}
-
-/// Has shown all frames as often as it should.
-pub fn isAtEnd(p: *const Picture) bool {
-    if (p.content != .moving) return false;
-    const wanted: ?u16 = switch (p.repeats) {
-        .file => p.content.moving.frames.repeats,
-        .forever => null,
-        .times => |n| n,
-    };
-    return p.rounds > wanted orelse return false;
 }
 
 /// Shows the next frame, also while it is paused. After the last one comes the first again. False if it does
 /// not move.
 pub fn step(p: *Picture) Error!bool {
-    if (p.content != .moving) return false;
-    const f = &p.content.moving.frames;
-    if (!try f.next()) try f.restart();
+    if (!try p.moving.step()) return false;
     p.stopWaiting();
     p.widget.redrawBehind();
     return true;
 }
 
 fn stopWaiting(p: *Picture) void {
-    p.due = null;
     p.is_waiting = false;
     p.widget.removeTimeout();
 }
 
-/// How long this frame is shown. Many files say 0 or 1 and rely on this, as browsers do the same.
-fn duration(p: *const Picture) i96 {
-    const hundredths: i96 = p.content.moving.frames.delay;
-    return (if (hundredths < 2) 10 else hundredths) * 10 * std.time.ns_per_ms;
-}
-
 fn waitForNext(p: *Picture) Error!void {
-    if (!p.plays or p.content != .moving or p.is_waiting or p.isAtEnd()) return;
-    const now = app.now();
-    // Counts from when this frame was due, but does not hurry after a long time.
-    if (p.due == null or p.due.? < now - 50 * std.time.ns_per_ms) p.due = now + p.duration();
+    if (!p.plays or p.is_waiting) return;
+    const left = p.moving.untilNext() orelse return;
     p.is_waiting = true;
-    try p.widget.addTimeout(@as(f64, @floatFromInt(@max(0, p.due.? - now))) / std.time.ns_per_s);
+    try p.widget.addTimeout(@as(f64, @floatFromInt(left)) / std.time.ns_per_s);
 }
 
 fn advance(p: *Picture) Error!void {
     if (!p.is_waiting) return;
     p.is_waiting = false;
-    const f = &p.content.moving.frames;
-    if (!try f.next()) {
-        p.rounds +|= 1;
-        if (p.isAtEnd()) {
-            // The last frame stays.
-            p.due = null;
-            return p.widget.doCallback();
-        }
-        try f.restart();
-    }
-    p.due = p.due.? + p.duration();
-    p.widget.redrawBehind();
+    if (try p.moving.goOn()) p.widget.redrawBehind() else p.widget.doCallback();
 }
 
 fn handle(w: *Widget, e: Event) bool {
