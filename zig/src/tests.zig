@@ -8382,3 +8382,289 @@ test "the arrow keys keep what was chosen in a browser row" {
     try expect(app.focus() == choice.widget());
     try expectEqual(2, choice.value());
 }
+
+/// A table with a name that can be edited, a number that must be even, and one that cannot be edited.
+const EditTable = struct {
+    const Row = struct { name: [12]u8 = @splat(0), number: u32, is_fixed: bool = false };
+
+    list: std.ArrayList(Row) = .empty,
+    edits: u32 = 0,
+    last: fltk.Table.Place = .{ .row = 0, .column = 0 },
+    table: *fltk.Table = undefined,
+    text: [40]u8 = undefined,
+    then: enum { nothing, sort, remove } = .nothing,
+
+    fn from(context: *anyopaque) *EditTable {
+        return @ptrCast(@alignCast(context));
+    }
+    fn rows(context: *anyopaque) usize {
+        return from(context).list.items.len;
+    }
+    fn cell(context: *anyopaque, row: usize, column: usize) error{OutOfMemory}!fltk.Table.Cell {
+        const m = from(context);
+        const r = &m.list.items[row];
+        return switch (column) {
+            0 => .{ .text = std.mem.sliceTo(&r.name, 0), .read_only = r.is_fixed },
+            1 => .{ .text = "always" },
+            else => .{
+                .text = std.fmt.bufPrint(m.text[0..20], "{d} km", .{r.number}) catch unreachable,
+                .edit_text = std.fmt.bufPrint(m.text[20..], "{d}", .{r.number}) catch unreachable,
+            },
+        };
+    }
+    fn edit(context: *anyopaque, row: usize, column: usize, text: []const u8) error{OutOfMemory}!bool {
+        const m = from(context);
+        m.edits += 1;
+        m.last = .{ .row = row, .column = column };
+        const r = &m.list.items[row];
+        if (column == 0) {
+            if (text.len > r.name.len) return false;
+            r.name = @splat(0);
+            @memcpy(r.name[0..text.len], text);
+        } else {
+            const number = std.fmt.parseInt(u32, text, 10) catch return false;
+            if (number % 2 != 0) return false;
+            r.number = number;
+        }
+        switch (m.then) {
+            .nothing => {},
+            .sort => {
+                std.mem.reverse(Row, m.list.items);
+                try m.table.rowsChanged();
+            },
+            .remove => {
+                _ = m.list.orderedRemove(row);
+                try m.table.rowsRemoved(row, 1);
+            },
+        }
+        return true;
+    }
+    fn callback(_: *fltk.Widget, data: ?*anyopaque) void {
+        const m = from(data.?);
+        calls += 1;
+        if (m.table.reason == .column) std.mem.reverse(Row, m.list.items);
+    }
+    fn name(m: *const EditTable, row: usize) []const u8 {
+        return std.mem.sliceTo(&m.list.items[row].name, 0);
+    }
+};
+
+test "editing the cells of a table" {
+    var s: Setup = undefined;
+    try s.start();
+    defer fltk.deinit();
+    const gpa = testing.allocator;
+    var m: EditTable = .{};
+    defer m.list.deinit(gpa);
+    for (0..100) |i| {
+        var r: EditTable.Row = .{ .number = @intCast(2 * i), .is_fixed = i == 3 };
+        _ = std.fmt.bufPrint(&r.name, "row{d}", .{i}) catch unreachable;
+        try m.list.append(gpa, r);
+    }
+    const window: *fltk.Window = try .create(320, 240, "test");
+    defer window.destroy();
+    const t: *fltk.Table = try .create(&window.group, .init(10, 10, 300, 180), "");
+    const other: *fltk.Input = try .create(&window.group, .init(100, 200, 100, 25), "");
+    m.table = t;
+    t.row_height = 20;
+    try t.setColumns(&.{
+        .{ .label = "Name", .width = 90, .editable = true },
+        .{ .label = "Fixed", .width = 60 },
+        .{ .label = "Number", .width = 90, .editable = true, .accepts = .integer },
+    });
+    try t.setSource(.{ .context = &m, .vtable = &.{ .rows = EditTable.rows, .cell = EditTable.cell, .edit = EditTable.edit } });
+    t.group.widget.setCallback(EditTable.callback, &m);
+    try window.show();
+    try s.headless.post(window, .focus_in);
+    try app.check();
+    const x = t.group.widget.rect.x + t.area.view.x + 20;
+    const y = t.group.widget.rect.y + t.area.view.y + 10;
+    const Do = struct {
+        fn twice(setup: *Setup, w: *fltk.Window, at_x: i32, at_y: i32) !void {
+            for (0..2) |_| {
+                try setup.headless.click(w, at_x, at_y);
+                try app.check();
+            }
+        }
+        /// Over all that is there, as it is selected at first.
+        fn typed(setup: *Setup, w: *fltk.Window, text: []const u8) !void {
+            for (0..text.len) |i| try setup.headless.post(w, .{ .key = .{ .key = .char(text[i]), .down = true, .text = text[i .. i + 1] } });
+            try app.check();
+        }
+    };
+
+    // A double click opens the field where the cell is, and enter keeps the text.
+    try Do.twice(&s, window, x, y + 20);
+    try expectEqual(fltk.Table.Place{ .row = 1, .column = 0 }, t.editing.?);
+    const field = &t.editor.?.widget;
+    try expect(app.focus() == field);
+    try expect(field.rect.eql(.init(t.area.view.x, t.area.view.y + 20, 90, 20)));
+    try expectText("row1", t.editor.?.text());
+    try Do.typed(&s, window, "new");
+    // Drawing only the field looks like drawing all.
+    const alone = try gpa.dupe(u32, window.surface.pixels);
+    defer gpa.free(alone);
+    window.widget().redraw();
+    try app.check();
+    try testing.expectEqualSlices(u32, alone, window.surface.pixels);
+    try expectEqual(0, m.edits);
+    try press(&s, window, .enter, "");
+    try expectEqual(1, m.edits);
+    try expectText("new", m.name(1));
+    try expect(t.editing == null and !field.visible() and app.focus() == &t.group.widget);
+
+    // Escape does not, nor does it close the window. Nothing is told if nothing has changed.
+    try press(&s, window, .f2, "");
+    try expectEqual(1, t.editing.?.row);
+    try Do.typed(&s, window, "zzz");
+    try press(&s, window, .escape, "");
+    try expect(t.editing == null and window.handle != null);
+    try expect(try t.startEdit(1, 0));
+    try press(&s, window, .enter, "");
+    try expectEqual(1, m.edits);
+    try expectText("new", m.name(1));
+
+    // Those that cannot be edited are activated instead.
+    calls = 0;
+    try Do.twice(&s, window, x + 90, y + 40);
+    try expect(t.editing == null and t.reason == .activated);
+    try Do.twice(&s, window, x, y + 60);
+    try expect(t.editing == null);
+    try expect(!try t.startEdit(3, 0) and !try t.startEdit(0, 1) and !try t.startEdit(0, 7) and !try t.startEdit(1000, 0));
+
+    // Tab goes on to the next cell that can be edited, and shift with it back.
+    try expect(try t.startEdit(2, 0));
+    try Do.typed(&s, window, "two");
+    try press(&s, window, .tab, "");
+    try expectText("two", m.name(2));
+    try expectEqual(fltk.Table.Place{ .row = 2, .column = 2 }, t.editing.?);
+    // Without what is only there to be read.
+    try expectText("4", t.editor.?.text());
+    try press(&s, window, .tab, "");
+    // Row 3 has a fixed name.
+    try expectEqual(fltk.Table.Place{ .row = 3, .column = 2 }, t.editing.?);
+    try expectEqual(3, t.current.?);
+    try hold(&s, window, .tab, .{ .shift = true });
+    try expectEqual(fltk.Table.Place{ .row = 2, .column = 2 }, t.editing.?);
+    try press(&s, window, .down, "");
+    try press(&s, window, .down, "");
+    try expectEqual(fltk.Table.Place{ .row = 4, .column = 2 }, t.editing.?);
+
+    // Only numbers can be typed, and the program may refuse one.
+    const before = m.edits;
+    try Do.typed(&s, window, "7x");
+    try expectText("7", t.editor.?.text());
+    for ([_]fltk.event.Key{ .enter, .tab, .down }) |key| {
+        try press(&s, window, key, "");
+        try expectEqual(4, t.editing.?.row);
+        try expect(app.focus() == field);
+    }
+    try expectEqual(before + 3, m.edits);
+    try Do.typed(&s, window, "70");
+    // Another widget gets the focus, so this is done.
+    try s.headless.click(window, other.widget.rect.x + 20, other.widget.rect.y + 10);
+    try app.check();
+    try expect(t.editing == null and app.focus() == &other.widget);
+    try expectEqual(70, m.list.items[4].number);
+
+    // While the window does not have the keyboard it waits.
+    try expect(try t.startEdit(5, 0));
+    try app.check();
+    try Do.typed(&s, window, "wait");
+    try s.headless.post(window, .focus_out);
+    try app.check();
+    try expect(t.editing != null and app.focus() == null);
+    try s.headless.post(window, .focus_in);
+    try app.check();
+    try expect(app.focus() == field);
+    try expectText("wait", t.editor.?.text());
+
+    // It stays with its row, and scrolls with it.
+    var added: EditTable.Row = .{ .number = 0 };
+    added.name[0] = '+';
+    try m.list.insertSlice(gpa, 2, &.{ added, added });
+    try t.rowsInserted(2, 2);
+    try app.check();
+    try expectEqual(7, t.editing.?.row);
+    try expectEqual(t.area.view.y + 7 * 20 - t.area.y, field.rect.y);
+    _ = m.list.orderedRemove(0);
+    try t.rowsRemoved(0, 1);
+    try expectEqual(6, t.editing.?.row);
+    try app.check();
+    const old = field.rect;
+    try wheel(&s, window, x, y, 10);
+    try app.check();
+    try expect(field.rect.bottom() < 0);
+    // A click where it was selects what is there now, and keeps the text in its own row.
+    try s.headless.click(window, 10 + old.x + 5, 10 + old.y + 5);
+    try app.check();
+    try expect(t.editing == null and t.current.? > 6);
+    try expectText("wait", m.name(6));
+    // Typing scrolls back to it.
+    try expect(try t.startEdit(6, 0));
+    try app.check();
+    try wheel(&s, window, x, y, 10);
+    try Do.typed(&s, window, "back");
+    try expect(field.rect.y >= t.area.view.y and field.rect.bottom() <= t.area.view.bottom());
+
+    // A header sorts the rows. The text was for the row as it was before.
+    try s.headless.click(window, x, 10 + 8);
+    try app.check();
+    try expect(t.editing == null);
+    try expectText("back", m.name(m.list.items.len - 1 - 6));
+    // The program may do it, too, or remove the row.
+    t.area.scrollTo(0, 0);
+    try expect(try t.startEdit(0, 0));
+    m.then = .sort;
+    try Do.typed(&s, window, "last");
+    try press(&s, window, .enter, "");
+    try expectText("last", m.name(m.list.items.len - 1));
+    try expect(t.editing == null);
+    m.then = .remove;
+    const count = m.list.items.len;
+    try expect(try t.startEdit(count - 1, 0));
+    try Do.typed(&s, window, "gone");
+    try press(&s, window, .tab, "");
+    try expectEqual(count - 1, m.list.items.len);
+    m.then = .nothing;
+    _ = try t.stopEdit(false);
+
+    // The row goes away while it is edited.
+    try expect(try t.startEdit(1, 0));
+    const now = m.edits;
+    try Do.typed(&s, window, "x");
+    _ = m.list.orderedRemove(1);
+    try t.rowsRemoved(1, 1);
+    try expect(t.editing == null and app.focus() == &t.group.widget);
+    try expectEqual(now, m.edits);
+
+    // Text can be dropped into it, and it is kept when the table is hidden.
+    try expect(try t.startEdit(1, 0));
+    try app.check();
+    try expect(app.dragOver(window, 10 + field.rect.x + 5, 10 + field.rect.y + 5, .text));
+    app.dragLeave();
+    try Do.typed(&s, window, "kept");
+    t.group.widget.hide();
+    try expect(t.editing == null);
+    try expectText("kept", m.name(1));
+    t.group.widget.show();
+    try app.check();
+    // With several rows selected, those stay so.
+    t.multiple = true;
+    try t.rowsChanged();
+    _ = t.setSelected(5, true);
+    try expect(try t.startEdit(1, 0));
+    try expect(t.isSelected(5) and !t.isSelected(1));
+    try press(&s, window, .escape, "");
+    // Enter ends it also if there are several lines.
+    m.list.items[1].name = "a\nb".* ++ @as([9]u8, @splat(0));
+    try expect(try t.startEdit(1, 0));
+    t.editor.?.select(3, 3);
+    try hold(&s, window, .enter, .{ .ctrl = true });
+    try Do.typed(&s, window, "c");
+    try press(&s, window, .enter, "");
+    try expect(t.editing == null);
+    try expectText("a\nb\nc", m.name(1));
+    // It is fine to end with an open field.
+    try expect(try t.startEdit(1, 0));
+}

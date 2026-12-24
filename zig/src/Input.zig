@@ -44,7 +44,7 @@ pub const Accepts = enum {
     integer,
     number,
 
-    fn allows(a: Accepts, new: []const u8) bool {
+    pub fn allows(a: Accepts, new: []const u8) bool {
         const characters = switch (a) {
             .anything => return true,
             .integer => "+-0123456789",
@@ -96,7 +96,8 @@ const Undo = struct {
     is_redo: bool = false,
 };
 
-const vtable: Widget.VTable = .{ .draw = draw, .handle = handle, .measure = measure, .destroy = destroy, .prefers_focus = true };
+/// For widgets that use a field as a part of them and look at its keys first.
+pub const vtable: Widget.VTable = .{ .draw = draw, .handle = handle, .measure = measure, .destroy = destroy, .prefers_focus = true };
 const output_vtable: Widget.VTable = .{ .draw = draw, .handle = handle, .measure = measure, .destroy = destroy };
 
 /// The label goes to the left of it, unless the alignment is changed.

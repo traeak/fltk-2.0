@@ -3,7 +3,8 @@
 // Licensed under the FLTK Library License (GNU LGPL v2 with exceptions);
 // see COPYING at the top of the repository.
 
-//! Two tables: one that can be sorted, with a color for each column, and one with a million rows.
+//! Two tables: one that can be sorted and edited, with a color for each column, and one with a million
+//! rows. Double click a number in the first one, or press F2.
 
 const std = @import("std");
 const fltk = @import("fltk");
@@ -27,6 +28,7 @@ const Planets = struct {
         .{ .name = "Neptune", .kilometers = 49_528, .moons = 16, .degrees = -200 },
     },
     text: [40]u8 = undefined,
+    number: [10]u8 = undefined,
 
     fn rows(context: *anyopaque) usize {
         const p: *Planets = @ptrCast(@alignCast(context));
@@ -40,11 +42,25 @@ const Planets = struct {
             1 => .{ .text = p.print("{d}", .{v.kilometers}) },
             2 => .{ .text = p.print("{d}", .{v.moons}) },
             // Its own color goes before that of the column.
-            else => .{ .text = p.print("{d} °C", .{v.degrees}), .text_color = if (v.degrees < 0) .rgb(0, 60, 200) else null },
+            else => .{ .text = p.print("{d} °C", .{v.degrees}), .edit_text = p.printNumber(v.degrees), .text_color = if (v.degrees < 0) .rgb(0, 60, 200) else null },
         };
     }
     fn print(p: *Planets, comptime format: []const u8, arguments: anytype) []const u8 {
         return std.fmt.bufPrint(&p.text, format, arguments) catch unreachable;
+    }
+    fn printNumber(p: *Planets, x: i16) []const u8 {
+        return std.fmt.bufPrint(&p.number, "{d}", .{x}) catch unreachable;
+    }
+    /// What is no number, or too large, stays in the field.
+    fn edit(context: *anyopaque, row: usize, i: usize, text: []const u8) error{OutOfMemory}!bool {
+        const p: *Planets = @ptrCast(@alignCast(context));
+        const v = &p.list[row];
+        switch (i) {
+            1 => v.kilometers = std.fmt.parseInt(u32, text, 10) catch return false,
+            2 => v.moons = std.fmt.parseInt(u16, text, 10) catch return false,
+            else => v.degrees = std.fmt.parseInt(i16, text, 10) catch return false,
+        }
+        return true;
     }
     fn less(by: fltk.Table.Sorted, a: Planet, b: Planet) bool {
         const x, const y = if (by.descending) .{ b, a } else .{ a, b };
@@ -55,7 +71,7 @@ const Planets = struct {
             else => x.degrees < y.degrees,
         };
     }
-    const vtable: fltk.Table.Source.VTable = .{ .rows = rows, .cell = cell };
+    const vtable: fltk.Table.Source.VTable = .{ .rows = rows, .cell = cell, .edit = edit };
 };
 
 var planets: Planets = .{};
@@ -107,9 +123,9 @@ pub fn main(process: std.process.Init) !void {
     const first: *fltk.Table = try .create(&window.group, .{}, "");
     try first.setColumns(&.{
         .{ .label = "Planet", .width = 90, .grow = 1, .color = .rgb(235, 235, 245) },
-        .{ .label = "Diameter", .width = 90, .alignment = .right },
-        .{ .label = "Moons", .width = 70, .alignment = .right, .color = .rgb(230, 245, 230), .text_color = .rgb(0, 90, 0) },
-        .{ .label = "Temperature", .width = 100, .alignment = .right, .text_color = .rgb(190, 40, 0) },
+        .{ .label = "Diameter", .width = 90, .alignment = .right, .editable = true, .accepts = .integer },
+        .{ .label = "Moons", .width = 70, .alignment = .right, .color = .rgb(230, 245, 230), .text_color = .rgb(0, 90, 0), .editable = true, .accepts = .integer },
+        .{ .label = "Temperature", .width = 100, .alignment = .right, .text_color = .rgb(190, 40, 0), .editable = true, .accepts = .integer },
     });
     first.sorts = true;
     first.rows = 8;

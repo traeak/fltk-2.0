@@ -314,7 +314,7 @@ may remove its own row and call `rowsChanged()`.
 
 ## Tables
 
-A `Table` has no widgets in it. It asks the program for the number of rows, and for the text and look of a
+A `Table` asks the program for the number of rows, and for the text and look of a
 cell only when that has to be drawn, so a million rows cost no more to draw than those in view:
 
 ```zig
@@ -344,8 +344,26 @@ try table.setSource(.{ .context = &data, .vtable = &.{ .rows = rows, .cell = cel
 - Text that is too wide for its column is cut at the end, also if it is at the right, and has "…" there. Hebrew and Arabic are cut at the left.
 - `measure` goes by the widths of the columns and `rows`, and asks for no cells.
 
-Cells cannot be edited in place, and there are no widgets in them; a `Browser` can have those.
-See examples/table.zig.
+Cells can be edited in place. Set `editable` for their columns, and give the source an `edit`, which keeps the
+new text or returns false if it cannot be used:
+
+```zig
+fn edit(context: *anyopaque, row: usize, column: usize, text: []const u8) error{OutOfMemory}!bool {
+    prices[row] = std.fmt.parseInt(u32, text, 10) catch return false;
+    return true;
+}
+```
+
+- A double click or F2 opens a field in the cell, and so does `startEdit`. Enter keeps the text and escape does not.
+  Tab goes on to the next cell that can be edited, and the up and down keys to the next row.
+- After a click somewhere else the text is kept, too, but is lost if `edit` returns false. If the user goes to another
+  program the field stays open.
+- `accepts` in the column only lets numbers be typed. In a cell, `edit_text` is what to edit if that is not
+  the text that is shown, such as "15" for "15 km", and `read_only` makes an exception.
+- A text with several lines is edited with all of them; there ctrl+enter makes a new line.
+- `edit` may sort, add or remove rows.
+
+There are no other widgets in the cells; a `Browser` can have those. See examples/table.zig.
 
 ## Windows
 
@@ -565,7 +583,7 @@ other programs go away. Set your own handler after `fltk.init` to see them.
 - Images other than PNG, GIF and JPEG, such as BMP and XPM; moving GIFs, which stay at their
   first frame; and SharedImage.
 - The choosers of the system, such as the one of Windows.
-- Widgets of different heights in rows of a Browser that come from a `source`, and widgets in the cells of a Table.
+- Widgets of different heights in rows of a Browser that come from a `source`, and widgets in the cells of a Table, other than the field for editing one.
 - With the X11 backend, copying or dragging more than the X server takes in one request (it depends on the server,
   often 16 MB) to other programs. Pasting and dropping has no such limit.
 - Showing what is being composed with an input method within the text field. It is in a window of the
