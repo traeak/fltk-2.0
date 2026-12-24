@@ -111,7 +111,7 @@ fn child(p: *const Popup, level: usize, index: ?usize) ?*Widget {
 
 fn asOpenable(w: *Widget) ?*Group {
     const g = w.asGroup() orelse return null;
-    return if (w.takesEvents() and g.children.items.len > 0) g else null;
+    return if (w.takesEvents() and 0 < g.children.items.len) g else null;
 }
 
 /// Opens and closes windows so that they match the selection.
@@ -132,7 +132,7 @@ fn update(p: *Popup) Error!void {
 
 fn closeFrom(p: *Popup, level: usize) void {
     var i: usize = max_levels;
-    while (i > level) {
+    while (level < i) {
         i -= 1;
         if (p.panels[i]) |panel| panel.window.widget().destroy();
         p.panels[i] = null;
@@ -179,7 +179,7 @@ fn step(p: *Popup, level: usize, forward: bool) bool {
     if (p.index[level] == null) i = std.math.maxInt(usize);
     while (true) {
         if (forward) i +%= 1 else if (i == 0) return false else i -= 1;
-        if (i >= n) return false;
+        if (n <= i) return false;
         if (g.children.items[i].takesEvents()) {
             p.select(level, i);
             return true;
@@ -193,7 +193,7 @@ fn hit(p: *const Popup) ?Hit {
     const x = app.current.x_root;
     const y = app.current.y_root;
     var level = p.count;
-    while (level > 0) {
+    while (0 < level) {
         level -= 1;
         if (p.panels[level]) |panel| {
             const r = panel.window.widget().rect;
@@ -221,7 +221,7 @@ pub fn handle(p: *Popup, e: event.Event) bool {
             const was_opening = p.opening;
             p.opening = false;
             // After a click the menu stays open.
-            if (was_opening and app.current.is_click and (!p.inBar() or p.count > 1)) return true;
+            if (was_opening and app.current.is_click and (!p.inBar() or 1 < p.count)) return true;
             p.choose();
         },
         .key => p.handleKey(),
@@ -250,7 +250,7 @@ fn track(p: *Popup) void {
     const screen = app.screen(p.anchor.x, p.anchor.y);
     const r = panel.window.widget().rect;
     if (y <= screen.y and r.y < screen.y) _ = p.step(p.level, false);
-    if (y >= screen.bottom() - 1 and r.bottom() > screen.bottom()) _ = p.step(p.level, true);
+    if (screen.bottom() - 1 <= y and screen.bottom() < r.bottom()) _ = p.step(p.level, true);
 }
 
 /// Titles in a bar have theirs only while the menu is closed.
@@ -275,9 +275,9 @@ fn handleKey(p: *Popup) void {
     switch (app.current.key) {
         .escape => p.finished = true,
         .up => if (!(bar and p.level == 0) and !p.step(p.level, false) and bar) p.select(0, p.index[0]),
-        .down => if (p.level > 0 or !bar) {
+        .down => if (0 < p.level or !bar) {
             _ = p.step(p.level, true);
-        } else if (p.count > 1) {
+        } else if (1 < p.count) {
             _ = p.step(1, true);
         },
         .right => if (bar and (p.level == 0 or (p.level == 1 and p.count == 2))) {
@@ -287,7 +287,7 @@ fn handleKey(p: *Popup) void {
         },
         .left => if (bar and p.level <= 1) {
             _ = p.step(0, false);
-        } else if (p.level > 0) p.select(p.level - 1, p.index[p.level - 1]),
+        } else if (0 < p.level) p.select(p.level - 1, p.index[p.level - 1]),
         .space, .enter, .keypad_enter => {
             const w = p.child(p.level, p.index[p.level]) orelse return p.choose();
             if (asOpenable(w) != null) _ = p.step(p.level + 1, true) else p.choose();
@@ -301,7 +301,7 @@ fn handleKey(p: *Popup) void {
 fn findLetter(p: *Popup) void {
     const letter = std.ascii.toLower(app.current.letter() orelse return);
     var level = p.count;
-    while (level > 0) {
+    while (0 < level) {
         level -= 1;
         const g = p.group(level) orelse continue;
         for ([_]bool{ true, false }) |marked| {
@@ -309,13 +309,13 @@ fn findLetter(p: *Popup) void {
             var several = false;
             for (g.children.items, 0..) |w, i| {
                 if (!w.takesEvents()) continue;
-                const same = if (marked) w.testLabelShortcut() else w.label.len > 0 and std.ascii.toLower(w.label[0]) == letter;
+                const same = if (marked) w.testLabelShortcut() else 0 < w.label.len and std.ascii.toLower(w.label[0]) == letter;
                 if (!same) continue;
                 if (found) |f| {
                     several = true;
                     // The next one after the current.
                     const now = p.index[level] orelse continue;
-                    if (i > now and f <= now) found = i;
+                    if (now < i and f <= now) found = i;
                 } else found = i;
             }
             const i = found orelse continue;
@@ -359,7 +359,7 @@ const Panel = struct {
         var side: i32 = 0;
         var y = inside.y;
         const heading = panel.titleText();
-        if (heading.len > 0) {
+        if (0 < heading.len) {
             const size = try label_text.measureWith(style.get(.label_font), style.get(.label_size), heading, 0, .{});
             panel.title = .init(inside.x, y, 0, size.h + 7);
             y += panel.title.h;
@@ -373,7 +373,7 @@ const Panel = struct {
             if (!w.visible()) continue;
             if (asOpenable(w) != null) {
                 side = @max(side, 16);
-            } else if (w.shortcuts.items.len > 0) {
+            } else if (0 < w.shortcuts.items.len) {
                 var buffer: [64]u8 = undefined;
                 const name = w.shortcuts.items[0].write(&buffer);
                 const n = try app.fonts.width(style.get(.text_font), style.get(.text_size), name);
@@ -393,7 +393,7 @@ const Panel = struct {
         panel.window.kind = .popup;
         panel.window.placed = true;
         // Some systems insist that menus depend on the one that opened them.
-        const opener = if (level > 0) p.panels[level - 1] else null;
+        const opener = if (0 < level) p.panels[level - 1] else null;
         panel.window.child_of = if (opener) |o| &o.window else p.menu.widget().topWindow();
         panel.window.limits = .{};
         try panel.window.show();
@@ -417,7 +417,7 @@ const Panel = struct {
             x = p.anchor.x;
             y = p.anchor.bottom();
             if (p.menu.drops_down) {
-                if (y + h > screen.bottom() and p.anchor.y - h >= screen.y) y = p.anchor.y - h;
+                if (screen.bottom() < y + h and screen.y <= p.anchor.y - h) y = p.anchor.y - h;
             } else if (p.index[0]) |i| {
                 if (p.anchor.w == 0) x -= @divTrunc(w, 2);
                 y = p.anchor.centerY() - panel.rows[i].centerY();
@@ -433,9 +433,9 @@ const Panel = struct {
             y = r.y + parent.rows[p.index[panel.level - 1].?].y - panel.rows[0].y;
             other_side = r.x - w;
         }
-        if (x + w > screen.right()) x = other_side orelse screen.right() - w;
+        if (screen.right() < x + w) x = other_side orelse screen.right() - w;
         // Those that do not fit are scrolled later.
-        if (h <= screen.h or panel.level > 0 or p.index[0] == null) y = @max(screen.y, @min(y, screen.bottom() - h));
+        if (h <= screen.h or 0 < panel.level or p.index[0] == null) y = @max(screen.y, @min(y, screen.bottom() - h));
         return .init(@max(screen.x, x), y, w, h);
     }
 
@@ -460,7 +460,7 @@ const Panel = struct {
         c.fillRect(all);
         c.color = color;
         try box.draw(c, all);
-        if (panel.title.h > 0) {
+        if (0 < panel.title.h) {
             const r = panel.title;
             c.setStyle(style, .{ .output = true });
             try style.get(.label_type).draw(c, panel.titleText(), .init(r.x, r.y, r.w, r.h - 4), .{});
@@ -481,7 +481,7 @@ const Panel = struct {
             }
             if (asOpenable(item) != null) {
                 try items.drawArrow(c, .init(r.right() - 14, r.y, 12, r.h), .right);
-            } else if (item.shortcuts.items.len > 0) {
+            } else if (0 < item.shortcuts.items.len) {
                 var buffer: [64]u8 = undefined;
                 const name = item.shortcuts.items[0].write(&buffer);
                 const flags: @import("flags.zig").Flags = .{ .align_right = true, .raw_label = true };

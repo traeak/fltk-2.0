@@ -73,10 +73,10 @@ pub fn first(rows: anytype) !?Mark {
 fn settle(rows: anytype, from: Mark) !?Mark {
     var m = from;
     while (true) {
-        if (m.index().* >= count(rows, m.indexes[0..m.level])) {
+        if (count(rows, m.indexes[0..m.level]) <= m.index().*) {
             if (m.level == 0) return null;
             m.level -= 1;
-        } else if ((try rows.row(m.path())).height > 0) {
+        } else if (0 < (try rows.row(m.path())).height) {
             return m;
         }
         m.index().* += 1;
@@ -87,7 +87,7 @@ pub fn next(rows: anytype, from: Mark) !?Mark {
     var m = from;
     const row = try rows.row(m.path());
     m.y += row.height;
-    if (row.height > 0 and row.open and m.level + 1 < max_depth and count(rows, m.path()) > 0) {
+    if (0 < row.height and row.open and m.level + 1 < max_depth and 0 < count(rows, m.path())) {
         m.level += 1;
         m.index().* = 0;
     } else {
@@ -108,7 +108,7 @@ pub fn previous(rows: anytype, from: Mark) !?Mark {
             m.index().* -= 1;
             row = try rows.row(m.path());
             // To the last one that is inside.
-            while (row.height > 0 and row.open and m.level + 1 < max_depth) {
+            while (0 < row.height and row.open and m.level + 1 < max_depth) {
                 const n = count(rows, m.path());
                 if (n == 0) break;
                 m.level += 1;
@@ -131,7 +131,7 @@ pub fn seek(rows: anytype, near: ?Mark, y: i32) !?Mark {
     }
     var m = near orelse try first(rows) orelse return null;
     if (y < @divTrunc(m.y, 2)) m = try first(rows) orelse return null;
-    while (m.y > y) m = try previous(rows, m) orelse break;
+    while (y < m.y) m = try previous(rows, m) orelse break;
     while (m.y + (try rows.row(m.path())).height <= y) m = try next(rows, m) orelse return null;
     return m;
 }

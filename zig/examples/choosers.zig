@@ -38,7 +38,7 @@ fn askFiles(kind: fltk.FileChooser.Kind) !void {
         .name = if (kind == .save) "untitled.txt" else "",
     }) orelse return say("canceled", .{});
     defer result.deinit();
-    if (result.paths.len > 1) try say("{d} files, the first is {s}", .{ result.paths.len, result.path() }) else try say("{s}", .{result.path()});
+    if (1 < result.paths.len) try say("{d} files, the first is {s}", .{ result.paths.len, result.path() }) else try say("{s}", .{result.path()});
 }
 
 /// Callbacks cannot return errors.
@@ -91,10 +91,10 @@ pub fn main(process: std.process.Init) !void {
 
     var picker: fltk.ColorChooser.Picker = undefined;
     var box: fltk.dialog.Dialog = undefined;
-    const first = if (args.len > 1) args[1] else "";
+    const first = if (1 < args.len) args[1] else "";
     if (std.mem.eql(u8, first, "files")) {
-        const kind = if (args.len > 3) std.meta.stringToEnum(fltk.FileChooser.Kind, args[3]) orelse .open else .open;
-        const f: *fltk.FileChooser = try .create(g, .{}, .{ .directory = if (args.len > 2) args[2] else null, .filters = pictures, .filter = pictures.len, .kind = kind });
+        const kind = if (3 < args.len) std.meta.stringToEnum(fltk.FileChooser.Kind, args[3]) orelse .open else .open;
+        const f: *fltk.FileChooser = try .create(g, .{}, .{ .directory = if (2 < args.len) args[2] else null, .filters = pictures, .filter = pictures.len, .kind = kind });
         try g.setLayout(column(&.{grow(f)}), .{ .border = 0 });
         return common.run(window);
     }

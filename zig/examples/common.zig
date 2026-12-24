@@ -14,7 +14,7 @@ var picture: ?[]const u8 = null;
 
 pub fn init(process: std.process.Init) !void {
     const args = try process.minimal.args.toSlice(process.arena.allocator());
-    if (args.len >= 3 and std.mem.eql(u8, args[args.len - 2], "--png")) {
+    if (3 <= args.len and std.mem.eql(u8, args[args.len - 2], "--png")) {
         picture = args[args.len - 1];
         headless = .init(process.gpa, process.io);
         return fltk.init(process.gpa, process.io, .{ .backend = headless.backend() });

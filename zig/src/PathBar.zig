@@ -146,7 +146,7 @@ fn draw(w: *Widget, c: *Canvas) Error!void {
     try b.place();
     try w.drawBackground(c);
     const box = w.style.get(.button_box);
-    for (b.parts, 0..) |p, i| if (p.w > 0) {
+    for (b.parts, 0..) |p, i| if (0 < p.w) {
         const r: Rectangle = .init(p.x, 0, p.w, w.rect.h);
         c.setStyle(w.style, .{ .output = true, .pushed = b.pushed == i, .inactive_r = !w.reallyActive() });
         c.background = w.style.get(.button_color);

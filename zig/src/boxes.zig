@@ -139,7 +139,7 @@ fn drawDiamond(s: *const Symbol, c: *Canvas, area: Rectangle) Error!void {
     // Pairs for below and above.
     const levels = f.levels(c, &buffer)[1..];
     var i: usize = 0;
-    while (i + 4 <= levels.len and r.w > 0 and r.h > 0) : (i += 4) {
+    while (i + 4 <= levels.len and 0 < r.w and 0 < r.h) : (i += 4) {
         c.color = .frame(levels[i + 2]);
         c.drawLine(r.right(), y, x, r.y);
         c.color = .frame(levels[i + 3]);
@@ -262,7 +262,7 @@ pub const Frame = struct {
 
 pub fn drawFrame(c: *Canvas, pattern: []const u8, area: Rectangle) void {
     const Edge = enum { bottom, right, top, left };
-    const swapped = pattern.len > 0 and pattern[0] == '2';
+    const swapped = 0 < pattern.len and pattern[0] == '2';
     const order: [4]Edge = if (swapped) .{ .top, .left, .bottom, .right } else .{ .bottom, .right, .top, .left };
     var r = area;
     for (pattern[@intFromBool(swapped)..], 0..) |level, i| {
@@ -347,7 +347,7 @@ fn drawRound(s: *const Symbol, c: *Canvas, area: Rectangle) Error!void {
     const levels = f.levels(c, &buffer);
     var r = area;
     var i: usize = 0;
-    while (i + 4 <= levels.len and r.w > 1 and r.h > 1) : (i += 4) {
+    while (i + 4 <= levels.len and 1 < r.w and 1 < r.h) : (i += 4) {
         c.color = .frame(levels[i + 2]);
         try lozenge(c, .upper_left, r, 0.5);
         try c.strokePath();
@@ -373,7 +373,7 @@ fn drawPlastic(s: *const Symbol, c: *Canvas, r: Rectangle) Error!void {
     // Shaded across the shorter side.
     const wide = r.h < r.w * 2;
     const depth = if (wide) r.h else r.w;
-    const step: usize = if (last >= depth) 2 else 1;
+    const step: usize = if (depth <= last) 2 else 1;
     var i: i32 = 0;
     while (@as(usize, @intCast(i)) * step < half) : (i += 1) {
         const n: usize = @intCast(i);

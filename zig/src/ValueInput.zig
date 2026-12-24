@@ -85,7 +85,7 @@ pub fn setRange(v: *ValueInput, minimum: f64, maximum: f64, step: f64) Error!voi
     v.number.minimum = minimum;
     v.number.maximum = maximum;
     v.number.step = step;
-    v.input.accepts = if (step >= 1 and step == @floor(step)) .integer else .number;
+    v.input.accepts = if (1 <= step and step == @floor(step)) .integer else .number;
     try v.showValue();
 }
 
@@ -109,7 +109,7 @@ pub fn parse(text: []const u8) ?f64 {
     const t = std.mem.trimStart(u8, text, " ");
     var end: usize = 0;
     while (end < t.len and std.mem.indexOfScalar(u8, "+-.0123456789eE", t[end]) != null) end += 1;
-    while (end > 0) : (end -= 1) {
+    while (0 < end) : (end -= 1) {
         const n = std.fmt.parseFloat(f64, t[0..end]) catch continue;
         if (std.math.isFinite(n)) return n;
     }

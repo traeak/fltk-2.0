@@ -64,7 +64,7 @@ pub const Problem = struct {
     }
 
     pub fn format(p: *const Problem, w: *std.Io.Writer) std.Io.Writer.Error!void {
-        if (p.line > 0) try w.print("theme.txt:{d}: ", .{p.line});
+        if (0 < p.line) try w.print("theme.txt:{d}: ", .{p.line});
         try w.writeAll(p.text());
     }
 };
@@ -232,7 +232,7 @@ fn set(t: *Theme, section: Section, key: []const u8, value: []const u8, source: 
             t.background = Color.parse(value) orelse return fail(p, "there is no color {s}", .{value});
             return;
         } else if (std.mem.eql(u8, key, "density")) {
-            if (t.images.items.len > 0) return fail(p, "density has to come before the pictures", .{});
+            if (0 < t.images.items.len) return fail(p, "density has to come before the pictures", .{});
             t.density = try number(value, 0.25, 16, p);
             return;
         } else if (std.mem.eql(u8, key, "fade_inactive")) {
@@ -262,7 +262,7 @@ fn set(t: *Theme, section: Section, key: []const u8, value: []const u8, source: 
 
 fn number(value: []const u8, least: f32, most: f32, p: *Problem) error{InvalidTheme}!f32 {
     const v = std.fmt.parseFloat(f32, value) catch return fail(p, "not a number: {s}", .{value});
-    if (!(v >= least and v <= most)) return fail(p, "{s} is not from {d} to {d}", .{ value, least, most });
+    if (!(least <= v and v <= most)) return fail(p, "{s} is not from {d} to {d}", .{ value, least, most });
     return v;
 }
 

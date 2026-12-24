@@ -33,7 +33,7 @@ const Source = struct {
         var high = list.len;
         while (low < high) {
             const middle = low + (high - low) / 2;
-            if (c < list[middle].first) high = middle else if (c > list[middle].last) low = middle + 1 else return true;
+            if (c < list[middle].first) high = middle else if (list[middle].last < c) low = middle + 1 else return true;
         }
         return false;
     }
@@ -55,7 +55,7 @@ fn systemLanguage() Language {
     if (!builtin.link_libc or builtin.os.tag == .windows) return .other;
     for ([_][:0]const u8{ "LC_ALL", "LC_CTYPE", "LANG" }) |name| {
         const value = std.mem.span(std.c.getenv(name) orelse continue);
-        if (value.len > 0) return languageOf(value);
+        if (0 < value.len) return languageOf(value);
     }
     return .other;
 }
@@ -254,7 +254,7 @@ fn examine(f: *Fallback, s: *const Source) ![]TrueType.Range {
         if (std.mem.eql(u8, tag, "cmap")) cmap = .{ try TrueType.int(u32, record, 8), try TrueType.int(u32, record, 12) };
     }
     const at, const len = cmap orelse return error.InvalidFont;
-    if (!has_outlines or len > 16 << 20) return error.InvalidFont;
+    if (!has_outlines or 16 << 20 < len) return error.InvalidFont;
     const bytes = try f.gpa.alloc(u8, len);
     defer f.gpa.free(bytes);
     if (try file.readPositionalAll(f.io, bytes, at) != len) return error.InvalidFont;

@@ -161,7 +161,7 @@ const largest_scale = 16;
 fn wantedScale() ?f32 {
     if (!builtin.link_libc) return null;
     const v = std.fmt.parseFloat(f32, std.mem.span(std.c.getenv("FLTK_SCALING_FACTOR") orelse return null)) catch return null;
-    return if (std.math.isFinite(v) and v > 0) v else null;
+    return if (std.math.isFinite(v) and 0 < v) v else null;
 }
 
 /// How many pixels a unit has in this window. Only matters for drawing into a Surface
@@ -190,7 +190,7 @@ pub fn deinit() void {
 
 /// Until all windows are closed.
 pub fn run() Error!void {
-    while (windows.items.len > 0) try wait(null);
+    while (0 < windows.items.len) try wait(null);
 }
 
 /// Handles events that have arrived, without waiting for more.
@@ -201,7 +201,7 @@ pub fn check() Error!void {
 /// Draws what has changed, then waits for events or timeouts and handles them.
 pub fn wait(seconds: ?f64) Error!void {
     var i: usize = checks.items.len;
-    while (i > 0) {
+    while (0 < i) {
         i -= 1;
         // A check may remove itself or others.
         if (i < checks.items.len) checks.items[i].call();
@@ -209,25 +209,25 @@ pub fn wait(seconds: ?f64) Error!void {
     try flush();
 
     var limit: ?i96 = if (seconds) |s| toNs(s) else null;
-    if (timeouts.items.len > 0) {
+    if (0 < timeouts.items.len) {
         const left = @max(0, timeouts.items[0].deadline - now());
         limit = if (limit) |l| @min(l, left) else left;
     }
-    if (idle.items.len > 0 and !in_idle) limit = 0;
-    const looks = watched.items.len > 0 and !backend.vtable.waits_for_files;
+    if (0 < idle.items.len and !in_idle) limit = 0;
+    const looks = 0 < watched.items.len and !backend.vtable.waits_for_files;
     if (looks) limit = @min(limit orelse file_interval, file_interval);
     try backend.vtable.wait(backend.context, if (limit) |l| std.math.lossyCast(u64, l) else null);
     if (looks) try lookAtFiles();
 
     const time = now();
-    while (timeouts.items.len > 0 and timeouts.items[0].deadline <= time) {
+    while (0 < timeouts.items.len and timeouts.items[0].deadline <= time) {
         const t = timeouts.orderedRemove(0);
         last_deadline = t.deadline;
         t.callback.call();
     }
     last_deadline = null;
     // Not again from inside of one that calls check().
-    if (idle.items.len > 0 and !in_idle) {
+    if (0 < idle.items.len and !in_idle) {
         in_idle = true;
         defer in_idle = false;
         // One after the other. It may remove itself, or any others.
@@ -414,7 +414,7 @@ pub fn repeatTimeout(seconds: f64, callback: Callback) error{OutOfMemory}!void {
 
 fn insertTimeout(deadline: i96, callback: Callback) error{OutOfMemory}!void {
     var i = timeouts.items.len;
-    while (i > 0 and timeouts.items[i - 1].deadline > deadline) i -= 1;
+    while (0 < i and deadline < timeouts.items[i - 1].deadline) i -= 1;
     try timeouts.insert(gpa, i, .{ .deadline = deadline, .callback = callback });
 }
 
@@ -425,7 +425,7 @@ pub fn hasTimeout(callback: Callback) bool {
 
 pub fn removeTimeout(callback: Callback) void {
     var i = timeouts.items.len;
-    while (i > 0) {
+    while (0 < i) {
         i -= 1;
         if (timeouts.items[i].callback.eql(callback)) _ = timeouts.orderedRemove(i);
     }
@@ -438,7 +438,7 @@ pub fn addCheck(callback: Callback) error{OutOfMemory}!void {
 
 pub fn removeCheck(callback: Callback) void {
     var i = checks.items.len;
-    while (i > 0) {
+    while (0 < i) {
         i -= 1;
         if (checks.items[i].eql(callback)) _ = checks.orderedRemove(i);
     }
@@ -459,7 +459,7 @@ pub fn hasIdle(callback: Callback) bool {
 
 pub fn removeIdle(callback: Callback) void {
     var i = idle.items.len;
-    while (i > 0) {
+    while (0 < i) {
         i -= 1;
         if (!idle.items[i].eql(callback)) continue;
         _ = idle.orderedRemove(i);
@@ -501,7 +501,7 @@ pub fn addFile(file: std.posix.fd_t, events: FileEvents, callback: FileCallback)
 
 pub fn removeFile(file: std.posix.fd_t, events: FileEvents) void {
     var i = watched.items.len;
-    while (i > 0) {
+    while (0 < i) {
         i -= 1;
         const w = &watched.items[i];
         if (w.file != file) continue;
@@ -842,7 +842,7 @@ pub fn dispatch(window: *Window, incoming: platform.Incoming) void {
         },
         .button => |b| {
             pointer(window, b.at);
-            if (b.time_ms -% last_push.time_ms > 1000) current.is_click = false;
+            if (1000 < b.time_ms -% last_push.time_ms) current.is_click = false;
             const bit = @as(u8, 1) << @backingInt(b.button);
             if (b.down) {
                 const again = current.is_click and last_push.button == b.button;
@@ -1111,7 +1111,7 @@ fn pointer(window: *Window, p: platform.Incoming.Pointer) void {
     current.x_root = r.x + p.x;
     current.y_root = r.y + p.y;
     current.modifiers = p.modifiers;
-    if (@abs(current.x_root - last_push.x) + @abs(current.y_root - last_push.y) > 3) current.is_click = false;
+    if (3 < @abs(current.x_root - last_push.x) + @abs(current.y_root - last_push.y)) current.is_click = false;
 }
 
 /// Finds the widget that should get the event. True if one used it.

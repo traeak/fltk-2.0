@@ -83,7 +83,7 @@ const Edges = struct {
     fn put(e: *Edges, at: i32) Error!void {
         for (e.all.items, 0..) |edge, i| {
             if (edge.natural == at) return;
-            if (edge.natural > at) return e.all.insert(app.gpa, i, .{ .natural = at });
+            if (at < edge.natural) return e.all.insert(app.gpa, i, .{ .natural = at });
         }
         try e.all.append(app.gpa, .{ .natural = at });
     }
@@ -96,7 +96,7 @@ const Edges = struct {
 
     /// Those at both ends belong to the group.
     fn canMove(e: *const Edges, i: usize) bool {
-        return i > 0 and i + 1 < e.all.items.len;
+        return 0 < i and i + 1 < e.all.items.len;
     }
 
     fn save(e: *const Edges, i: usize, offset: *i32) void {
@@ -217,7 +217,7 @@ fn layout(w: *Widget) Error!void {
     if (!t.isCurrent()) try t.findEdges();
     // If some are not in line any more, the first one counts.
     var i = t.tiles.items.len;
-    while (i > 0) {
+    while (0 < i) {
         i -= 1;
         const tile = t.tiles.items[i];
         const r = t.natural.items[i];
@@ -363,12 +363,12 @@ fn gripAtMouse(t: *const TiledGroup) Grip {
         if (!tile.widget.visible()) continue;
         const r = tile.widget.rect;
         const dx = x - r.right();
-        if (t.columns.canMove(tile.right) and @abs(dx) < @abs(g.dx) and y >= r.y - reach and y <= r.bottom() + reach) {
+        if (t.columns.canMove(tile.right) and @abs(dx) < @abs(g.dx) and r.y - reach <= y and y <= r.bottom() + reach) {
             g.column = tile.right;
             g.dx = dx;
         }
         const dy = y - r.bottom();
-        if (t.rows.canMove(tile.bottom) and @abs(dy) < @abs(g.dy) and x >= r.x - reach and x <= r.right() + reach) {
+        if (t.rows.canMove(tile.bottom) and @abs(dy) < @abs(g.dy) and r.x - reach <= x and x <= r.right() + reach) {
             g.row = tile.bottom;
             g.dy = dy;
         }

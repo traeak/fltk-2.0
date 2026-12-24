@@ -162,18 +162,18 @@ pub fn drawIn(c: *Canvas, picture: images.Image, r: Rectangle) Error!void {
     if (iw == 0 or ih == 0 or r.w <= 0 or r.h <= 0) return;
     var w = iw;
     var h = ih;
-    if (w > r.w) {
+    if (r.w < w) {
         w = r.w;
         h = @max(1, @divTrunc(ih * w, iw));
     }
-    if (h > r.h) {
+    if (r.h < h) {
         h = r.h;
         w = @max(1, @divTrunc(iw * h, ih));
     }
     const place: Rectangle = .init(r.x + @divTrunc(r.w - @as(i32, @intCast(w)), 2), r.y + @divTrunc(r.h - @as(i32, @intCast(h)), 2), @intCast(w), @intCast(h));
     // As many pixels as there are, if the picture has them.
     const d = c.transform(place);
-    if (d.w >= iw or d.h >= ih) return c.drawImageIn(picture.rgba, picture.width, place);
+    if (iw <= d.w or ih <= d.h) return c.drawImageIn(picture.rgba, picture.width, place);
     w = d.w;
     h = d.h;
     const small = try app.gpa.alloc([4]u8, @intCast(w * h));

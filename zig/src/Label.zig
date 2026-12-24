@@ -100,7 +100,7 @@ fn handle(w: *Widget, e: Event) bool {
     switch (e) {
         .enter, .move => {
             app.setBelowMouse(w);
-            if (l.target) |t| if (w.tooltip.len == 0 and t.tooltip.len > 0)
+            if (l.target) |t| if (w.tooltip.len == 0 and 0 < t.tooltip.len)
                 Tooltip.enter(w, .sized(w.rect.w, w.rect.h), t.tooltip);
             return true;
         },

@@ -94,7 +94,7 @@ pub const Dialog = struct {
     /// It must stay in the same place until deinit(). The text is not
     /// copied, and "&" and "@" in it are nothing special.
     pub fn init(d: *Dialog, text: []const u8, options: Options) Error!void {
-        std.debug.assert(options.buttons.len > 0 and options.buttons.len <= max_buttons);
+        std.debug.assert(0 < options.buttons.len and options.buttons.len <= max_buttons);
         d.* = .{ .window = try .create(0, 0, title) };
         errdefer d.window.destroy();
         const g = &d.window.group;
@@ -105,7 +105,7 @@ pub const Dialog = struct {
 
         const font = message_style.get(.label_font);
         const size = try label_text.measureWith(font, message_style.get(.label_size), text, max_width, .{ .align_wrap = true, .raw_label = true });
-        const message_cell = if (size.h > max_height) long: {
+        const message_cell = if (max_height < size.h) long: {
             const output: *Input = try .createOutput(g, .{}, "");
             output.kind = .word_wrap;
             output.widget.wanted = .{ .w = max_width, .h = max_height };

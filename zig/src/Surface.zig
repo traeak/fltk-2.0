@@ -54,7 +54,7 @@ pub fn at(s: *const Surface, x: u32, y: u32) u32 {
 }
 
 pub fn blend(dst: *u32, src: u32, alpha: u32) void {
-    if (alpha >= 255) {
+    if (255 <= alpha) {
         dst.* = src;
         return;
     }

@@ -46,7 +46,7 @@ pub fn main(process: std.process.Init) !void {
     const args = try process.minimal.args.toSlice(process.arena.allocator());
     const help: *fltk.HelpDialog = try .create();
     defer help.destroy();
-    if (args.len > 1 and args[1][0] != '-') {
+    if (1 < args.len and args[1][0] != '-') {
         try help.load(args[1]);
     } else {
         try help.setText(page);

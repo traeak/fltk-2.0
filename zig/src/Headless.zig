@@ -148,7 +148,7 @@ fn create(_: *anyopaque, options: platform.Options) Error!platform.Handle {
 fn destroy(context: *anyopaque, handle: platform.Handle) void {
     const h = from(context);
     var i = h.queue.items.len;
-    while (i > 0) {
+    while (0 < i) {
         i -= 1;
         if (@intFromPtr(h.queue.items[i].window) == @backingInt(handle)) _ = h.queue.orderedRemove(i);
     }
@@ -170,10 +170,10 @@ fn wait(context: *anyopaque, timeout_ns: ?u64) Error!void {
     if (h.queue.items.len == 0 and !h.woken.load(.acquire)) {
         // Nothing could ever end this.
         const ns = timeout_ns orelse return error.BackendFailed;
-        if (ns > 0) h.io.sleep(.fromNanoseconds(ns), .awake) catch return error.BackendFailed;
+        if (0 < ns) h.io.sleep(.fromNanoseconds(ns), .awake) catch return error.BackendFailed;
     }
     h.woken.store(false, .release);
-    while (h.queue.items.len > 0) {
+    while (0 < h.queue.items.len) {
         const p = h.queue.orderedRemove(0);
         app.dispatch(p.window, p.incoming);
     }

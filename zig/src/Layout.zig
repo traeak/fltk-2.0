@@ -184,7 +184,7 @@ fn commonLeft(cells: []const Cell) Error!i32 {
 
 fn margins(w: *const Widget, common_left: ?i32) Error!Insets {
     var m = try w.labelMargins();
-    if (m.left > 0) m.left = common_left orelse m.left;
+    if (0 < m.left) m.left = common_left orelse m.left;
     return m;
 }
 
@@ -271,7 +271,7 @@ fn arrangeLayout(layout: Layout, area: Rectangle, spacing: i32, common_left: ?i3
             const extra = (if (across) area.w else area.h) - total - spacing * (shown - 1);
             var share: Share = .init(extra, growing);
             // Things do not overlap when there is not enough room.
-            var between: Share = .init(if (growing > 0) 0 else @max(0, extra), shown - 1);
+            var between: Share = .init(if (0 < growing) 0 else @max(0, extra), shown - 1);
             var at = if (across) area.x else area.y;
             for (cells) |c| if (isShown(c.layout)) {
                 const size = try measureWith(c.layout, spacing, left);

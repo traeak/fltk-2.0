@@ -117,7 +117,7 @@ fn fraction(s: *const Slider, of: f64) f64 {
     }
     const f = if (!s.logarithmic)
         (v - a) / (b - a)
-    else if (a > 0)
+    else if (0 < a)
         (if (v <= a) 0 else @log(v / a) / @log(b / a))
     else if (a == 0)
         (if (v <= 0) 0 else @sqrt(v / b))
@@ -146,7 +146,7 @@ fn valueAt(s: *const Slider, at: i32, length: i32) f64 {
     var f = @as(f64, @floatFromInt(at)) / room;
     if (flip) f = 1 - f;
     if (f <= 0) return a;
-    if (f >= 1) return b;
+    if (1 <= f) return b;
     const negative = b <= 0;
     if (negative) {
         const t = a;
@@ -159,7 +159,7 @@ fn valueAt(s: *const Slider, at: i32, length: i32) f64 {
     if (!s.logarithmic) {
         out = f * (b - a) + a;
         per_pixel = (b - a) / room;
-    } else if (a > 0) {
+    } else if (0 < a) {
         const d = @log(b / a);
         out = a * @exp(f * d);
         per_pixel = out * d / room;
@@ -172,12 +172,12 @@ fn valueAt(s: *const Slider, at: i32, length: i32) f64 {
         out = f * f * end;
         per_pixel = 4 * @abs(f * end) / room;
     }
-    if (v.step > 0 and per_pixel > v.step) {
+    if (0 < v.step and v.step < per_pixel) {
         const digits = @log10(per_pixel);
         const whole = @ceil(digits);
         const up = std.math.pow(f64, 10, @max(0, whole));
         var down = std.math.pow(f64, 10, @max(0, -whole));
-        if (whole - digits > 0.69897) down *= 5 else if (whole - digits > 0.30103) down *= 2;
+        if (0.69897 < whole - digits) down *= 5 else if (0.30103 < whole - digits) down *= 2;
         out = @round(out * down / up) * up / down;
     }
     return if (negative) -out else out;
@@ -226,7 +226,7 @@ fn drag(s: *Slider, area: Rectangle, push: bool) void {
     if (push) {
         const offset = at - s.position(s.number.value, length);
         s.held_at = offset;
-        if (offset >= (if (s.knob > 0) @as(i32, 0) else -8) and offset <= s.knob) return;
+        if ((if (0 < s.knob) @as(i32, 0) else -8) <= offset and offset <= s.knob) return;
         s.held_at = if (app.current.button == .left)
             @divTrunc(s.knob, 2)
         else if (offset < 0) 0 else s.knob;
@@ -246,7 +246,7 @@ fn follow(s: *Slider, at: i32, length: i32) i32 {
     const to = at - s.held_at;
     const last = length - s.knob;
     if (to < 0) s.held_at = @max(0, at);
-    if (to > last) s.held_at = @min(s.knob, at - last);
+    if (last < to) s.held_at = @min(s.knob, at - last);
     return std.math.clamp(to, 0, last);
 }
 
@@ -306,10 +306,10 @@ pub fn drawIn(s: *const Slider, c: *Canvas, area: Rectangle, flags: Flags, parts
     var k = r;
     if (vertical) {
         const at = r.y + s.position(s.number.value, r.h);
-        if (s.knob > 0) k = .init(r.x, at, r.w, s.knob) else k.setTop(at);
+        if (0 < s.knob) k = .init(r.x, at, r.w, s.knob) else k.setTop(at);
     } else {
         const at = r.x + s.position(s.number.value, r.w);
-        if (s.knob > 0) k = .init(at, r.y, s.knob, r.h) else k.setRight(at);
+        if (0 < s.knob) k = .init(at, r.y, s.knob, r.h) else k.setRight(at);
     }
     if (k.isEmpty()) return;
     const box = s.widget.style.get(.button_box);
@@ -330,7 +330,7 @@ fn drawTicks(s: *const Slider, c: *Canvas, r: Rectangle) Widget.Error!void {
     const b = @max(s.number.minimum, s.number.maximum);
     if (length <= 0 or a == b or !std.math.isFinite(b - a)) return;
     // Bars have no knob to go by.
-    const apart: f64 = @floatFromInt(if (s.knob > 0) @divTrunc(s.knob + 1, 2) else 10);
+    const apart: f64 = @floatFromInt(if (0 < s.knob) @divTrunc(s.knob + 1, 2) else 10);
     const long: f64 = @floatFromInt(length);
 
     // The marks are at n * times / parts.
@@ -343,25 +343,25 @@ fn drawTicks(s: *const Slider, c: *Canvas, r: Rectangle) Widget.Error!void {
     if (!s.logarithmic) {
         const d = @max((b - a) * apart / long, s.number.step);
         while (times * 5 <= d) times *= 10;
-        while (times > d * 2 * parts) parts *= 10;
-        if (d * parts > times * 2) {
+        while (d * 2 * parts < times) parts *= 10;
+        if (times * 2 < d * parts) {
             times *= 5;
             every_large = 2;
-        } else if (d * parts > times) {
+        } else if (times < d * parts) {
             times *= 2;
             every_number = 5;
         }
-    } else if (a > 0) {
+    } else if (0 < a) {
         while (times * 5 <= a) times *= 10;
-        while (times > a * 2 * parts) parts *= 10;
+        while (a * 2 * parts < times) parts *= 10;
         grows_after = 10;
         const d = @exp(apart * @log(b / a) / long * 3);
-        if (d >= 5) {
+        if (5 <= d) {
             times *= 10;
             every_large = 1;
             every_number = 1;
             grows_after = 1;
-        } else if (d >= 2) {
+        } else if (2 <= d) {
             times *= 5;
             every_large = 2;
             every_number = 2;
@@ -372,7 +372,7 @@ fn drawTicks(s: *const Slider, c: *Canvas, r: Rectangle) Widget.Error!void {
         if (a < 0) d *= 4;
         d = @max(d, s.number.step);
         while (times < d) times *= 10;
-        while (times >= 10 * d * parts) parts *= 10;
+        while (10 * d * parts <= times) parts *= 10;
         grows_after = 10;
     }
 
@@ -383,15 +383,15 @@ fn drawTicks(s: *const Slider, c: *Canvas, r: Rectangle) Widget.Error!void {
     if (!s.widget.reallyActive()) text = text.lerp(style.get(.color), 0.5);
     var n: u32 = 0;
     while (true) : (n += 1) {
-        if (n > grows_after) {
+        if (grows_after < n) {
             times *= 10;
             n = (n - 1) / 10 + 1;
         }
         const v = times * @as(f64, @floatFromInt(n)) / parts;
-        if (v >= @abs(a) and v >= @abs(b)) break;
+        if (@abs(a) <= v and @abs(b) <= v) break;
         const mark: Mark = if (n % every_large != 0) .small else if (n % every_number != 0) .large else .number;
-        if (v > a and v < b) try s.drawTick(c, r, v, mark, text);
-        if (v != 0 and -v > a and -v < b) try s.drawTick(c, r, -v, mark, text);
+        if (a < v and v < b) try s.drawTick(c, r, v, mark, text);
+        if (v != 0 and a < -v and -v < b) try s.drawTick(c, r, -v, mark, text);
     }
     try s.drawTick(c, r, a, .end, text);
     try s.drawTick(c, r, b, .end, text);
@@ -421,13 +421,13 @@ fn drawTick(s: *const Slider, c: *Canvas, r: Rectangle, v: f64, mark: Mark, text
     var x = r.x + 1;
     var y = r.y + up - 1;
     if (vertical) {
-        if (mark == .number and (at < 3 * up or at > r.h - 3 * up)) return;
+        if (mark == .number and (at < 3 * up or r.h - 3 * up < at)) return;
         y = r.y + at - 1;
         if (y - up < r.y) y = r.y + at + up;
     } else {
-        if (mark == .number and (at < room or at > r.w - room)) return;
+        if (mark == .number and (at < room or r.w - room < at)) return;
         x = r.x + at + 2;
-        if (x + width > r.right()) x -= width + 3;
+        if (r.right() < x + width) x -= width + 3;
     }
     c.color = text;
     try c.drawText(shown, @floatFromInt(x), @floatFromInt(y));

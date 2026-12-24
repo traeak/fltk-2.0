@@ -75,7 +75,7 @@ pub fn deinit(h: *Columns) void {
 /// Replaces all columns, also the widths that the user has chosen. Copies the labels.
 pub fn set(h: *Columns, owner: *Group, columns: []const Column, clicked: *const fn (*Widget, ?*anyopaque) void, data: ?*anyopaque) Error!void {
     const has_header = for (columns) |column| {
-        if (column.label.len > 0) break true;
+        if (0 < column.label.len) break true;
     } else false;
     const placed = try app.gpa.alloc(Placed, columns.len);
     errdefer app.gpa.free(placed);
@@ -129,14 +129,14 @@ pub fn fit(h: *Columns, column: usize, width: i32) Error!void {
 
 fn canGrow(h: *const Columns) bool {
     return for (h.list) |p| {
-        if (p.grow > 0) break true;
+        if (0 < p.grow) break true;
     } else false;
 }
 
 /// The least that all columns need.
 pub fn leastWidth(h: *const Columns) i32 {
     var sum: i32 = 0;
-    for (h.list) |p| sum += if (p.grow > 0) p.least else p.base;
+    for (h.list) |p| sum += if (0 < p.grow) p.least else p.base;
     return sum;
 }
 

@@ -37,7 +37,7 @@ pub fn at(fonts: *Fonts, font: Font, text: []const u8, start: usize) error{OutOf
     const c = it.next().?;
     const plain: Shown = .{ .code = c, .next = it.pos };
     // Hebrew to Arabic, and the letters that are used with it in Africa.
-    if (c < 0x590 or (c > 0x8ff and c != 0xfb1e)) return plain;
+    if (c < 0x590 or (0x8ff < c and c != 0xfb1e)) return plain;
     if (bidi.classOf(c) == .NSM) return .{ .code = c, .is_mark = true, .next = it.pos };
     const joining = joiningOf(c);
     if (joining != .D and joining != .R) return plain;
@@ -77,7 +77,7 @@ fn joinsLast(j: tables.Joining) bool {
 /// The letter before this place, without marks.
 fn before(text: []const u8, start: usize) ?struct { code: u21, at: usize } {
     var end = start;
-    while (end > 0) {
+    while (0 < end) {
         const from = previous(text, end);
         var it: Codepoints = .{ .bytes = text, .pos = from };
         const c = it.next().?;
@@ -95,7 +95,7 @@ fn after(text: []const u8, start: usize) ?u21 {
 
 fn previous(text: []const u8, end: usize) usize {
     var p = end - 1;
-    while (p > 0 and end - p < 4 and text[p] & 0xc0 == 0x80) p -= 1;
+    while (0 < p and end - p < 4 and text[p] & 0xc0 == 0x80) p -= 1;
     var it: Codepoints = .{ .bytes = text, .pos = p };
     _ = it.next();
     return if (it.pos == end) p else end - 1;
@@ -182,7 +182,7 @@ pub const Row = struct {
             spaces += r.cells[i].w;
         }
         // From where it is now, so that it can be done again.
-        const left = if (r.order.len > 0) r.cells[r.order[0]].x else 0;
+        const left = if (0 < r.order.len) r.cells[r.order[0]].x else 0;
         const dx = @max(0, room - (r.width - left - spaces)) - spaces - left;
         for (r.cells) |*c| c.x += dx;
         r.width += dx;
@@ -192,7 +192,7 @@ pub const Row = struct {
     pub fn xOf(r: Row, spot: Spot) f32 {
         if (r.cells.len == 0) return 0;
         const next = r.indexOf(spot.at);
-        if (next > 0 and (spot.ends or next == r.cells.len)) return r.cells[next - 1].back();
+        if (0 < next and (spot.ends or next == r.cells.len)) return r.cells[next - 1].back();
         return r.cells[next].front();
     }
 
@@ -204,7 +204,7 @@ pub const Row = struct {
 
     /// The first one that does not end before or at this byte.
     fn indexOf(r: Row, byte: usize) usize {
-        for (r.cells, 0..) |c, i| if (c.end > byte) return i;
+        for (r.cells, 0..) |c, i| if (byte < c.end) return i;
         return r.cells.len;
     }
 
@@ -234,7 +234,7 @@ pub const Row = struct {
         const x = r.xOf(spot);
         var k: usize = r.order.len;
         if (right) k = 0;
-        while (if (right) k < r.order.len else k > 0) {
+        while (if (right) k < r.order.len else 0 < k) {
             if (!right) k -= 1;
             defer if (right) {
                 k += 1;
@@ -243,7 +243,7 @@ pub const Row = struct {
             const c = r.cells[i];
             if (c.w == 0) continue;
             // The edges are sums of the same numbers, but not always in the same order.
-            if (right and c.x + c.w > x + 0.01) return if (c.isRtl()) .{ .at = c.at } else r.behind(i);
+            if (right and x + 0.01 < c.x + c.w) return if (c.isRtl()) .{ .at = c.at } else r.behind(i);
             if (!right and c.x < x - 0.01) return if (c.isRtl()) r.behind(i) else .{ .at = c.at };
         }
         return null;

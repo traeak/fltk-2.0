@@ -28,7 +28,7 @@ pub const Change = struct {
     /// Where something is now that was at this place before.
     pub fn moved(c: Change, place: usize) usize {
         if (place <= c.at) return place;
-        if (place >= c.at + c.removed) return place - c.removed + c.inserted;
+        if (c.at + c.removed <= place) return place - c.removed + c.inserted;
         return c.at;
     }
 };
@@ -98,7 +98,7 @@ pub fn listen(b: *TextBuffer, listener: Listener) Error!void {
 
 pub fn ignore(b: *TextBuffer, context: *const anyopaque) void {
     var i = b.listeners.items.len;
-    while (i > 0) {
+    while (0 < i) {
         i -= 1;
         if (b.listeners.items[i].context == context) _ = b.listeners.orderedRemove(i);
     }
@@ -116,11 +116,11 @@ pub fn text(b: *TextBuffer) []const u8 {
 
 pub fn slice(b: *TextBuffer, start: usize, end: usize) []const u8 {
     std.debug.assert(start <= end and end <= b.len());
-    if (start < b.gap_start and end > b.gap_start) {
+    if (start < b.gap_start and b.gap_start < end) {
         // To the nearer end.
         b.moveGap(if (b.gap_start - start < end - b.gap_start) start else end);
     }
-    const shift = if (start >= b.gap_start and end > start) b.gap_end - b.gap_start else 0;
+    const shift = if (b.gap_start <= start and start < end) b.gap_end - b.gap_start else 0;
     return b.data[start + shift .. end + shift];
 }
 
@@ -133,7 +133,7 @@ fn moveGap(b: *TextBuffer, to: usize) void {
     if (to == from) return;
     const size = b.gap_end - b.gap_start;
     const total = b.len();
-    if (size > 0) {
+    if (0 < size) {
         if (to < from) {
             std.mem.copyBackwards(u8, b.data[to + size .. from + size], b.data[to..from]);
         } else {
@@ -149,7 +149,7 @@ fn moveGap(b: *TextBuffer, to: usize) void {
         b.breaks_after.appendAssumeCapacity(total - at);
     }
     while (b.breaks_after.getLastOrNull()) |left| {
-        if (total - left >= to) break;
+        if (to <= total - left) break;
         _ = b.breaks_after.pop();
         b.breaks_before.appendAssumeCapacity(total - left);
     }
@@ -200,7 +200,7 @@ pub fn lineAt(b: *const TextBuffer, at: usize) usize {
 // Characters and words
 
 pub fn next(b: *TextBuffer, at: usize) usize {
-    if (at >= b.len()) return b.len();
+    if (b.len() <= at) return b.len();
     var bytes: [4]u8 = undefined;
     const n = @min(4, b.len() - at);
     for (bytes[0..n], at..) |*c, i| c.* = b.byte(i);
@@ -212,12 +212,12 @@ pub fn next(b: *TextBuffer, at: usize) usize {
 pub fn previous(b: *TextBuffer, at: usize) usize {
     if (at == 0) return 0;
     var p = at - 1;
-    while (p > 0 and at - p < 4 and b.byte(p) & 0xc0 == 0x80) p -= 1;
+    while (0 < p and at - p < 4 and b.byte(p) & 0xc0 == 0x80) p -= 1;
     return if (b.next(p) == at) p else at - 1;
 }
 
 pub fn isWord(c: u8) bool {
-    return c >= 128 or c == '_' or std.ascii.isAlphanumeric(c);
+    return 128 <= c or c == '_' or std.ascii.isAlphanumeric(c);
 }
 
 /// The end of the word at this place, or of the next one.
@@ -231,14 +231,14 @@ pub fn wordEnd(b: *const TextBuffer, at: usize) usize {
 /// The start of the word before this place.
 pub fn wordStart(b: *const TextBuffer, at: usize) usize {
     var p = at;
-    while (p > 0 and !isWord(b.byte(p - 1))) p -= 1;
-    while (p > 0 and isWord(b.byte(p - 1))) p -= 1;
+    while (0 < p and !isWord(b.byte(p - 1))) p -= 1;
+    while (0 < p and isWord(b.byte(p - 1))) p -= 1;
     return p;
 }
 
 /// The word around this place, or else the characters of the same kind.
 pub fn wordAround(b: *const TextBuffer, at: usize) [2]usize {
-    if (at >= b.len() or b.byte(at) == '\n') return .{ at, at };
+    if (b.len() <= at or b.byte(at) == '\n') return .{ at, at };
     const Kind = enum { word, space, other };
     const kindOf = struct {
         fn f(c: u8) Kind {
@@ -248,7 +248,7 @@ pub fn wordAround(b: *const TextBuffer, at: usize) [2]usize {
     const kind = kindOf(b.byte(at));
     var start = at;
     var end = at;
-    while (start > 0 and b.byte(start - 1) != '\n' and kindOf(b.byte(start - 1)) == kind) start -= 1;
+    while (0 < start and b.byte(start - 1) != '\n' and kindOf(b.byte(start - 1)) == kind) start -= 1;
     while (end < b.len() and b.byte(end) != '\n' and kindOf(b.byte(end)) == kind) end += 1;
     return .{ start, end };
 }
@@ -263,19 +263,19 @@ pub const Search = struct {
 /// that begins before "from".
 pub fn find(b: *TextBuffer, needle: []const u8, from: usize, options: Search) ?usize {
     const t = b.text();
-    if (needle.len == 0 or needle.len > t.len) return null;
+    if (needle.len == 0 or t.len < needle.len) return null;
     if (options.backwards) {
         const area = t[0..@min(t.len, from +| (needle.len - 1))];
         return if (options.match_case) std.mem.lastIndexOf(u8, area, needle) else lastIndexOfIgnoreCase(area, needle);
     }
-    if (from > t.len) return null;
+    if (t.len < from) return null;
     return if (options.match_case) std.mem.indexOfPos(u8, t, from, needle) else std.ascii.findIgnoreCasePos(t, from, needle);
 }
 
 fn lastIndexOfIgnoreCase(area: []const u8, needle: []const u8) ?usize {
-    if (needle.len > area.len) return null;
+    if (area.len < needle.len) return null;
     var i = area.len - needle.len + 1;
-    while (i > 0) {
+    while (0 < i) {
         i -= 1;
         if (std.ascii.eqlIgnoreCase(area[i..][0..needle.len], needle)) return i;
     }
@@ -315,7 +315,7 @@ fn replaceBytes(b: *TextBuffer, start: usize, end: usize, new: []const u8) Error
     try b.breaks_before.ensureTotalCapacity(b.gpa, most);
     try b.breaks_after.ensureTotalCapacity(b.gpa, most);
     const removed = end - start;
-    if (new.len > b.gap_end - b.gap_start + removed) try b.enlarge(b.len() - removed + new.len);
+    if (b.gap_end - b.gap_start + removed < new.len) try b.enlarge(b.len() - removed + new.len);
 
     b.moveGap(end);
     var lines_removed: usize = 0;
@@ -357,7 +357,7 @@ fn dropSteps(b: *TextBuffer, from: usize) void {
     for (b.steps.items[from..]) |*s| s.deinit(b.gpa);
     b.steps.shrinkRetainingCapacity(from);
     b.done = @min(b.done, from);
-    if (b.saved) |s| if (s > from) {
+    if (b.saved) |s| if (from < s) {
         b.saved = null;
     };
     b.joins = false;
@@ -367,7 +367,7 @@ fn dropSteps(b: *TextBuffer, from: usize) void {
 fn remember(b: *TextBuffer, start: usize, end: usize, new: []const u8) Error!void {
     const old = b.slice(start, end);
     if (b.done < b.steps.items.len) b.dropSteps(b.done);
-    if (b.joins and b.done > 0 and b.saved != b.done) {
+    if (b.joins and 0 < b.done and b.saved != b.done) {
         const s = &b.steps.items[b.done - 1];
         const typing = old.len == 0 and start == s.at + s.inserted.items.len and std.mem.indexOfScalar(u8, new, '\n') == null;
         if (typing) return s.inserted.appendSlice(b.gpa, new);

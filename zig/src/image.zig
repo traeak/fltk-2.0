@@ -30,7 +30,7 @@ pub const Size = struct {
 
     /// A small file can claim to be huge.
     pub fn isTooLarge(s: Size) bool {
-        return @as(u64, s.width) * s.height > most_pixels;
+        return most_pixels < @as(u64, s.width) * s.height;
     }
 };
 
@@ -83,7 +83,7 @@ fn expectLike(comptime name: []const u8, comptime reference: []const u8, toleran
         // The color of what is transparent does not matter.
         if (wanted.rgba[i | 3] == 0 and i % 4 != 3) continue;
         const difference = @abs(@as(i32, a) - b);
-        if (difference > tolerance) {
+        if (tolerance < difference) {
             std.debug.print("{s}: {d} instead of {d} at {d}, {d}\n", .{ name, a, b, i / 4 % got.width, i / 4 / got.width });
             return error.TestUnexpectedResult;
         }
@@ -131,7 +131,7 @@ test "GIF pictures that move" {
     for (0..2) |_| {
         for ([_]u16{ 5, 0, 7, 3, 300, 2 }, 0..) |delay, i| {
             errdefer std.debug.print("frame {d}\n", .{i});
-            if (i > 0) try testing.expect(try frames.next());
+            if (0 < i) try testing.expect(try frames.next());
             try testing.expectEqual(i, frames.index);
             try testing.expectEqual(delay, frames.delay);
             for (0..size / 4) |n| {
@@ -193,8 +193,8 @@ test "photos are turned as the camera says" {
         const got = try decode(gpa, file);
         defer got.deinit(gpa);
         try testing.expectEqual(Size{ .width = got.width, .height = got.height }, sizeOf(file).?);
-        const is_known = v >= 1 and v <= 8;
-        try testing.expectEqual(if (is_known and v >= 5) h else w, got.width);
+        const is_known = 1 <= v and v <= 8;
+        try testing.expectEqual(if (is_known and 5 <= v) h else w, got.width);
         for (places[if (is_known) v - 1 else 0], [_]u32{ 3, 5 * w }) |to, from|
             try testing.expectEqualSlices(u8, upright.rgba[4 * from ..][0..4], got.rgba[4 * (to[1] * got.width + to[0]) ..][0..4]);
     };
@@ -213,7 +213,7 @@ test "damaged pictures" {
             const part = if (round % 2 == 0) copy else copy[0..random.uintAtMost(usize, copy.len)];
             // Not one that has become huge, as that takes long.
             const size = sizeOf(part) orelse continue;
-            if (@as(u64, size.width) * size.height > 1 << 20) continue;
+            if (1 << 20 < @as(u64, size.width) * size.height) continue;
             const image = decode(gpa, part) catch continue;
             try testing.expectEqual(@as(usize, image.width) * image.height * 4, image.rgba.len);
             image.deinit(gpa);

@@ -98,7 +98,7 @@ pub fn main(process: std.process.Init) !void {
     const window: *fltk.Window = try .create(0, 0, "editor");
     defer window.destroy();
     const args = try process.minimal.args.toSlice(process.arena.allocator());
-    if (args.len > 1 and !std.mem.eql(u8, args[1], "--png")) try buffer.load(args[1]) else try buffer.setText(sample);
+    if (1 < args.len and !std.mem.eql(u8, args[1], "--png")) try buffer.load(args[1]) else try buffer.setText(sample);
     buffer.tab_width = 4;
 
     const tiles: *fltk.TiledGroup = try .create(&window.group, .{});

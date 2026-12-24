@@ -32,12 +32,12 @@ const Glyf = struct { data: []const u8, loca: []const u8, long_loca: bool, count
 
 pub fn int(comptime T: type, data: []const u8, offset: usize) Error!T {
     const size = @sizeOf(T);
-    if (offset > data.len or data.len - offset < size) return error.InvalidFont;
+    if (data.len < offset or data.len - offset < size) return error.InvalidFont;
     return std.mem.readInt(T, data[offset..][0..size], .big);
 }
 
 pub fn slice(data: []const u8, offset: usize, len: usize) Error![]const u8 {
-    if (offset > data.len or data.len - offset < len) return error.InvalidFont;
+    if (data.len < offset or data.len - offset < len) return error.InvalidFont;
     return data[offset..][0..len];
 }
 
@@ -96,7 +96,7 @@ pub fn pickCmap(cmap: []const u8) Error![]const u8 {
         const encoding = try int(u16, cmap, 6 + 8 * i);
         if (platform != 0 and !(platform == 3 and (encoding == 1 or encoding == 10))) continue;
         const offset = try int(u32, cmap, 8 + 8 * i);
-        if (offset > cmap.len) return error.InvalidFont;
+        if (cmap.len < offset) return error.InvalidFont;
         switch (try int(u16, cmap, offset)) {
             12 => return cmap[offset..],
             4 => best = cmap[offset..],
@@ -137,8 +137,8 @@ pub fn coverage(gpa: std.mem.Allocator, cmap: []const u8) (Error || error{OutOfM
 }
 
 fn addRange(gpa: std.mem.Allocator, list: *std.ArrayList(Range), first: u32, last: u32) (Error || error{OutOfMemory})!void {
-    if (first > last or last > 0x10ffff) return;
-    if (list.items.len > 0) {
+    if (last < first or 0x10ffff < last) return;
+    if (0 < list.items.len) {
         const old = &list.items[list.items.len - 1];
         // Or else it could not be searched.
         if (first <= old.last) return error.InvalidFont;
@@ -165,7 +165,7 @@ fn lookup(f: *const TrueType, c: u21) Error!u32 {
             const first = try int(u32, f.cmap, group);
             if (c < first) {
                 hi = mid;
-            } else if (c > try int(u32, f.cmap, group + 4)) {
+            } else if (try int(u32, f.cmap, group + 4) < c) {
                 lo = mid + 1;
             } else {
                 return (try int(u32, f.cmap, group + 8)) +% (c - first);
@@ -173,11 +173,11 @@ fn lookup(f: *const TrueType, c: u21) Error!u32 {
         }
         return 0;
     }
-    if (c > 0xffff) return 0;
+    if (0xffff < c) return 0;
     const seg2 = try int(u16, f.cmap, 6);
     var i: usize = 0;
     while (i < seg2) : (i += 2) {
-        if (c > try int(u16, f.cmap, 14 + i)) continue;
+        if (try int(u16, f.cmap, 14 + i) < c) continue;
         const start = try int(u16, f.cmap, 16 + seg2 + i);
         if (c < start) return 0;
         const delta = try int(u16, f.cmap, 16 + 2 * @as(usize, seg2) + i);
@@ -239,7 +239,7 @@ pub fn advance(f: *const TrueType, glyph: u32) f32 {
 }
 
 fn glyphData(f: *const Glyf, glyph: u32) Error![]const u8 {
-    if (glyph >= f.count) return error.InvalidFont;
+    if (f.count <= glyph) return error.InvalidFont;
     const g: usize = glyph;
     const start: usize, const end: usize = if (f.long_loca)
         .{ try int(u32, f.loca, 4 * g), try int(u32, f.loca, 4 * g + 4) }
@@ -302,7 +302,7 @@ pub fn draw(f: *const TrueType, glyph: u32, t: Transform, out: *Raster) Error!vo
 }
 
 fn drawNested(f: *const Glyf, glyph: u32, t: Transform, out: *Raster, depth: u32) Error!void {
-    if (depth > 5) return error.InvalidFont;
+    if (5 < depth) return error.InvalidFont;
     const g = try glyphData(f, glyph);
     if (g.len == 0) return;
     const contours = try int(i16, g, 0);
@@ -334,7 +334,7 @@ fn drawNested(f: *const Glyf, glyph: u32, t: Transform, out: *Raster, depth: u32
     var done: usize = 0;
     for (0..count) |c| {
         const end = @as(usize, try int(u16, g, 10 + 2 * c)) + 1;
-        if (end < done or end > points) return error.InvalidFont;
+        if (end < done or points < end) return error.InvalidFont;
         try drawContour(&reader, end - done, t, out);
         done = end;
     }
@@ -358,7 +358,7 @@ const PointReader = struct {
     const OutlinePoint = struct { p: Raster.Point, on: bool };
 
     fn next(r: *PointReader) Error!OutlinePoint {
-        if (r.repeat > 0) {
+        if (0 < r.repeat) {
             r.repeat -= 1;
         } else {
             r.flag = try int(u8, r.g, r.flag_at);

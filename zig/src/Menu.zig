@@ -135,7 +135,7 @@ pub fn current(m: *const Menu) ?*Widget {
     var g = &m.group;
     var found: ?*Widget = null;
     while (g.focus_index) |i| {
-        if (i >= g.children.items.len) break;
+        if (g.children.items.len <= i) break;
         found = g.children.items[i];
         g = found.?.asGroup() orelse break;
     }
@@ -246,10 +246,10 @@ pub fn barItem(m: *const Menu, index: usize) Rectangle {
 
 pub fn barItemAt(m: *const Menu, x: i32, y: i32) ?usize {
     const rect = m.group.widget.rect;
-    if (y < 0 or y >= rect.h) return null;
+    if (y < 0 or rect.h <= y) return null;
     for (0..m.group.children.items.len) |i| {
         const r = m.barItem(i);
-        if (x >= r.x and x < r.right()) return i;
+        if (r.x <= x and x < r.right()) return i;
     }
     return null;
 }
@@ -430,7 +430,7 @@ fn handleChoice(m: *Menu, e: Event) bool {
                 while (true) {
                     if (key == .up and i == 0) return true;
                     if (key == .up) i -= 1 else i +%= 1;
-                    if (i >= all.len) return true;
+                    if (all.len <= i) return true;
                     if (all[i].takesEvents() and all[i].asGroup() == null) break;
                 }
                 m.setValue(i);

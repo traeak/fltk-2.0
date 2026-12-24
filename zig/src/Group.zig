@@ -156,7 +156,7 @@ pub fn measureWidget(w: *const Widget) Error!Widget.Size {
 
 /// Destroys all children.
 pub fn clear(g: *Group) void {
-    while (g.children.items.len > 0) g.children.items[g.children.items.len - 1].destroy();
+    while (0 < g.children.items.len) g.children.items[g.children.items.len - 1].destroy();
 }
 
 // Children
@@ -175,7 +175,7 @@ pub fn insert(g: *Group, w: *Widget, index: usize) Error!void {
     }
     // The index may have been set before there was a child for it.
     if (g.focus_index) |*i| {
-        if (i.* >= at and i.* < g.children.items.len) i.* += 1;
+        if (at <= i.* and i.* < g.children.items.len) i.* += 1;
     }
     g.children.insertAssumeCapacity(at, w);
     w.parent = g;
@@ -201,7 +201,7 @@ pub fn remove(g: *Group, w: *Widget) void {
     w.parent = null;
     if (g.kept_layout) |*k| k.forget(w);
     if (g.focus_index) |f| {
-        if (f == i) g.focus_index = null else if (f > i) g.focus_index = f - 1;
+        if (f == i) g.focus_index = null else if (i < f) g.focus_index = f - 1;
     }
     switch (g.resizable) {
         .child => |c| if (c == w) {
@@ -253,7 +253,7 @@ const Axis = struct {
     change: i32,
 
     fn move(a: Axis, v: i32) i32 {
-        if (v >= a.end) return v + a.change;
+        if (a.end <= v) return v + a.change;
         if (v <= a.start) return v;
         return v + @as(i32, @intCast(@divTrunc(@as(i64, a.change) * (v - a.start), a.end - a.start)));
     }
@@ -261,7 +261,7 @@ const Axis = struct {
 
 /// For layout(), before growth().
 pub fn noteSize(g: *Group, why: Widget.LayoutDamage) void {
-    if (g.original.items.len > 0) return;
+    if (0 < g.original.items.len) return;
     // Until something is remembered, a dimension that did not change is the
     // one that the children were made for.
     if (!why.w) g.original_size.w = g.widget.rect.w;
@@ -423,9 +423,9 @@ pub fn handleWidget(w: *Widget, e: Event) bool {
         .push, .enter, .move, .mouse_wheel, .dnd_drag => {
             // The last one is on top.
             var i = all.len;
-            while (i > 0) {
+            while (0 < i) {
                 i -= 1;
-                if (i >= g.children.items.len) continue;
+                if (g.children.items.len <= i) continue;
                 const child = g.children.items[i];
                 if (child.rect.contains(app.current.x, app.current.y) and child.send(e)) return true;
             }
@@ -458,7 +458,7 @@ fn handleFocus(g: *Group) bool {
         .right, .down => for (all) |child| if (tryFocus(child)) return true,
         .left, .up => {
             var i = all.len;
-            while (i > 0) : (i -= 1) if (tryFocus(all[i - 1])) return true;
+            while (0 < i) : (i -= 1) if (tryFocus(all[i - 1])) return true;
         },
         else => {
             if (g.focus_index) |i| if (all[i].takeFocus()) return true;
@@ -496,7 +496,7 @@ fn navigate(g: *Group) bool {
             // Only to widgets in the same column.
             const a = all[i].rect;
             const b = all[previous].rect;
-            if (a.x >= b.right() or a.right() <= b.x) continue;
+            if (b.right() <= a.x or a.right() <= b.x) continue;
         }
         if (tryFocus(all[i])) return true;
     }

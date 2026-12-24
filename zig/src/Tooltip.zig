@@ -45,10 +45,10 @@ var recent: bool = false;
 /// The mouse is in this area of the widget, which has this hint. If it is
 /// empty the hint of the widget or of what it is in appears instead.
 pub fn enter(w: *Widget, area: Rectangle, hint: []const u8) void {
-    if (hint.len > 0) return start(.{ .widget = w, .area = area }, hint);
+    if (0 < hint.len) return start(.{ .widget = w, .area = area }, hint);
     var from: ?*Widget = w;
     while (from) |v| : (from = v.parentWidget()) {
-        if (v.tooltip.len > 0) return start(.{ .widget = w, .area = .sized(w.rect.w, w.rect.h) }, v.tooltip);
+        if (0 < v.tooltip.len) return start(.{ .widget = w, .area = .sized(w.rect.w, w.rect.h) }, v.tooltip);
     }
     exit();
 }
@@ -162,8 +162,8 @@ fn place(t: Target, size: Widget.Size) Rectangle {
     var y = mouse_y + 16;
     if (area.h < 30) {
         y = @max(y, area.bottom());
-        if (y + size.h > screen.bottom()) y = area.y - size.h;
-    } else if (y + size.h > screen.bottom()) y = mouse_y - size.h;
+        if (screen.bottom() < y + size.h) y = area.y - size.h;
+    } else if (screen.bottom() < y + size.h) y = mouse_y - size.h;
     const x = @max(screen.x, @min(mouse_x, screen.right() - size.w));
     return .init(x, @max(screen.y, y), size.w, size.h);
 }

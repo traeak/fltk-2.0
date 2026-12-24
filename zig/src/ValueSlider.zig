@@ -93,7 +93,7 @@ pub fn setValue(v: *ValueSlider, to: f64) Error!void {
 
 pub fn setRange(v: *ValueSlider, minimum: f64, maximum: f64, step: f64) Error!void {
     v.slider.setRange(minimum, maximum, step);
-    v.input.accepts = if (step >= 1 and step == @floor(step)) .integer else .number;
+    v.input.accepts = if (1 <= step and step == @floor(step)) .integer else .number;
     try ValueInput.showIn(&v.slider.number, v.input);
 }
 

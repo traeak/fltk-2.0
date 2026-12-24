@@ -72,7 +72,7 @@ for c in [*range(0xfb50, 0xfe00), *range(0xfe70, 0xfefd)]:
     d = unicodedata.decomposition(chr(c)).split()
     if not d or d[0] not in kinds: continue
     k, base = kinds.index(d[0]), [int(x, 16) for x in d[1:]]
-    if len(base) == 1 and base[0] > 0x20: forms.setdefault(base[0], [0] * 4)[k] = c
+    if len(base) == 1 and 0x20 < base[0]: forms.setdefault(base[0], [0] * 4)[k] = c
     if len(base) == 2 and base[0] == 0x644 and base[1] in (0x622, 0x623, 0x625, 0x627): lam.setdefault(base[1], [0] * 2)[k] = c
 table('forms', 'Forms', [f'.{{ {c:#x}, .{{ {", ".join(hex(x) for x in f)} }} }}' for c, f in sorted(forms.items())])
 table('lam_alef', 'LamAlef', [f'.{{ {c:#x}, .{{ {", ".join(hex(x) for x in f)} }} }}' for c, f in sorted(lam.items())])
@@ -87,7 +87,7 @@ for c in range(0x590, 0xe00):
     # Some are never put together.
     if unicodedata.normalize('NFC', chr(a) + chr(b)) == chr(c): pairs.append((a, b, c))
     # These are letters of their own.
-    if c >= 0x900 and c not in (0x931, 0x9dc, 0x9dd, 0x9df, 0xb94):
+    if 0x900 <= c and c not in (0x931, 0x9dc, 0x9dd, 0x9df, 0xb94):
         all = [ord(x) for x in unicodedata.normalize('NFD', chr(c))]
         parts.append((c, all + [0] * (3 - len(all))))
 table('compositions', 'Composition', [f'.{{ {a:#x}, {b:#x}, {c:#x} }}' for a, b, c in sorted(pairs)])
@@ -125,7 +125,7 @@ for c in range(0x900, 0xd80):
         elif side == 'POST_C':
             side = right[block]
             if block == 6: side = 'BEFORE_SUB' if c <= 0xc42 else 'AFTER_SUB'
-            if block == 7: side = 'BEFORE_SUB' if c < 0xcc3 or c > 0xcd6 else 'AFTER_SUB'
+            if block == 7: side = 'BEFORE_SUB' if c < 0xcc3 or 0xcd6 < c else 'AFTER_SUB'
         elif side == 'ABOVE_C': side = top[block]
         elif side == 'BELOW_C': side = bottom[block]
     elif category in ('SM', 'A', 'Symbol'): side = 'SMVD'

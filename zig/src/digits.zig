@@ -27,10 +27,10 @@ const Text = std.ArrayList(u8);
 const Error = error{OutOfMemory};
 
 fn isDigit(t: *const Text, i: isize) bool {
-    return i >= 0 and i < t.items.len and std.ascii.isDigit(t.items[@intCast(i)]);
+    return 0 <= i and i < t.items.len and std.ascii.isDigit(t.items[@intCast(i)]);
 }
 fn is(t: *const Text, i: isize, c: u8) bool {
-    return i >= 0 and i < t.items.len and t.items[@intCast(i)] == c;
+    return 0 <= i and i < t.items.len and t.items[@intCast(i)] == c;
 }
 
 /// Adds one to the digit at this place, or takes one away, and carries over to
@@ -97,7 +97,7 @@ pub fn step(gpa: std.mem.Allocator, t: *Text, place: usize, up: bool, may_have_p
 /// Away from zero. Returns by how much the text became longer.
 fn add(gpa: std.mem.Allocator, t: *Text, first: isize, q: isize) Error!isize {
     var p = q;
-    while (p >= first) : (p -= 1) {
+    while (first <= p) : (p -= 1) {
         const c = &t.items[@intCast(p)];
         if (c.* == '.') continue;
         if (c.* < '9') {
@@ -144,7 +144,7 @@ test "a digit changes the value by what it stands for" {
         const after = random.uintAtMost(usize, 3);
         if (random.boolean()) try t.append(gpa, '-');
         for (0..random.intRangeAtMost(usize, 1, 5)) |_| try t.append(gpa, "00123456789"[random.uintLessThan(usize, 11)]);
-        if (after > 0) try t.append(gpa, '.');
+        if (0 < after) try t.append(gpa, '.');
         for (0..after) |_| try t.append(gpa, "0099123"[random.uintLessThan(usize, 7)]);
         var place = random.uintLessThan(usize, t.items.len);
         if (t.items[place] == '-') place += 1;

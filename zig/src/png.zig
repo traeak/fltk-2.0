@@ -32,7 +32,7 @@ pub fn decode(gpa: std.mem.Allocator, data: []const u8) Error!Image {
     while (true) {
         if (data.len - pos < 12) return error.InvalidPng;
         const len = std.mem.readInt(u32, data[pos..][0..4], .big);
-        if (len > data.len - pos - 12) return error.InvalidPng;
+        if (data.len - pos - 12 < len) return error.InvalidPng;
         const tag = data[pos + 4 ..][0..4];
         const body = data[pos + 8 ..][0..len];
         pos += 12 + @as(usize, len);
@@ -44,7 +44,7 @@ pub fn decode(gpa: std.mem.Allocator, data: []const u8) Error!Image {
             kind = body[9];
             if (width == 0 or height == 0) return error.InvalidPng;
             const size: pictures.Size = .{ .width = width, .height = height };
-            if (size.isTooLarge() or body[12] > 1) return error.UnsupportedPng;
+            if (size.isTooLarge() or 1 < body[12]) return error.UnsupportedPng;
             interlaced = body[12] == 1;
         } else if (std.mem.eql(u8, tag, "PLTE")) {
             palette = body;
@@ -85,7 +85,7 @@ pub fn decode(gpa: std.mem.Allocator, data: []const u8) Error!Image {
 
     // The one color that is transparent in images without alpha or a palette.
     var clear: ?[3]u16 = null;
-    if (kind != 3 and channels % 2 == 1 and transparency.len >= 2 * channels) {
+    if (kind != 3 and channels % 2 == 1 and 2 * channels <= transparency.len) {
         clear = @splat(0);
         for (clear.?[0..channels], 0..) |*v, i| v.* = std.mem.readInt(u16, transparency[2 * i ..][0..2], .big);
     }
@@ -110,7 +110,7 @@ pub fn decode(gpa: std.mem.Allocator, data: []const u8) Error!Image {
                 for (s[0..channels], column * channels..) |*v, i| v.* = sample(row, i, depth);
                 if (kind == 3) {
                     const i: usize = s[0];
-                    if (3 * i + 3 > palette.len) return error.InvalidPng;
+                    if (palette.len < 3 * i + 3) return error.InvalidPng;
                     out.* = palette[3 * i ..][0..3].* ++ [1]u8{if (i < transparency.len) transparency[i] else 255};
                     continue;
                 }
@@ -189,9 +189,9 @@ fn unfilter(raw: []u8, stride: usize, bpp: usize) Error!void {
     while (at < raw.len) : (at += stride + 1) {
         const row = raw[at + 1 ..][0..stride];
         for (row, 0..) |*v, i| {
-            const left: u8 = if (i >= bpp) row[i - bpp] else 0;
+            const left: u8 = if (bpp <= i) row[i - bpp] else 0;
             const up: u8 = if (previous) |p| p[i] else 0;
-            const corner: u8 = if (previous != null and i >= bpp) previous.?[i - bpp] else 0;
+            const corner: u8 = if (previous != null and bpp <= i) previous.?[i - bpp] else 0;
             v.* +%= switch (raw[at]) {
                 0 => 0,
                 1 => left,

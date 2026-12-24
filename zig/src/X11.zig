@@ -439,7 +439,7 @@ fn setIcon(context: *anyopaque, handle: platform.Handle, icon: *const @import("i
     const b = from(context);
     const count = @as(usize, icon.width) * icon.height;
     // More than the server takes in one request would end in an error.
-    if (count > 512 * 512 or 4 * (count + 32) > 4 * @max(x.XMaxRequestSize(b.display), x.XExtendedMaxRequestSize(b.display))) return;
+    if (512 * 512 < count or 4 * @max(x.XMaxRequestSize(b.display), x.XExtendedMaxRequestSize(b.display)) < 4 * (count + 32)) return;
     const data = try b.gpa.alloc(c_ulong, count + 2);
     defer b.gpa.free(data);
     data[0] = icon.width;
@@ -560,10 +560,10 @@ fn writeLimits(b: *X11, id: x.Id, given: platform.SizeLimits, positioned: bool) 
         .min_height = @max(1, limits.min_h),
     };
     if (positioned) hints.flags |= x.USPosition;
-    if (limits.max_w > 0 or limits.max_h > 0) {
+    if (0 < limits.max_w or 0 < limits.max_h) {
         hints.flags |= x.PMaxSize;
-        hints.max_width = if (limits.max_w > 0) limits.max_w else 32767;
-        hints.max_height = if (limits.max_h > 0) limits.max_h else 32767;
+        hints.max_width = if (0 < limits.max_w) limits.max_w else 32767;
+        hints.max_height = if (0 < limits.max_h) limits.max_h else 32767;
     }
     x.XSetWMNormalHints(b.display, id, &hints);
 }
@@ -622,14 +622,14 @@ fn wait(context: *anyopaque, timeout_ns: ?u64) Error!void {
     const limit = if (until_pause) |p| @min(p, timeout_ns orelse p) else timeout_ns;
     var ms: i32 = if (limit) |ns| std.math.lossyCast(i32, (ns +| 999_999) / 1_000_000) else -1;
     // This also flushes the requests made so far.
-    if (x.XPending(b.display) > 0) ms = 0;
+    if (0 < x.XPending(b.display)) ms = 0;
     _ = std.posix.poll(fds, ms) catch return error.BackendFailed;
     var buffer: [64]u8 = undefined;
-    if (fds[1].revents != 0) while (std.c.read(b.pipe[0], &buffer, buffer.len) > 0) {};
+    if (fds[1].revents != 0) while (0 < std.c.read(b.pipe[0], &buffer, buffer.len)) {};
     app.filesReady(fds[2..]);
     // Not those that arrive meanwhile, so that drawing gets its turn.
     var left = x.XPending(b.display);
-    while (left > 0) : (left -= 1) {
+    while (0 < left) : (left -= 1) {
         // A menu or dialog has its own loop, which may have handled them.
         if (x.XEventsQueued(b.display, x.QueuedAlready) == 0) break;
         var e: x.Event = undefined;
@@ -910,7 +910,7 @@ fn sendSpots(b: *X11) ?u64 {
         const pause = 100 * std.time.ns_per_ms;
         const passed = app.now() - b.last_key;
         if (passed < pause) return @intCast(pause - @max(passed, 0));
-        if (x.XPending(b.display) > 0) return 0;
+        if (0 < x.XPending(b.display)) return 0;
         s.spot_changed = false;
         const list = x.XVaCreateNestedList(0, "spotLocation", &s.spot, end_of_list) orelse return null;
         defer _ = x.XFree(list);
@@ -1023,7 +1023,7 @@ fn dispatch(b: *X11, e: *x.Event) void {
                 4...7 => |n| {
                     if (!down) return;
                     const step: f32 = if (n % 2 == 0) -1 else 1;
-                    break :press .{ .wheel = .{ .at = p, .dx = if (n > 5) step else 0, .dy = if (n < 6) step else 0 } };
+                    break :press .{ .wheel = .{ .at = p, .dx = if (5 < n) step else 0, .dy = if (n < 6) step else 0 } };
                 },
                 8 => .back,
                 9 => .forward,
@@ -1094,7 +1094,7 @@ fn dispatchClipboard(b: *X11, e: *x.Event) void {
 
 fn receivePaste(b: *X11, piece: bool) void {
     const done = b.receive(&b.pasting, b.atoms._FLTK_PASTE, piece) catch |err| return app.fail(err);
-    if (done and b.pasting.bytes.items.len > 0) app.pasted(b.pasting.bytes.items);
+    if (done and 0 < b.pasting.bytes.items.len) app.pasted(b.pasting.bytes.items);
 }
 
 fn receiveDrop(b: *X11, piece: bool) void {
@@ -1139,7 +1139,7 @@ fn receive(b: *X11, t: *Transfer, property: x.Atom, piece: bool) error{OutOfMemo
             try t.bytes.appendSlice(b.gpa, utf8[0..n]);
         }
     } else try t.bytes.appendSlice(b.gpa, bytes);
-    if (piece and bytes.len > 0) return false;
+    if (piece and 0 < bytes.len) return false;
     t.in_pieces = false;
     return true;
 }
@@ -1154,7 +1154,7 @@ fn answerRequest(b: *X11, r: *const x.SelectionRequestEvent) void {
     const plain = b.atoms.@"text/plain;charset=utf-8";
     const is_utf8 = r.target == b.atoms.UTF8_STRING or r.target == plain or r.target == b.atoms.@"text/plain";
     const is_ascii = for (text) |c| {
-        if (c >= 128) break false;
+        if (128 <= c) break false;
     } else true;
     var given = true;
     if (r.target == b.atoms.TARGETS) {
@@ -1258,13 +1258,13 @@ fn windowBelow(b: *X11, px: i32, py: i32) union(enum) { own: *Window, other: x.I
         if (x.XTranslateCoordinates(b.display, b.root, id, px, py, &cx, &cy, &child) == 0 or child == 0) return .{ .other = 0 };
         id = child;
         if (b.find(id)) |s| return if (s.kind == .normal) .{ .own = s.window } else .{ .other = 0 };
-        if (b.versionOf(id) > 0) return .{ .other = id };
+        if (0 < b.versionOf(id)) return .{ .other = id };
     }
 }
 
 fn versionOf(b: *X11, id: x.Id) x.Atom {
     var found: [1]x.Atom = .{0};
-    return if (b.readAtoms(id, b.atoms.XdndAware, &found).len > 0) found[0] else 0;
+    return if (0 < b.readAtoms(id, b.atoms.XdndAware, &found).len) found[0] else 0;
 }
 
 fn readAtoms(b: *X11, id: x.Id, property: x.Atom, buffer: []x.Atom) []x.Atom {
@@ -1546,7 +1546,7 @@ fn monitorAt(b: *X11, px: i32, py: i32) ?Rectangle {
         if (r.isEmpty()) continue;
         const dx: i64 = @max(r.x - px, px - (r.right() - 1), 0);
         const dy: i64 = @max(r.y - py, py - (r.bottom() - 1), 0);
-        if (dx * dx + dy * dy >= least) continue;
+        if (least <= dx * dx + dy * dy) continue;
         least = dx * dx + dy * dy;
         best = r;
     }
@@ -1593,7 +1593,7 @@ fn dispatchKey(b: *X11, shown: Shown, e: *x.KeyEvent) void {
     }
     // What comes from an input method, dead keys or the compose key belongs to no key.
     if (code == 0) {
-        if (text.len > 0) app.dispatch(window, .{ .text = text });
+        if (0 < text.len) app.dispatch(window, .{ .text = text });
         return;
     }
 
@@ -1604,7 +1604,7 @@ fn dispatchKey(b: *X11, shown: Shown, e: *x.KeyEvent) void {
 
     // The key without shift, so that shortcuts work the same everywhere.
     var key = x.XkbKeycodeToKeysym(b.display, code, 0, 0);
-    if (key >= 0xff95 and key <= 0xff9f) {
+    if (0xff95 <= key and key <= 0xff9f) {
         // The keypad gives digits or moves the cursor, depending on num lock.
         const cursor = [_]event.Key{ .home, .left, .up, .right, .down, .page_up, .page_down, .end, .clear, .insert, .delete };
         if (typed != key) key = typed else {

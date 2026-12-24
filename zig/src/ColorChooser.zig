@@ -341,7 +341,7 @@ const Part = struct {
             if (!k.setColor(if (i == 0 and k.allows_none) null else cells[i])) return true;
             // There is nothing to wait for.
             if (g.when.changed or g.when.release) g.doCallback();
-        } else if (i > 0) if (k.color()) |c| {
+        } else if (0 < i) if (k.color()) |c| {
             cells[i] = c;
             w.redraw();
         };

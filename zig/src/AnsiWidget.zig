@@ -308,13 +308,13 @@ fn put(a: *AnsiWidget, c: *Canvas, byte: u8) Error!void {
         },
     }
     // Shows a character that breaks off as it is.
-    if (a.partial_len > 0 and byte & 0xc0 != 0x80) {
+    if (0 < a.partial_len and byte & 0xc0 != 0x80) {
         const rest = a.partial;
         const n = a.partial_len;
         a.partial_len = 0;
         for (rest[0..n]) |b| try a.show(c, b);
     }
-    if (byte >= 0x80) {
+    if (0x80 <= byte) {
         a.partial[a.partial_len] = byte;
         a.partial_len += 1;
         const wanted = std.unicode.utf8ByteSequenceLength(a.partial[0]) catch 1;
@@ -350,7 +350,7 @@ fn show(a: *AnsiWidget, c: *Canvas, code: u21) Error!void {
     c.size = a.textSize();
     const size = try a.area();
     const wide = try app.fonts.advance(c.font, c.size, code);
-    if (a.x + wide > @as(f32, @floatFromInt(size.w - margin)) and a.x > margin) try a.newLine();
+    if (@as(f32, @floatFromInt(size.w - margin)) < a.x + wide and margin < a.x) try a.newLine();
     const height = try a.lineHeight();
     a.tallest = @max(a.tallest, height);
     if (a.returned) {
@@ -499,7 +499,7 @@ fn byteOf(n: u16) u8 {
 /// One of the 256 colors that terminals have.
 fn indexed(n: u16) Color {
     if (n < 16) return palette[n];
-    if (n >= 232) {
+    if (232 <= n) {
         const gray = byteOf(8 + (@min(n, 255) - 232) * 10);
         return .rgb(gray, gray, gray);
     }

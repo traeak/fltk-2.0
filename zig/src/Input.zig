@@ -200,7 +200,7 @@ fn exchange(i: *Input, a: usize, b: usize, new: []const u8) Error!usize {
     if (u.is_redo) u.at = null;
     u.is_redo = false;
     const old = i.buffer.items[start..end];
-    if (n > 0) {
+    if (0 < n) {
         if (u.at == start) {
             u.removed.appendSliceAssumeCapacity(old);
         } else if (u.at == end and u.inserted == 0) {
@@ -214,7 +214,7 @@ fn exchange(i: *Input, a: usize, b: usize, new: []const u8) Error!usize {
         }
         u.at = start;
     }
-    if (new.len > 0 and u.at != start) {
+    if (0 < new.len and u.at != start) {
         u.removed.clearRetainingCapacity();
         u.inserted = 0;
     }
@@ -268,7 +268,7 @@ fn changed(i: *Input, cursor: usize) void {
     i.select(cursor, cursor);
     // Beside what was typed, also where the direction changes.
     const start, const end = i.paragraphAt(i.cursor);
-    if (i.kind != .secret and i.cursor > start and shape.isNeeded(i.buffer.items[start..end])) i.at_line_end = true;
+    if (i.kind != .secret and start < i.cursor and shape.isNeeded(i.buffer.items[start..end])) i.at_line_end = true;
     i.tell();
 }
 
@@ -287,8 +287,8 @@ pub fn changeDigit(i: *Input, by: i32) Error!void {
     defer new.deinit(app.gpa);
     try new.appendSlice(app.gpa, i.text());
     // The digit is selected afterwards.
-    var at = if (i.mark > i.cursor) i.mark - 1 else if (i.mark < i.cursor) i.cursor - 1 else i.cursor;
-    for (0..@abs(by)) |_| at = try digits.step(app.gpa, &new, at, by > 0, i.accepts != .integer) orelse return;
+    var at = if (i.cursor < i.mark) i.mark - 1 else if (i.mark < i.cursor) i.cursor - 1 else i.cursor;
+    for (0..@abs(by)) |_| at = try digits.step(app.gpa, &new, at, 0 < by, i.accepts != .integer) orelse return;
     const old = i.text();
     // Only what is different, for undo.
     const start = std.mem.indexOfDiff(u8, old, new.items) orelse return i.select(at, at + 1);
@@ -324,12 +324,12 @@ fn next(i: *const Input, at: usize) usize {
 fn previous(i: *const Input, at: usize) usize {
     if (at == 0) return 0;
     var p = at - 1;
-    while (p > 0 and at - p < 4 and i.buffer.items[p] & 0xc0 == 0x80) p -= 1;
+    while (0 < p and at - p < 4 and i.buffer.items[p] & 0xc0 == 0x80) p -= 1;
     return if (i.next(p) == at) p else at - 1;
 }
 
 fn isWord(c: u8) bool {
-    return c >= 128 or std.ascii.isAlphanumeric(c) or std.mem.indexOfScalar(u8, "#%&-/@\\_~", c) != null;
+    return 128 <= c or std.ascii.isAlphanumeric(c) or std.mem.indexOfScalar(u8, "#%&-/@\\_~", c) != null;
 }
 
 pub fn wordEnd(i: *const Input, from_index: usize) usize {
@@ -345,8 +345,8 @@ pub fn wordStart(i: *const Input, from_index: usize) usize {
     const t = i.buffer.items;
     if (i.kind == .secret or t.len == 0) return 0;
     var p = @min(from_index, t.len);
-    while (p > 0 and (p == t.len or !isWord(t[p]))) p -= 1;
-    while (p > 0 and isWord(t[p - 1])) p -= 1;
+    while (0 < p and (p == t.len or !isWord(t[p]))) p -= 1;
+    while (0 < p and isWord(t[p - 1])) p -= 1;
     return p;
 }
 
@@ -364,7 +364,7 @@ const Walker = struct {
 
     /// Returns what is shown for the next character.
     fn next(w: *Walker) Error!?[]const u8 {
-        if (w.pos >= w.end) return null;
+        if (w.end <= w.pos) return null;
         const first = w.i.buffer.items[w.pos];
         const start = w.pos;
         w.pos = w.i.next(start);
@@ -376,8 +376,8 @@ const Walker = struct {
             w.control = .{ '^', first ^ 0x40 };
             break :control &w.control;
         } else w.i.buffer.items[start..w.pos];
-        w.column += if (first >= 128) 1 else shown.len;
-        if (first >= ' ' and first != 127 and w.i.kind != .secret) {
+        w.column += if (128 <= first) 1 else shown.len;
+        if (' ' <= first and first != 127 and w.i.kind != .secret) {
             // Letters depend on their neighbors.
             var at = start;
             w.x += try app.fonts.widthAt(w.font, w.size, w.i.buffer.items, &at);
@@ -477,8 +477,8 @@ fn lineFrom(i: *const Input, start: usize, number: usize) Error!Line {
             space = .{ at, at + 1 };
             continue;
         }
-        if (at > start and line_break.allowed(t, at)) space = .{ at, at };
-        if (w.x > width) if (space) |s| {
+        if (start < at and line_break.allowed(t, at)) space = .{ at, at };
+        if (width < w.x) if (space) |s| {
             line.end = s[0];
             line.next = s[1];
             break;
@@ -610,7 +610,7 @@ fn drawShown(i: *Input, c: *Canvas, composed: ?Composed) Error!void {
         w.flags = flags;
         defer w.flags = saved;
         try w.drawBox(c);
-        if (i.labelWidth() > 0) {
+        if (0 < i.labelWidth()) {
             const all = w.style.get(.box).inset(flags, .sized(w.rect.w, w.rect.h));
             c.setStyle(w.style, flags.with(.{ .output = true }));
             const y: f32 = @floatFromInt(all.y);
@@ -654,12 +654,12 @@ fn drawShown(i: *Input, c: *Canvas, composed: ?Composed) Error!void {
     var line: ?Line = try i.lineFrom(0, 0);
     while (line) |l| : (line = try i.after(l)) {
         const y = r.y - i.scroll_y + @as(i32, @intCast(l.number)) * height;
-        if (y >= r.bottom()) break;
+        if (r.bottom() <= y) break;
         if (y + height <= r.y) continue;
         if (try i.rowOf(l)) |row| {
             defer row.deinit(app.gpa);
             const colors: RowColors = .{ .text = text_color, .selection = selection, .selected_text = selected_text };
-            const selects_end = from_index < to_index and to_index > l.end and from_index < l.next orelse to_index;
+            const selects_end = from_index < to_index and l.end < to_index and from_index < l.next orelse to_index;
             try i.drawRow(c, row, .{ from_index, to_index }, colors, x0, y, ascent);
             c.color = text_color;
             if (composed) |p| {
@@ -681,11 +681,11 @@ fn drawShown(i: *Input, c: *Canvas, composed: ?Composed) Error!void {
             };
             continue;
         }
-        if (from_index < to_index and to_index > l.start and from_index < l.next orelse to_index) {
+        if (from_index < to_index and l.start < to_index and from_index < l.next orelse to_index) {
             const a = try i.xOf(l, .{ .at = @max(from_index, l.start) });
             const start: i32 = @intFromFloat(x0 + a);
             // Goes on to the edge if the line break is selected, too.
-            const end: i32 = if (to_index > l.end) r.right() else @intFromFloat(x0 + try i.xOf(l, .{ .at = to_index }) + 0.5);
+            const end: i32 = if (l.end < to_index) r.right() else @intFromFloat(x0 + try i.xOf(l, .{ .at = to_index }) + 0.5);
             c.color = selection;
             c.fillRect(.init(start, y, end - start, height));
         }
@@ -697,16 +697,16 @@ fn drawShown(i: *Input, c: *Canvas, composed: ?Composed) Error!void {
         while (true) {
             const at = it.pos;
             const x = x0 + it.x;
-            const is_past = x > @as(f32, @floatFromInt(r.right()));
+            const is_past = @as(f32, @floatFromInt(r.right())) < x;
             const shown = if (is_past) null else try it.next();
-            const stands_for_itself = shown != null and i.kind != .secret and t[at] >= ' ' and t[at] != 127;
+            const stands_for_itself = shown != null and i.kind != .secret and ' ' <= t[at] and t[at] != 127;
             if (stands_for_itself and at != from_index and at != to_index) continue;
-            c.color = if (run.at >= from_index and run.at < to_index) selected_text else text_color;
-            if (at > run.at) try c.drawPart(t, run.at, at, run.x, base, false);
+            c.color = if (from_index <= run.at and run.at < to_index) selected_text else text_color;
+            if (run.at < at) try c.drawPart(t, run.at, at, run.x, base, false);
             const letter = shown orelse break;
             run = .{ .at = at, .x = x };
             if (stands_for_itself) continue;
-            c.color = if (at >= from_index and at < to_index) selected_text else text_color;
+            c.color = if (from_index <= at and at < to_index) selected_text else text_color;
             try c.drawText(letter, x, base);
             run = .{ .at = it.pos, .x = x0 + it.x };
         }
@@ -739,7 +739,7 @@ fn drawRow(i: *Input, c: *Canvas, row: shape.Row, selection: [2]usize, colors: R
         selection: [2]usize,
 
         fn isSelected(p: @This(), at: usize) bool {
-            return at >= p.selection[0] and at < p.selection[1];
+            return p.selection[0] <= at and at < p.selection[1];
         }
         pub fn same(p: @This(), a: usize, b: usize) bool {
             for ([_]usize{ a, b }) |at| if (p.bytes[at] < ' ' or p.bytes[at] == 127) return false;
@@ -773,7 +773,7 @@ fn drawRow(i: *Input, c: *Canvas, row: shape.Row, selection: [2]usize, colors: R
 
 /// Makes sure that the cursor can be seen.
 fn scrollTo(i: *Input, r: Rectangle, line: Line, x: i32) Error!void {
-    if (x > i.scroll_x + r.w - 20) {
+    if (i.scroll_x + r.w - 20 < x) {
         const end: i32 = @intFromFloat(try i.widthOf(line));
         i.scroll_x = @min(x + 20 - r.w, end + 8 - r.w);
     } else if (x < i.scroll_x + 20) i.scroll_x = x - 20;
@@ -912,7 +912,7 @@ fn canDrag(i: *const Input) bool {
 /// Null if what is there is not selected.
 fn selectedAtMouse(i: *const Input) Error!?usize {
     const at = (try i.mousePosition()).at;
-    return if (at >= @min(i.cursor, i.mark) and at < @max(i.cursor, i.mark)) at else null;
+    return if (@min(i.cursor, i.mark) <= at and at < @max(i.cursor, i.mark)) at else null;
 }
 
 fn setDrop(i: *Input, at: ?usize) void {
@@ -936,7 +936,7 @@ fn drop(i: *Input, at: usize) Error!void {
         const new = i.withoutEnd(text_dropped);
         return i.replace(at, at, new);
     }
-    if (at >= start and at <= end) return;
+    if (start <= at and at <= end) return;
     // One change, so that it is undone at once.
     const between = if (at < start) i.buffer.items[at..start] else i.buffer.items[end..at];
     const parts: [2][]const u8 = if (at < start) .{ text_dropped, between } else .{ between, text_dropped };
@@ -961,11 +961,11 @@ fn handleMouse(i: *Input, e: Event) Error!void {
     var mark_ends = ends;
     if (e == .drag or app.current.modifiers.shift) {
         mark = i.mark;
-        mark_ends = i.mark > i.cursor;
+        mark_ends = i.cursor < i.mark;
     }
-    if (app.current.clicks > 0) {
+    if (0 < app.current.clicks) {
         // Whole words, or lines at the third click.
-        const lines = app.current.clicks > 1;
+        const lines = 1 < app.current.clicks;
         const backwards = cursor < mark;
         const cursor_line = try i.lineOf(spot);
         const mark_line = try i.lineOf(.{ .at = mark, .ends = mark_ends });
@@ -975,7 +975,7 @@ fn handleMouse(i: *Input, e: Event) Error!void {
         cursor = if (backwards) low else high;
         mark = if (backwards) high else low;
         // Clicking on after that starts over.
-        if (e == .push and i.cursor != i.mark and low >= @min(i.cursor, i.mark) and high <= @max(i.cursor, i.mark)) {
+        if (e == .push and i.cursor != i.mark and @min(i.cursor, i.mark) <= low and high <= @max(i.cursor, i.mark)) {
             app.current.clicks = 0;
             cursor = at;
             mark = at;
@@ -1006,7 +1006,7 @@ fn moveToLine(i: *Input, line: Line) Error!void {
 
 fn moveLines(i: *Input, count: i32) Error!void {
     const extend = app.current.modifiers.shift;
-    const down = count > 0;
+    const down = 0 < count;
     const edge = if (extend) i.cursor else if (down) @max(i.cursor, i.mark) else @min(i.cursor, i.mark);
     const line = try i.lineOf(.{ .at = edge, .ends = edge == i.cursor and i.at_line_end });
     const wanted = @as(i64, @intCast(line.number)) + count;
@@ -1026,7 +1026,7 @@ fn handleKey(i: *Input) app.Error!bool {
     const typed = app.current.text;
     const plain = !m.meta and m.ctrl == m.alt;
     // Control and alt together are how some keyboards type characters.
-    if (plain and typed.len > 0 and typed[0] >= ' ' and typed[0] != 127) {
+    if (plain and 0 < typed.len and ' ' <= typed[0] and typed[0] != 127) {
         if (i.read_only) return false;
         try i.insert(typed);
         return true;
@@ -1037,7 +1037,7 @@ fn handleKey(i: *Input) app.Error!bool {
     const high = @max(i.cursor, i.mark);
 
     if (app.current.key.character()) |c| {
-        if (plain or c >= 128) return false;
+        if (plain or 128 <= c) return false;
         // Menus get most of them first. With alt they act like the arrow and
         // other keys do with control.
         const usual = command and std.mem.indexOfScalar(u8, "acvxz", @intCast(c)) != null;

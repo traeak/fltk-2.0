@@ -81,9 +81,9 @@ fn measure(w: *const Widget) Widget.Error!Widget.Size {
 
 /// How much a pixel is.
 fn pixel(t: *const ThumbWheel) f64 {
-    if (t.number.step > 0) return t.number.step;
+    if (0 < t.number.step) return t.number.step;
     const part = @abs(t.number.maximum - t.number.minimum) / 100;
-    return if (part > 0 and std.math.isFinite(part)) part else 0.01;
+    return if (0 < part and std.math.isFinite(part)) part else 0.01;
 }
 
 fn handle(w: *Widget, e: Event) bool {
@@ -150,15 +150,15 @@ fn draw(w: *Widget, c: *Canvas) Widget.Error!void {
     var h = @divTrunc(long, 4) + 1;
     p.fill(c.background, h, long - h, 0, wide);
     var gray: u32 = @backingInt(Color.gray75);
-    while (h > 0) {
+    while (0 < h) {
         gray -= 1;
-        const next = if (gray > @backingInt(Color.gray33)) @divTrunc(2 * h, 3) + 1 else 0;
+        const next = if (@backingInt(Color.gray33) < gray) @divTrunc(2 * h, 3) + 1 else 0;
         const color: Color = @fromBackingInt(@intCast(gray));
         p.fill(color, next, h, 0, wide);
         p.fill(color, long - h, long - next, 0, wide);
         h = next;
     }
-    if (!flags.inactive_r and wide > 2) {
+    if (!flags.inactive_r and 2 < wide) {
         // As much of the wheel can be seen, to both sides, and there is a ridge
         // every so many radians.
         const seen = 1.5;
@@ -170,7 +170,7 @@ fn draw(w: *Widget, c: *Canvas) Widget.Error!void {
         while (a < seen) : (a += apart) {
             const at: i32 = @intFromFloat((@sin(a) / @sin(@as(f64, seen)) + 1) * half);
             if (at <= 0) continue;
-            if (at >= long - 1) break;
+            if (long - 1 <= at) break;
             p.fill(.gray33, at, at + 1, 1, wide - 2);
             const light = if (a < 0) at - 1 else at + 1;
             p.fill(.gray85, light, light + 1, 1, wide - 2);

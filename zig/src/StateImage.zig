@@ -46,7 +46,7 @@ pub fn init(base: *const Symbol, states: []const State) StateImage {
 
 pub fn current(i: *const StateImage, flags: Flags) *const Symbol {
     var n = i.states.len;
-    while (n > 0) {
+    while (0 < n) {
         n -= 1;
         const s = i.states[n];
         if (flags.with(s.flags) == flags) return s.symbol;

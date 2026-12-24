@@ -71,7 +71,7 @@ pub fn next(z: *WizardGroup) void {
 /// Stays at the first one.
 pub fn previous(z: *WizardGroup) void {
     const i = z.value() orelse return;
-    if (i > 0) z.setCurrent(z.group.children.items[i - 1]);
+    if (0 < i) z.setCurrent(z.group.children.items[i - 1]);
 }
 
 fn handle(w: *Widget, e: Event) bool {

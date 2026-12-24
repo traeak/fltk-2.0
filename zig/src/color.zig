@@ -59,7 +59,7 @@ pub const Color = enum(u32) {
 
     pub fn lerp(a: Color, b: Color, weight: f32) Color {
         if (weight <= 0) return a;
-        if (weight >= 1) return b;
+        if (1 <= weight) return b;
         const x = a.split();
         const y = b.split();
         return .rgb(mix(x.r, y.r, weight), mix(x.g, y.g, weight), mix(x.b, y.b, weight));
@@ -76,8 +76,8 @@ pub const Color = enum(u32) {
         const dr = @as(i32, f.r) - b.r;
         const dg = @as(i32, f.g) - b.g;
         const distance = dr * dr * 3 + dg * dg * 10;
-        if (2 * distance > @as(i32, f.r) * f.g + 0xd8 * 0xd8) return fg;
-        return if (b.r > 0xa0 or b.g > 0x50) .black else .white;
+        if (@as(i32, f.r) * f.g + 0xd8 * 0xd8 < 2 * distance) return fg;
+        return if (0xa0 < b.r or 0x50 < b.g) .black else .white;
     }
 
     /// Parses "red", "#rgb", "#rrggbb", or a decimal colormap index.

@@ -233,8 +233,8 @@ test "label layout" {
     try expectEqual(one.w, (try measure(&c, "wo&rd", 100, .{})).w);
     try expectEqual(one.w, (try measure(&c, "@Cred;word", 100, .{})).w);
     try expect((try measure(&c, "@s24;word", 100, .{})).h == 26);
-    try expect((try measure(&c, "@@word", 100, .{})).w > one.w);
-    try expect((try measure(&c, "@Cred;word", 100, .{ .raw_label = true })).w > one.w);
+    try expect(one.w < (try measure(&c, "@@word", 100, .{})).w);
+    try expect(one.w < (try measure(&c, "@Cred;word", 100, .{ .raw_label = true })).w);
     // Wraps between words, and does not hang on words that are too long.
     const wrap: fltk.Flags = .{ .align_wrap = true };
     try expectEqual(42, (try measure(&c, "word word word", one.w + 5, wrap)).h);
@@ -257,7 +257,7 @@ fn testPatch(edge: [4]u8, middle: [4]u8) [7 * 7 * 4]u8 {
             out[(y * 7 + x) * 4 ..][0..4].* = if (x == 6)
                 .{ 0, 0, 0, 255 }
             else if (on_border)
-                (if (at <= 2 or at >= 5) .{ 255, 0, 0, 255 } else .{ 0, 255, 0, 255 })
+                (if (at <= 2 or 5 <= at) .{ 255, 0, 0, 255 } else .{ 0, 255, 0, 255 })
             else if (x == 1 or y == 1 or x == 5 or y == 5) edge else middle;
         }
     }
@@ -362,7 +362,7 @@ test "an image next to a label" {
     var lowest: u32 = 0;
     for (0..100) |y| for (0..200) |x| if (window.surface.at(@intCast(x), @intCast(y)) == 0x00ff00) {
         counts[x / 100] += 1;
-        if (x >= 100) lowest = @intCast(y);
+        if (100 <= x) lowest = @intCast(y);
     };
     try expectEqual([2]u32{ 16 * 12, 16 * 12 }, counts);
     // The label is below the image.
@@ -460,7 +460,7 @@ test "layout: rows, columns, stacks and what grows" {
     const small = window.widget().rect;
     const size_a = try a.widget.measure();
     const size_b = try b.widget.measure();
-    try expect(size_b.w > size_a.w);
+    try expect(size_a.w < size_b.w);
     // Spacing 5 four times in the row, around the gap, and the border.
     const size_c = try c.widget.measure();
     try expectEqual(size_c.w + size_a.w + size_b.w + 15 + 10, small.w);
@@ -483,13 +483,13 @@ test "layout: rows, columns, stacks and what grows" {
     c.widget.setLabel("CCCC");
     try app.check();
     try expectEqual((try c.widget.measure()).w, c.widget.rect.w);
-    try expect(c.widget.rect.w > size_a.w);
+    try expect(size_a.w < c.widget.rect.w);
     try expectEqual(small.w + 45, b.widget.rect.right());
     // The window grows if it has to.
     c.widget.setLabel("Much much much much much longer than all of the window before");
     try app.check();
-    try expect(window.widget().rect.w > small.w + 50);
-    try expect(b.widget.rect.x >= c.widget.rect.right() + 5);
+    try expect(small.w + 50 < window.widget().rect.w);
+    try expect(c.widget.rect.right() + 5 <= b.widget.rect.x);
 
     a.widget.destroy();
     window.widget().relayout();
@@ -538,7 +538,7 @@ test "layout: labels to the left line up, nested groups are measured" {
     try window.show();
     try app.check();
     const margin = (try name.widget.labelMargins()).left;
-    try expect(margin > 40);
+    try expect(40 < margin);
     try expectEqual(2 + 5 + margin, x.widget.rect.x);
     try expectEqual(x.widget.rect.x, name.widget.rect.x);
     try expectEqual(7, plain.widget.rect.x);
@@ -682,14 +682,14 @@ test "several lines" {
     input.kind = .word_wrap;
     try input.setText("some words that do not fit into one line at all, nor into the few that can be seen at once");
     try app.check();
-    try expect(try countDark(window, .init(12, 40, 90, 14)) > 10);
+    try expect(10 < try countDark(window, .init(12, 40, 90, 14)));
     try t.key(.end, .{});
-    try expect(input.cursor > 5 and input.cursor < 25);
+    try expect(5 < input.cursor and input.cursor < 25);
     try t.key(.down, .{});
-    try expect(input.cursor > 20);
+    try expect(20 < input.cursor);
     try t.key(.end, ctrl);
     try app.check();
-    try expect(input.scroll_y > 0);
+    try expect(0 < input.scroll_y);
 }
 
 fn countDark(window: *fltk.Window, r: fltk.Rectangle) !u32 {
@@ -922,7 +922,7 @@ test "a menu that is taller than the screen scrolls" {
     try s.headless.post(window, .{ .key = .{ .key = .char('m'), .down = true, .text = "m" } });
     try app.check();
     try expectEqual(0, tall.top);
-    try expect(tall.last >= 200 and tall.last < 240);
+    try expect(200 <= tall.last and tall.last < 240);
     try expectEqual(1, calls);
     try expect(m.value().? < 30);
 }
@@ -981,7 +981,7 @@ test "check, radio and return buttons" {
     // Room for the mark and the label.
     const plain: *fltk.Button = try .create(g, .{}, "OK");
     try expectEqual((try plain.widget.measure()).w + 27, (try ok.widget.measure()).w);
-    try expect((try check.widget.measure()).w > 14 + 30);
+    try expect(14 + 30 < (try check.widget.measure()).w);
 }
 
 test "slider: the mouse, keys and the scale" {
@@ -1057,7 +1057,7 @@ test "slider: the mouse, keys and the scale" {
             const y = if (slider == h) start.y else start.y + d;
             try mouse(&s, window, x, y, true);
             const now = slider.value();
-            try expect(now >= @min(range[0], range[1]) and now <= @max(range[0], range[1]));
+            try expect(@min(range[0], range[1]) <= now and now <= @max(range[0], range[1]));
             // As far along as the mouse, to a pixel.
             if (range[0] != range[1]) try expect(@abs(slider.position(now, 112) - (d - 6)) <= 1);
             if (before) |b| try expect(b != now or range[0] == range[1]);
@@ -1442,10 +1442,10 @@ fn checkEveryWidget(change: ?struct { theme: *fltk.Theme, stays: bool }) ![]u32 
     for (cells) |cell| {
         const w = cell.layout.widget;
         const size = try w.measure();
-        try expect(size.w > 0 and size.h > 0);
+        try expect(0 < size.w and 0 < size.h);
         try expectEqual(y, w.rect.y);
         try expectEqual(size.h, w.rect.h);
-        try expect(w.rect.w >= size.w);
+        try expect(size.w <= w.rect.w);
         y += size.h + 5 + (try w.labelMargins()).bottom;
     }
     try expectEqual(y, window.widget().rect.h);
@@ -1751,7 +1751,7 @@ test "a browser only asks for rows that can be seen" {
     try s.headless.post(window, .focus_in);
     try app.check();
     // A few times for each of the ten rows.
-    try expect(rows.asked > 0 and rows.asked < 80);
+    try expect(0 < rows.asked and rows.asked < 80);
     try expect(rows.counted < 300);
     rows.counted = 0;
     b.rowsChanged();
@@ -1769,7 +1769,7 @@ test "a browser only asks for rows that can be seen" {
     rows.asked = 0;
     rows.counted = 0;
     try app.check();
-    try expect(rows.asked > 0 and rows.asked < 80 and rows.counted < 300);
+    try expect(0 < rows.asked and rows.asked < 80 and rows.counted < 300);
 }
 
 test "tabs" {
@@ -1793,7 +1793,7 @@ test "tabs" {
     try s.headless.post(window, .focus_in);
     try app.check();
     // Big enough for each of them, and only one is shown.
-    try expect(window.widget().rect.w >= 250 and window.widget().rect.h > 90 + 20);
+    try expect(250 <= window.widget().rect.w and 90 + 20 < window.widget().rect.h);
     try expectEqual(0, t.value());
     try expect(cards[0].widget.visible() and !cards[1].widget.visible() and !cards[2].widget.visible());
     try expect(cards[2].widget.rect.eql(cards[0].widget.rect));
@@ -1809,7 +1809,7 @@ test "tabs" {
     try expectEqual(1, calls);
     // Hidden cards still count.
     const size = try t.group.widget.measure();
-    try expect(size.w >= 250 and size.h > 90 + 20);
+    try expect(250 <= size.w and 90 + 20 < size.h);
     t.setCurrent(&cards[0].widget);
     try std.testing.expectEqual(size, try t.group.widget.measure());
     t.setCurrent(&cards[1].widget);
@@ -1928,10 +1928,10 @@ test "columns are at the same place on all levels" {
     try expectEqual(deep, firstInk(window, 102, 160, 62, 81).?);
     // The long text ends where its column does.
     try expectEqual(deep, firstInk(window, 102, 160, 82, 101).?);
-    try expect(deep >= 102 + 3 and deep < 102 + 8);
+    try expect(102 + 3 <= deep and deep < 102 + 8);
     // At the right of its column.
     const right = firstInk(window, 163, 230, 42, 61).?;
-    try expect(right > 190 and right < 222);
+    try expect(190 < right and right < 222);
     try expectEqual(right, firstInk(window, 163, 230, 62, 81).?);
 }
 
@@ -1947,7 +1947,7 @@ test "the header of a browser" {
     b.group.widget.setCallback(countCall, null);
     try b.setColumns(&.{ .{ .label = "One", .width = 100 }, .{ .label = "Two", .width = 60 }, .{ .label = "Three", .width = 80 } });
     const size = try b.group.widget.measure();
-    try expect(size.h > plain.h + 10 and size.w >= 240);
+    try expect(plain.h + 10 < size.h and 240 <= size.w);
     try window.group.setLayout(fltk.layout.column(&.{fltk.layout.grow(b)}), .{ .border = 0 });
     try window.show();
     try s.headless.post(window, .focus_in);
@@ -2121,7 +2121,7 @@ test "tooltips" {
     try expectText("a@b;b", tipText().?);
     const tip = fltk.Tooltip.shown().?;
     const r = tip.widget().rect;
-    try expect(r.y >= window.widget().rect.y + 20 and r.w > 10 and r.w < 60);
+    try expect(window.widget().rect.y + 20 <= r.y and 10 < r.w and r.w < 60);
     try expectEqual(0xffffe1, tip.surface.at(2, 2));
     // The next one at once. This has none, so that of the group is used.
     try moveTo(&s, window, 10, 50);
@@ -2145,7 +2145,7 @@ test "tooltips" {
     s.headless.screen_rect = .sized(500, 400);
     try moveTo(&s, window, 99, 19);
     const long = fltk.Tooltip.shown().?.widget().rect;
-    try expect(long.w <= 407 and long.h > 30 and long.right() <= 500);
+    try expect(long.w <= 407 and 30 < long.h and long.right() <= 500);
     // Taking away the widget, or the window.
     one.widget.destroy();
     try expectEqual(null, fltk.Tooltip.shown());
@@ -2193,7 +2193,7 @@ test "tooltips of parts of widgets" {
     const top = 160 + b.area.view.y;
     try moveTo(&s, window, 50, top + 5);
     try expectText("first", tipText().?);
-    try expect(fltk.Tooltip.shown().?.widget().rect.y >= window.widget().rect.y + top + 20);
+    try expect(window.widget().rect.y + top + 20 <= fltk.Tooltip.shown().?.widget().rect.y);
     try moveTo(&s, window, 50, top + 25);
     try expectText("browser", tipText().?);
     try press(&s, window, .escape, "");
@@ -2418,7 +2418,7 @@ const Answer = struct {
         a.seen = .{ .w = r.w, .h = r.h };
         a.s.headless.post(window, .focus_in) catch unreachable;
         app.check() catch unreachable;
-        if (a.text.len > 0) press(a.s, window, .none, a.text) catch unreachable;
+        if (0 < a.text.len) press(a.s, window, .none, a.text) catch unreachable;
         if (a.key != .none) press(a.s, window, a.key, "") catch unreachable;
         if (a.x != 0) a.s.headless.click(window, if (a.x < 0) r.w + a.x else a.x, r.h - 20) catch unreachable;
     }
@@ -2441,13 +2441,13 @@ test "messages and questions" {
     const small = a.seen;
     try a.later();
     try dialog.message("{s}", .{"A long line that has to be broken because it does not fit at all. And some more of it, and more still, until it is enough."});
-    try expect(a.seen.w > small.w and a.seen.w < 520);
+    try expect(small.w < a.seen.w and a.seen.w < 520);
     // So long that it scrolls.
     var long: [4000]u8 = @splat('x');
     for (0..long.len / 5) |i| long[5 * i] = ' ';
     try a.later();
     try dialog.message("{s}", .{long});
-    try expect(a.seen.h < 520 and a.seen.h > 400);
+    try expect(a.seen.h < 520 and 400 < a.seen.h);
 
     try a.later();
     try expect(try dialog.ask("Yes?", .{}));
@@ -2661,7 +2661,7 @@ test "a new text is shown from its beginning" {
     _ = i.widget.takeFocus();
     try i.setText("a text that is a lot wider than the field");
     try app.check();
-    try expect(i.scroll_x > 0);
+    try expect(0 < i.scroll_x);
     try i.setText("short");
     try app.check();
     try expectEqual(0, i.scroll_x);
@@ -2798,7 +2798,7 @@ test "going to other directories" {
     var a: Answer = .{ .s = &s, .key = .enter };
     try a.later();
     f.accept_button.widget.doCallback();
-    try expect(a.seen.w > 0);
+    try expect(0 < a.seen.w);
     try expectEqual(0, calls);
     try expectText(x.path, f.directory);
     // Typing in the list, and the keys for the name and for going up.
@@ -3095,7 +3095,7 @@ test "packed group" {
     // Too small for all of them.
     window.widget().resize(.init(0, 0, 20, 5));
     try app.check();
-    for (g.children.items) |w| try expect(w.rect.w >= 0 and w.rect.h >= 0);
+    for (g.children.items) |w| try expect(0 <= w.rect.w and 0 <= w.rect.h);
     center.destroy();
     try app.check();
     try expectEqual(6 + 70 + 2 + 10, (try g.widget.measure()).h);
@@ -3129,7 +3129,7 @@ test "bars that close" {
     calls = 0;
     const open_size = (try top.group.widget.measure()).h;
     try expectEqual(open_size, top.group.widget.rect.h);
-    try expect(open_size > 20);
+    try expect(20 < open_size);
     try expectEqual(1 + top.strip + 1 + (try field.widget.labelMargins()).left, field.widget.rect.x);
     const center_h = center.rect.h;
     _ = field.widget.takeFocus();
@@ -3172,7 +3172,7 @@ test "bars that close" {
     try expect(other.setOpen(false));
     try app.check();
     try expectEqual(other.strip, other.group.widget.rect.h);
-    try expect(other.group.widget.rect.y > other_y);
+    try expect(other_y < other.group.widget.rect.y);
     try expect(other.setOpen(true));
     try app.check();
     try expectEqual(other_y, other.group.widget.rect.y);
@@ -3267,7 +3267,7 @@ test "status bar" {
     try bar.set(.right, "{d}%", .{50});
     try app.check();
     try expectText("50%", bar.text(.right));
-    try expect(firstInk(window, 2, w - 2, 3, h - 3).? > w / 2);
+    try expect(w / 2 < firstInk(window, 2, w - 2, 3, h - 3).?);
     // It keeps its size with a text that is too long, and shows the right one.
     try bar.set(.left, "a text that is a lot longer than there is room for it", .{});
     try app.check();
@@ -3319,7 +3319,7 @@ test "editing in a text editor" {
     try expectText("one three", d.text());
     try hold(&s, window, .char('y'), ctrl);
     try expectText("one two\n\tthree", d.text());
-    while (d.buffer.done > 0) try hold(&s, window, .char('z'), ctrl);
+    while (0 < d.buffer.done) try hold(&s, window, .char('z'), ctrl);
     try expectText("", d.text());
     try hold(&s, window, .char('z'), ctrl);
 
@@ -3401,8 +3401,8 @@ test "the mouse in a text" {
     try moveTo(&s, window, x0, 130);
     const first = d.area.y;
     for (0..5) |_| try app.wait(0.06);
-    try expect(d.area.y > first);
-    try expect(d.cursor > d.mark);
+    try expect(first < d.area.y);
+    try expect(d.mark < d.cursor);
     try mouse(&s, window, x0, 130, false);
     const stopped = d.area.y;
     try app.wait(0.06);
@@ -3411,7 +3411,7 @@ test "the mouse in a text" {
     try wheel(&s, window, 50, 50, -100);
     try expectEqual(0, d.area.y);
     try hold(&s, window, .end, ctrl);
-    try expect(d.area.y > 0);
+    try expect(0 < d.area.y);
     try expectEqual(d.area.content.h - d.area.view.h, d.area.y);
 }
 
@@ -3453,12 +3453,12 @@ test "two displays of a text that changes at random" {
     for (0..700) |round| {
         const d = all[random.uintLessThan(usize, 3)];
         const start = random.uintAtMost(usize, buffer.len());
-        const end = @min(buffer.len(), start + random.uintLessThan(usize, if (buffer.len() > 2000) 300 else 20));
+        const end = @min(buffer.len(), start + random.uintLessThan(usize, if (2000 < buffer.len()) 300 else 20));
         var new: [30]u8 = undefined;
         const n = random.uintLessThan(usize, new.len);
         for (new[0..n]) |*c| c.* = "abcdef  \n\t<>\x01"[random.uintLessThan(usize, 13)];
         // Also pieces of characters.
-        if (n > 8 and round % 4 == 0) new[1..8].* = "\u{e9}\u{20ac}\xff\xe2".*;
+        if (8 < n and round % 4 == 0) new[1..8].* = "\u{e9}\u{20ac}\xff\xe2".*;
         switch (random.uintLessThan(u8, 10)) {
             0 => _ = try buffer.undo(),
             1 => _ = try buffer.redo(),
@@ -3497,7 +3497,7 @@ test "a text of many lines" {
     try expectEqual(lines + 1, d.rowCount());
     try hold(&s, window, .end, ctrl);
     try expectEqual(d.area.content.h - d.area.view.h, d.area.y);
-    try expect(styled > long.items.len / 2);
+    try expect(long.items.len / 2 < styled);
     // Now it is known for all of them, and stays so.
     styled = 0;
     try typeText(&s, window, "x");
@@ -3509,7 +3509,7 @@ test "a text of many lines" {
     // A comment that changes all of them.
     try d.buffer.insert(0, "<");
     try app.check();
-    try expect(styled > long.items.len / 2);
+    try expect(long.items.len / 2 < styled);
     // Without wrapping every line it is still known how many rows there are.
     d.setHighlighter(null, &.{});
     d.setWrap(true, 12);
@@ -3589,7 +3589,7 @@ test "a log stays at its end" {
     try d.append("a line that is wider than the display is\n");
     try expect(d.findNext("display", .{}));
     try app.check();
-    try expect(d.area.x > 0);
+    try expect(0 < d.area.x);
     try expect(d.area.horizontal_bar.slider.widget.visible());
 }
 
@@ -3799,7 +3799,7 @@ test "a dial points to its value" {
                 const ink = try countDark(window, part);
                 // The pie has all up to the value, and half of the last part.
                 const wanted = if (look == .fill) k <= i else k == i;
-                try expectEqual(wanted, ink > 15);
+                try expectEqual(wanted, 15 < ink);
             }
         }
     }
@@ -3818,9 +3818,9 @@ test "dials and clocks stay round" {
     try app.check();
     // The edges are at the sides of a square in the middle.
     const edge = firstInk(window, 0, 200, 24, 26).?;
-    try expect(edge >= 75 and edge <= 77);
+    try expect(75 <= edge and edge <= 77);
     try expect(try countDark(window, .init(0, 100, 50, 25)) == 0);
-    try expect(try countDark(window, .init(0, 125, 50, 50)) > 0);
+    try expect(0 < try countDark(window, .init(0, 125, 50, 50)));
     // The mouse goes by the same center.
     try single(&s, window, 100, 3, .{});
     try std.testing.expectApproxEqAbs(0.5, d.value(), 0.01);
@@ -3863,7 +3863,7 @@ test "thumb wheel" {
         try app.check();
         var ridges: u32 = 0;
         for (4..1496) |x| ridges += @intFromBool(window.surface.at(@intCast(x), 10) == fltk.Color.gray33.pixel() and window.surface.at(@intCast(x - 1), 10) != fltk.Color.gray33.pixel());
-        try expect(ridges >= 12 and ridges <= 18);
+        try expect(12 <= ridges and ridges <= 18);
     }
     // Any value can be drawn.
     for ([_]f64{ -1e300, 1e300, -3, inf, std.math.nan(f64) }) |v| {
@@ -3886,7 +3886,7 @@ test "a slider with a field" {
     try app.check();
     calls = 0;
     const r = v.slider.widget.rect;
-    try expect(r.w >= 120);
+    try expect(120 <= r.w);
     // Only the field gets the focus.
     try expect(v.input.widget.isFocused());
     try single(&s, window, 50 + r.right() - 2, 12, .{});
@@ -3937,14 +3937,14 @@ test "a repeating button" {
     try mouse(&s, window, 10, 10, true);
     try expectEqual(1, calls);
     for (0..10) |_| try app.wait(0.02);
-    try expect(calls > 3);
+    try expect(3 < calls);
     // Not while the mouse is somewhere else.
     try moveTo(&s, window, 100, 50);
     var before = calls;
     for (0..3) |_| try app.wait(0.02);
     try expectEqual(before, calls);
     try moveTo(&s, window, 10, 10);
-    try expect(calls > before);
+    try expect(before < calls);
     try mouse(&s, window, 10, 10, false);
     before = calls;
     for (0..3) |_| try app.wait(0.02);
@@ -4071,7 +4071,7 @@ test "clock" {
     const far_right: fltk.Rectangle = .init(86, 53, 7, 7);
     const ink = struct {
         fn f(window_: *fltk.Window, r: fltk.Rectangle) !bool {
-            return try countDark(window_, r) > 5;
+            return 5 < try countDark(window_, r);
         }
     }.f;
     try expect(try ink(window, right) and try ink(window, above));
@@ -4122,7 +4122,7 @@ test "one page at a time" {
     try expectEqual(0, z.value());
     const size = window.widget().rect;
     const largest = try pages[1].widget.measure();
-    try expect(size.w >= largest.w and size.h >= largest.h);
+    try expect(largest.w <= size.w and largest.h <= size.h);
     try expect(buttons[0].widget.takeFocus());
     z.previous();
     try expectEqual(0, z.value());
@@ -4159,7 +4159,7 @@ test "an upright slider with a field, and the enter key" {
     try s.headless.post(window, .focus_in);
     try app.check();
     const r = v.slider.widget.rect;
-    try expect(v.input.widget.rect.y >= r.bottom());
+    try expect(r.bottom() <= v.input.widget.rect.y);
     try dragTo(&s, window, 30, r.bottom() - 6, 30, r.y + 2);
     try expectEqual(10, v.value());
     try expectText("10", v.input.text());
@@ -4369,7 +4369,7 @@ test "text for a terminal in pieces looks as in one" {
         var bytes: [400]u8 = undefined;
         for (&bytes) |*c| c.* = if (random.uintLessThan(u8, 8) == 0) random.int(u8) else usual[random.uintLessThan(usize, usual.len)];
         try a.print(&bytes);
-        try expect(a.x >= 0 and a.y >= 0 and a.y < 200);
+        try expect(0 <= a.x and 0 <= a.y and a.y < 200);
     }
 }
 
@@ -4397,7 +4397,7 @@ test "colors, places and scrolling in a terminal" {
     const rows: usize = @intCast(@divTrunc(a.widget.rect.h, line));
     for (0..rows - 2) |_| try a.print("\n");
     const blue = fltk.AnsiWidget.palette[4];
-    try expect(countPixels(a, blue, .init(0, 2, 300, line)) > 0);
+    try expect(0 < countPixels(a, blue, .init(0, 2, 300, line)));
     for (0..2) |_| try a.print("\n");
     try expectEqual(0, countPixels(a, blue, .init(0, 2, 300, line)));
     // It keeps what no longer fits.
@@ -4405,7 +4405,7 @@ test "colors, places and scrolling in a terminal" {
     try a.print("\x1b[5;30H\x1b[45m \x1b[0m");
     const magenta = fltk.AnsiWidget.palette[5];
     const n = countPixels(a, magenta, all);
-    try expect(n > 0);
+    try expect(0 < n);
     window.widget().resize(.init(0, 0, 100, 60));
     try app.check();
     window.widget().resize(.init(0, 0, 400, 200));
@@ -4437,7 +4437,7 @@ test "a terminal without a size is as large as it wants to be" {
     try window.show();
     try app.check();
     try expectEqual(2, a.y);
-    try expect(countPixels(a, fltk.AnsiWidget.palette[2], a.picture.bounds()) > 0);
+    try expect(0 < countPixels(a, fltk.AnsiWidget.palette[2], a.picture.bounds()));
     try expectEqual((try a.widget.measure()).h, a.widget.rect.h);
 }
 
@@ -4467,13 +4467,13 @@ fn checkPage(v: *const fltk.HelpView) !void {
     var y: i32 = 0;
     var at: usize = 0;
     for (v.lines.items) |l| {
-        try expect(l.h > 0 and l.y >= 0 and l.y + l.h <= v.size.h);
+        try expect(0 < l.h and 0 <= l.y and l.y + l.h <= v.size.h);
         // In the order of the text, so that places can be found.
-        try expect(l.start >= at);
+        try expect(at <= l.start);
         at = l.start;
         y = @max(y, l.y);
     }
-    try expect(v.size.h >= y);
+    try expect(y <= v.size.h);
 }
 
 test "pages of the FLTK documentation, whole and cut off" {
@@ -4508,7 +4508,7 @@ test "pages of the FLTK documentation, whole and cut off" {
             try checkPage(v);
         }
     }
-    try expect(count > 5);
+    try expect(5 < count);
 }
 
 test "random tags and widths in a help view" {
@@ -4552,11 +4552,11 @@ test "lines, tables and places in a help view" {
     const one = try placeOfText(v, "one");
     const two = try placeOfText(v, "two");
     try expectEqual(one[1], two[1]);
-    try expect(two[0] > 200);
+    try expect(200 < two[0]);
     // A word is only divided from the next at a space, whatever it looks like.
     try v.setText("aaaa bbbb cccc dddd eeee ffff gggg hhhh iiii jjjj <b>kk</b>k<i>k</i> llll mmmm nnnn");
     try app.check();
-    try expect(v.lines.items.len > 1);
+    try expect(1 < v.lines.items.len);
     for (v.lines.items) |l| try expect(l.start == 0 or v.document.text[l.start - 1] == ' ');
     for (v.pieces.items) |p| try expect(p.x + p.w <= @as(f32, @floatFromInt(v.area.view.w - 12)) or v.document.text[p.start] == ' ');
 
@@ -4578,7 +4578,7 @@ test "lines, tables and places in a help view" {
     const end = v.find("NUMBER 7", 0).?;
     try app.check();
     const seven = try placeOfText(v, "Number 7");
-    try expect(seven[1] > 0 and seven[1] < 200);
+    try expect(0 < seven[1] and seven[1] < 200);
     try expect(std.mem.startsWith(u8, v.document.text[v.find("number 7", end).? - 1 ..], "70 "));
     try expectEqual(null, v.find("nothing", 0));
     try press(&s, window, .home, "");
@@ -4713,7 +4713,7 @@ test "links in a help view, and going back" {
     try expectEqual(3, d.visits.items.len);
     try d.field.setText("THERE");
     d.field.widget.doCallback();
-    try expect(d.found_end > 0);
+    try expect(0 < d.found_end);
     // With a page of its own one can also go back to that.
     try d.setText("<title>Own</title><a href=\"nofile.html\">go</a>");
     try app.check();
@@ -4786,7 +4786,7 @@ test "images in a help view" {
     try app.check();
     calls = 0;
     const line = v.lines.items[1];
-    try expect(line.h >= 50);
+    try expect(50 <= line.h);
     const piece = for (v.pieces.items[line.first..line.last]) |p| {
         if (v.document.runs[p.run].image != null) break p;
     } else return error.TestUnexpectedResult;
@@ -4810,10 +4810,10 @@ test "large text in a terminal is not written over" {
     try a.print("\x1b[31m\x1b[40 Cgyp\x1b[0m");
     const red = fltk.AnsiWidget.palette[1];
     const before = countPixels(a, red, a.picture.bounds());
-    try expect(before > 0);
+    try expect(0 < before);
     const top = a.y;
     try a.print("\nsmall text here");
-    try expect(a.y - top > 2 * small);
+    try expect(2 * small < a.y - top);
     try expectEqual(before, countPixels(a, red, a.picture.bounds()));
     // The next one is as high as usual.
     const second = a.y;
@@ -4904,7 +4904,7 @@ test "a label that belongs to another widget" {
     const dark = darkIn(window, a.widget.rect);
     check.widget.deactivate();
     try app.check();
-    try expect(dark > 0 and darkIn(window, a.widget.rect) == 0);
+    try expect(0 < dark and darkIn(window, a.widget.rect) == 0);
     try s.headless.click(window, 150, 10);
     try app.check();
     try expectEqual(2, calls);
@@ -5104,7 +5104,7 @@ test "shadow, round and diamond boxes" {
             try app.check();
             // Nothing outside.
             for (0..60) |y| for (0..60) |x| {
-                if (x >= 10 and y >= 10 and x < 10 + size and y < 10 + size) continue;
+                if (10 <= x and 10 <= y and x < 10 + size and y < 10 + size) continue;
                 if (window.surface.at(@intCast(x), @intCast(y)) == 0xe0e0e0) continue;
                 std.debug.print("box {d} with size {d} draws at {d}, {d}\n", .{ number, size, x, y });
                 return error.TestUnexpectedResult;
@@ -5134,7 +5134,7 @@ test "the title of a context menu" {
     try app.addTimeout(0, .{ .function = lookAtTitle });
     try m.post(.{ .button = .{ .at = at, .button = .right, .down = true, .time_ms = 0 } });
     try app.check();
-    try expect(title_test.with > title_test.height + 14);
+    try expect(title_test.height + 14 < title_test.with);
 }
 
 var title_test: struct { m: *MenuTest, height: i32 = 0, with: i32 = 0 } = undefined;
@@ -5451,7 +5451,7 @@ test "dropping on what is inside of groups" {
     scroll.area.scrollTo(0, 280);
     try app.check();
     const y = 312 - scroll.area.y;
-    try expect(y > 24 and y < 100);
+    try expect(24 < y and y < 100);
     try expect(app.dragOver(window, 20, y, .text));
     try expectEqual(0, far.drop_at);
     app.dragLeave();
@@ -5518,8 +5518,8 @@ test "dragging text in an editor" {
     try expect(app.dragOver(window, 50, 118, .text));
     const before = d.drop_at.?;
     for (0..8) |_| try app.wait(0.1);
-    try expect(d.area.y > 0);
-    try expect(d.drop_at.? > before);
+    try expect(0 < d.area.y);
+    try expect(before < d.drop_at.?);
     app.dragLeave();
     try app.check();
     const y = d.area.y;
@@ -5707,9 +5707,9 @@ const HintCheck = struct {
         };
     }
     fn next(h: *HintCheck) !void {
-        if (h.step > 0) h.seen[h.step - 1] = tipText();
+        if (0 < h.step) h.seen[h.step - 1] = tipText();
         if (h.step == 1) if (fltk.Tooltip.shown()) |tip| {
-            h.below = tip.widget().rect.y >= h.m.window.widget().rect.y + 24 + 20;
+            h.below = h.m.window.widget().rect.y + 24 + 20 <= tip.widget().rect.y;
         };
         const x = h.m.menu.barItem(0).x + 10;
         switch (h.step) {
@@ -5835,8 +5835,8 @@ test "units and pixels: there and back" {
             try expectEqual(v, u.lengthBack(u.length(v)));
             if (v == 0) continue;
             // All pixels of a window are drawn, also if the user gave it any size.
-            try expect(fltk.Surface.count(u.lengthBack(v), scale) >= v);
-            try expect(fltk.Surface.count(v, scale) >= u.length(v));
+            try expect(v <= fltk.Surface.count(u.lengthBack(v), scale));
+            try expect(u.length(v) <= fltk.Surface.count(v, scale));
         }
         // A pixel is within the unit that is drawn there.
         for (0..200) |i| {
@@ -5844,7 +5844,7 @@ test "units and pixels: there and back" {
             try expectEqual(n, u.pointBack(@floatFromInt(u.place(n) + @intFromBool(@round(@as(f32, @floatFromInt(n)) * scale) < @as(f32, @floatFromInt(n)) * scale))));
         }
         const r = u.areaBack(.init(7, 8, 13, 1));
-        try expect(u.place(r.x) <= 7 and u.place(r.y) <= 8 and u.place(r.right()) >= 20 and u.place(r.bottom()) >= 9);
+        try expect(u.place(r.x) <= 7 and u.place(r.y) <= 8 and 20 <= u.place(r.right()) and 9 <= u.place(r.bottom()));
     }
 }
 
@@ -5954,7 +5954,7 @@ test "labels break where they were measured" {
         };
         try expect(right <= u.place(width));
         try expect(last <= u.place(size.h));
-        try expect(last > u.place(size.h - 14));
+        try expect(u.place(size.h - 14) < last);
     };
 }
 
@@ -5992,7 +5992,7 @@ test "a window with a scale" {
     // A part that was covered.
     try s.headless.post(window, .{ .expose = .init(1, 1, 1, 1) });
     try app.check();
-    try expect(s.headless.presented.x <= 1 and s.headless.presented.right() >= 3 and s.headless.presented.w <= 3);
+    try expect(s.headless.presented.x <= 1 and 3 <= s.headless.presented.right() and s.headless.presented.w <= 3);
     // Another screen.
     const count = s.headless.present_count;
     s.headless.scale = 2;
@@ -6051,7 +6051,7 @@ test "a shape and a terminal with a scale" {
     try expectEqual(2, Half.drawn);
     var ink: usize = 0;
     for (a.picture.pixels) |p| ink += @intFromBool(p != a.widget.style.get(.color).pixel());
-    try expect(ink > 100);
+    try expect(100 < ink);
 }
 
 test "a nine patch with more pixels" {
@@ -6060,8 +6060,8 @@ test "a nine patch with more pixels" {
     var rgba: [n * n * 4]u8 = @splat(255);
     for (0..n) |y| for (0..n) |x| {
         const on_border = x == 0 or y == 0 or x == n - 1 or y == n - 1;
-        const fixed_x = x < 5 or x > 6;
-        const fixed_y = y < 5 or y > 6;
+        const fixed_x = x < 5 or 6 < x;
+        const fixed_y = y < 5 or 6 < y;
         const value: u8 = if (!on_border) 200 else if ((x == 0 or x == n - 1) and !fixed_y or (y == 0 or y == n - 1) and !fixed_x) 100 else if (x == n - 1 and y == 0) 50 else 0;
         @memset(rgba[(y * n + x) * 4 ..][0..3], value);
     };
@@ -6128,9 +6128,9 @@ test "old lines of a terminal stay where they belong at every scale" {
         var y = a.y - height;
         var red = true;
         const u: fltk.platform.Units = .{ .scale = scale };
-        while (y > height) : (y -= height) {
+        while (height < y) : (y -= height) {
             const p = a.picture.at(@intCast(u.place(start + 5)), @intCast(@divTrunc(u.place(y) + u.place(y + height), 2)));
-            try expectEqual(red, p >> 16 > 0);
+            try expectEqual(red, 0 < p >> 16);
             // Also close to the edges.
             for ([_]i32{ u.place(y) + 1, u.place(y + height) - 2 }) |edge| {
                 try expectEqual(p, a.picture.at(@intCast(u.place(start + 5)), @intCast(edge)));
@@ -6247,7 +6247,7 @@ test "browser rows with widgets" {
     try push.widget.setStyle(.label_size, 30);
     push.widget.relayout();
     try app.check();
-    try expect(line.widget.rect.h > height);
+    try expect(height < line.widget.rect.h);
     try expectEqual(line.widget.rect.h, (try line.widget.measure()).h);
     // Drawing one changes nothing else.
     push.widget.redraw();
@@ -6488,7 +6488,7 @@ test "watching files" {
         var writes: usize = 0;
         fn read(file: std.c.fd_t, _: ?*anyopaque) void {
             const n = std.c.read(file, got[length..].ptr, 10 - length);
-            if (n > 0) length += @intCast(n) else {
+            if (0 < n) length += @intCast(n) else {
                 ended = true;
                 app.removeFile(file, .{ .read = true });
             }
@@ -6595,15 +6595,15 @@ test "where the text cursor is" {
     input.select(0, 0);
     try app.check();
     const first = s.headless.text_spot;
-    try expect(first.x >= 30 and first.x < 36 and first.y >= 35 and first.bottom() <= 59);
+    try expect(30 <= first.x and first.x < 36 and 35 <= first.y and first.bottom() <= 59);
     // Also with a selection, as it will be replaced.
     input.select(3, 0);
     try app.check();
-    try expect(s.headless.text_spot.x > first.x + 10);
+    try expect(first.x + 10 < s.headless.text_spot.x);
     _ = editor.group.widget.takeFocus();
     try app.check();
     const top = s.headless.text_spot;
-    try expect(top.x >= 20 and top.x < 40 and top.y >= 70 and top.y < 80);
+    try expect(20 <= top.x and top.x < 40 and 70 <= top.y and top.y < 80);
     try s.headless.post(window, .{ .key = .{ .key = .down, .down = true } });
     try app.check();
     try expectEqual(top.y + editor.line_height, s.headless.text_spot.y);
@@ -7038,7 +7038,7 @@ test "fonts for characters that others lack" {
         Fallback.languageOf("zh_TW.UTF-8") == .traditional and Fallback.languageOf("C") == .other);
     const rank = Fallback.rankOf;
     try expect(rank("/a/NotoSansTC-Regular.otf", .traditional) < rank("/a/NotoSansJP-Regular.otf", .traditional));
-    try expect(rank("/a/NotoSansTC-Regular.otf", .japanese) > rank("/a/NotoSansJP-Regular.otf", .japanese));
+    try expect(rank("/a/NotoSansJP-Regular.otf", .japanese) < rank("/a/NotoSansTC-Regular.otf", .japanese));
     for ([_]Fallback.Language{ .japanese, .korean, .simplified, .traditional }, 0..) |language, i| {
         for ([_][4][]const u8{
             .{ "NotoSansCJKjp-Regular.otf", "NotoSansCJKkr-Regular.otf", "NotoSansCJKsc-Regular.otf", "NotoSansCJKtc-Regular.otf" },
@@ -7101,7 +7101,7 @@ fn wrapWithoutSpaces(has_fonts: bool) !void {
     try app.check();
 
     // The text display: every row is as full as it can be, and begins well.
-    try expect(d.rowCount() > 2);
+    try expect(2 < d.rowCount());
     for (1..d.rowCount()) |row| {
         const at = try d.placeIn(row, 0);
         try expect(line_break.allowed(sentence, at));
@@ -7137,7 +7137,7 @@ fn wrapWithoutSpaces(has_fonts: bool) !void {
     try app.check();
     const first_end = input.cursor;
     try expectEqual(top, s.headless.text_spot.y);
-    try expect(first_end > 9 and first_end < sentence.len);
+    try expect(9 < first_end and first_end < sentence.len);
     try press(&s, window, .end, "");
     try expectEqual(first_end, input.cursor);
     try expect(line_break.allowed(sentence, first_end));
@@ -7175,7 +7175,7 @@ fn wrapWithoutSpaces(has_fonts: bool) !void {
             try app.check();
         }
         try expectEqual(from_index, @min(input.cursor, input.mark));
-        try expect(@max(input.cursor, input.mark) > from_index);
+        try expect(from_index < @max(input.cursor, input.mark));
         if (n == 0) try expectEqual(second, @max(input.cursor, input.mark));
         input.select(0, 0);
     }
@@ -7192,17 +7192,17 @@ fn wrapWithoutSpaces(has_fonts: bool) !void {
     try expectEqual(try std.unicode.utf8CountCodepoints(sentence), steps);
 
     // The help view, where nothing sticks out.
-    try expect(v.lines.items.len > 3);
+    try expect(3 < v.lines.items.len);
     try expect(v.size.w <= 150);
     const text = v.document.text;
     const begin = std.mem.indexOf(u8, text, sentence).?;
-    for (v.lines.items) |l| if (l.start > begin) try expect(line_break.allowed(text, l.start));
+    for (v.lines.items) |l| if (begin < l.start) try expect(line_break.allowed(text, l.start));
 
     // Labels. Two lines of about half the width.
     const one = try fltk.label.measureWith(.helvetica, 14, sentence, 10000, .{ .align_wrap = true });
     const two = try fltk.label.measureWith(.helvetica, 14, sentence, @divTrunc(one.w, 2) + 30, .{ .align_wrap = true });
     try expectEqual(2 * one.h, two.h);
-    try expect(two.w <= @divTrunc(one.w, 2) + 30 and two.w > @divTrunc(one.w, 2) - 30);
+    try expect(two.w <= @divTrunc(one.w, 2) + 30 and @divTrunc(one.w, 2) - 30 < two.w);
 }
 
 test "editing Hebrew and Arabic" {
@@ -7231,7 +7231,7 @@ test "editing Hebrew and Arabic" {
         for (0..12) |_| {
             try press(&s, window, .right, "");
             try app.check();
-            try expect(s.headless.text_spot.x > x);
+            try expect(x < s.headless.text_spot.x);
             x = s.headless.text_spot.x;
             const at = cursor.*;
             try single(&s, window, x + 1, w.rect.y + 8, .{});
@@ -7262,7 +7262,7 @@ test "editing Hebrew and Arabic" {
         // And then to the right.
         try press(&s, window, .none, "x");
         try app.check();
-        try expect(s.headless.text_spot.x > end + 10);
+        try expect(end + 10 < s.headless.text_spot.x);
         for (0..3) |_| try press(&s, window, .backspace, "");
         try expectEqual(text.len, cursor.*);
     }
@@ -7349,7 +7349,7 @@ test "editing Hindi and Thai" {
     const stops = [_]usize{ 0, 12, 18, text.len };
     var at: usize = 0;
     for (stops[1..]) |end| {
-        try expect(try app.fonts.widthAt(.helvetica, 14, text, &at) > 0);
+        try expect(0 < try app.fonts.widthAt(.helvetica, 14, text, &at));
         while (at < end) try expectEqual(0, try app.fonts.widthAt(.helvetica, 14, text, &at));
     }
     const window: *fltk.Window = try .create(400, 200, "test");
@@ -7425,7 +7425,7 @@ test "editing Hebrew and Arabic at random" {
             try press(&s, window, if (middle) .left else .right, "");
         }
         steps = 0;
-        while (cursor.* > 0) : (steps += 1) {
+        while (0 < cursor.*) : (steps += 1) {
             try expect(steps < 200);
             const middle = std.mem.indexOfScalar(u8, text[0..cursor.*], '\n') != null and std.mem.indexOfScalarPos(u8, text, cursor.*, '\n') != null;
             try press(&s, window, if (middle) .right else .left, "");
@@ -7447,14 +7447,14 @@ test "labels and pages from right to left" {
     const line = all[v.lines.items[0].first..v.lines.items[0].last];
     // The first word is at the right edge, and those in English go from left to right.
     const edge = line[0].x + line[0].w;
-    try expect(line[0].x > line[2].x and line[2].x > line[6].x and line[6].x > line[4].x);
-    try expect(edge > 380 - 2 * 3 - 20);
+    try expect(line[2].x < line[0].x and line[6].x < line[2].x and line[4].x < line[6].x);
+    try expect(380 - 2 * 3 - 20 < edge);
     // The bullet is right of its text.
     const item = all[v.lines.items[1].first..v.lines.items[1].last];
-    try expect(item[0].x > item[1].x + item[1].w);
+    try expect(item[1].x + item[1].w < item[0].x);
     try expect(all[v.lines.items[2].first].x == 0);
     try expect(all[v.lines.items[3].first].x == 0);
-    try expect(all[v.lines.items[4].first].x > 300);
+    try expect(300 < all[v.lines.items[4].first].x);
 
     // As wide as in any other order, and commands do not disturb it.
     const flags: fltk.Flags = .{ .align_wrap = true };
@@ -7536,10 +7536,10 @@ test "a table only asks for the cells that are seen" {
     model.asked = 0;
     t.reveal(500_000);
     try app.check();
-    try expect(model.asked <= most and model.last_row >= 500_000 and model.last_row < 500_010);
+    try expect(model.asked <= most and 500_000 <= model.last_row and model.last_row < 500_010);
     t.area.scrollBy(1000, 0);
     try app.check();
-    try expect(model.last_column >= 10 and model.last_column < 14);
+    try expect(10 <= model.last_column and model.last_column < 14);
     // The keys, too.
     model.asked = 0;
     try hold(&s, window, .end, .{});
@@ -7552,7 +7552,7 @@ test "a table only asks for the cells that are seen" {
     try t.rowsChanged();
     try app.check();
     try expectEqual(999_998, t.current.?);
-    try expect(t.full_height > 1 << 29 and t.full_height <= 1 << 30);
+    try expect(1 << 29 < t.full_height and t.full_height <= 1 << 30);
     try hold(&s, window, .end, .{});
     try expectEqual(t.shown - 1, t.current.?);
     try expect(t.shown < 60_000_000);
@@ -7666,7 +7666,7 @@ test "selecting and copying rows of a table" {
     try hold(&s, window, .char(' '), .{});
     try expectEqualSlices(usize, &.{ 0, 1, 2 }, rowsSelected(t, &buffer));
     try hold(&s, window, .page_down, .{});
-    try expect(t.current.? > 8 and t.area.y > 0);
+    try expect(8 < t.current.? and 0 < t.area.y);
 
     // A double click, after which the table may be gone.
     try app.check();
@@ -7719,7 +7719,7 @@ test "rows of a table with different heights" {
     try hold(&s, window, .end, .{});
     try expectEqual(49, t.current.?);
     try hold(&s, window, .page_up, .{});
-    try expect(t.current.? < 49 and heights[t.current.?] > 0);
+    try expect(t.current.? < 49 and 0 < heights[t.current.?]);
 }
 
 test "sorting and resizing the columns of a table" {
@@ -7846,9 +7846,9 @@ test "text that is too wide for its column in a table" {
     const x: u32 = @intCast(t.area.view.x);
     const y: u32 = @intCast(t.area.view.y);
     // The one that fits is at the right. The other one starts at the left, with the 1.
-    try expect(firstInk(window, x, x + 60, y, y + 19).? > x + 8);
+    try expect(x + 8 < firstInk(window, x, x + 60, y, y + 19).?);
     const start = firstInk(window, x, x + 60, y + 20, y + 39).?;
-    try expect(start >= x + 3 and start < x + 8);
+    try expect(x + 3 <= start and start < x + 8);
     // Only dots at the end, which are low.
     try expectEqual(null, firstInk(window, x + 48, x + 60, y + 20, y + 30));
     try expect(firstInk(window, x + 48, x + 60, y + 30, y + 39) != null);
@@ -7894,12 +7894,12 @@ test "kerning and ligatures" {
         try testing.expectApproxEqAbs(wanted, try app.fonts.width(.helvetica, 1000, text), 0.01);
         var total: f32 = 0;
         var i = text.len;
-        while (i > 0) {
+        while (0 < i) {
             i -= 1;
             var at = i;
             const w = try app.fonts.widthAt(.helvetica, 1000, text, &at);
             try expectEqual(i + 1, at);
-            try expect(w > 0);
+            try expect(0 < w);
             total += w;
         }
         try testing.expectApproxEqAbs(wanted, total, 0.01);
@@ -8022,7 +8022,7 @@ fn flatPatch(gpa: std.mem.Allocator, edge: u32, color: [3]u8) ![]u8 {
             color
         else if (x == side - 1 and y == 0)
             .{ 0, 0, 0 }
-        else if (along <= edge or along > edge + 2)
+        else if (along <= edge or edge + 2 < along)
             .{ 255, 0, 0 }
         else
             .{ 0, 255, 0 };
@@ -8102,7 +8102,7 @@ test "a theme changes widgets that are there, and can be taken away again" {
     try expectEqual(theme, fltk.Theme.current.?);
     try app.check();
     const button = buttons[0];
-    try expect(button.widget.rect.h >= 2 * 9 + 13);
+    try expect(2 * 9 + 13 <= button.widget.rect.h);
     try expectEqual(0x0ac81e, window.surface.at(@intCast(button.widget.rect.x + 2), @intCast(button.widget.rect.y + 2)));
     _ = button.widget.setState(true);
     try app.check();
@@ -8175,7 +8175,7 @@ test "layout: every kind of widget gets the size it measures in a theme" {
     defer gpa.free(changed);
     const made = try checkEveryWidget(null);
     defer gpa.free(made);
-    try expect(made.len > plain.len);
+    try expect(plain.len < made.len);
     try testing.expectEqualSlices(u32, made, changed);
 }
 
@@ -8306,7 +8306,7 @@ test "mistakes in themes" {
     const long: [500]u8 = @splat('x');
     var problem: fltk.Theme.Problem = .{};
     try testing.expectError(error.InvalidTheme, fltk.Theme.parse(&long, &.{}, &problem));
-    try expect(problem.text().len > 100);
+    try expect(100 < problem.text().len);
     // Cut off anywhere, and without memory at any time.
     const good = [_]fltk.Theme.File{ .{ .name = "button.png", .bytes = patch }, .{ .name = "field.PNG", .bytes = patch } };
     for (0..theme_text.len) |n| if (fltk.Theme.parse(theme_text[0..n], &good, null)) |t| t.deinit() else |_| {};
@@ -8510,7 +8510,7 @@ test "rows of a source with widgets that work" {
     try expectEqual('x', t.typed.get(2).?);
     try app.check();
     for (0..count) |i| if (t.part(@intCast(i), 1)) |w| {
-        if (i > 400) break;
+        if (400 < i) break;
         // Still in its row, out of sight.
         if (i == 2) continue;
         const input: *fltk.Input = @alignCast(@fieldParentPtr("widget", w));
@@ -8551,7 +8551,7 @@ test "rows of a source with widgets that work" {
     try t.click(&s, far, 0);
     try expect(far_check.flags.state and app.focus() == &b.group.widget);
     try wheel(&s, window, 50, 50, -200);
-    try expect(t.part(4, 0).?.parent.?.widget.rect.y > 0);
+    try expect(0 < t.part(4, 0).?.parent.?.widget.rect.y);
 
     // The arrow keys stay in the column, also where nothing was before.
     b.setCurrent(.init(&.{0}));
@@ -8585,7 +8585,7 @@ test "rows of a source with widgets that work" {
     try app.check();
     fltk.Style.default.label_size = old_size;
     const higher = @divExact(b.area.content.h, @as(i32, @intCast(t.names.items.len)));
-    try expect(higher > high);
+    try expect(high < higher);
     app.restyle();
     try app.check();
     try expectEqual(high * @as(i32, @intCast(t.names.items.len)), b.area.content.h);
@@ -8675,7 +8675,7 @@ test "a tree from a source with widgets in some rows" {
         const m = b.find(w).?;
         try expectEqual(m.path()[1] == 2, w.flags.state);
         // Next to the lines.
-        try expect(w.rect.x > b.area.view.x);
+        try expect(b.area.view.x < w.rect.x);
     }
     // Closing takes the focus out.
     b.setCurrent(.init(&.{1}));
@@ -8745,7 +8745,7 @@ const EditTable = struct {
         m.last = .{ .row = row, .column = column };
         const r = &m.list.items[row];
         if (column == 0) {
-            if (text.len > r.name.len) return false;
+            if (r.name.len < text.len) return false;
             r.name = @splat(0);
             @memcpy(r.name[0..text.len], text);
         } else {
@@ -8925,14 +8925,14 @@ test "editing the cells of a table" {
     // A click where it was selects what is there now, and keeps the text in its own row.
     try s.headless.click(window, 10 + old.x + 5, 10 + old.y + 5);
     try app.check();
-    try expect(t.editing == null and t.current.? > 6);
+    try expect(t.editing == null and 6 < t.current.?);
     try expectText("wait", m.name(6));
     // Typing scrolls back to it.
     try expect(try t.startEdit(6, 0));
     try app.check();
     try wheel(&s, window, x, y, 10);
     try Do.typed(&s, window, "back");
-    try expect(field.rect.y >= t.area.view.y and field.rect.bottom() <= t.area.view.bottom());
+    try expect(t.area.view.y <= field.rect.y and field.rect.bottom() <= t.area.view.bottom());
 
     // A header sorts the rows. The text was for the row as it was before.
     try s.headless.click(window, x, 10 + 8);
@@ -9136,7 +9136,7 @@ test "a table with widgets in its cells" {
     for (1..6) |column| high = @max(high, (try o.part(0, column).?.measure()).h);
     try expectEqual(high * count, t.area.content.h);
     try expectEqual((try o.part(0, 5).?.measure()).w, t.columnWidth(5));
-    try expect(t.columnWidth(3) >= (try o.part(0, 3).?.measure()).w);
+    try expect((try o.part(0, 3).?.measure()).w <= t.columnWidth(3));
     // Only one that is not at the left keeps its own width.
     const check = o.part(0, 2).?;
     try expectEqual((try check.measure()).w, check.rect.w);
@@ -9256,7 +9256,7 @@ test "a table with widgets in its cells" {
     try app.check();
     try expect(app.focus() == left);
     const seen = for (t.pool.items) |p| {
-        if (p.column == 2 and p.widget.visible() and p.widget.rect.y > t.area.view.y + 2) break p.widget;
+        if (p.column == 2 and p.widget.visible() and t.area.view.y + 2 < p.widget.rect.y) break p.widget;
     } else unreachable;
     const seen_row = t.placeOf(seen).?.row;
     const was_paid = o.list.items[seen_row].is_paid;
@@ -9316,7 +9316,7 @@ test "a table with widgets in its cells" {
     app.restyle();
     defer fltk.Style.default.label_size = old_size;
     try app.check();
-    try expect(t.area.content.h > high * count);
+    try expect(high * count < t.area.content.h);
     fltk.Style.default.label_size = old_size;
     app.restyle();
     try app.check();
@@ -9607,7 +9607,7 @@ test "a picture that moves" {
     // By itself, after about 50 ms.
     const start = app.now();
     while (Do.index(p) == 0) try app.wait(null);
-    try expect(app.now() - start > 40 * std.time.ns_per_ms);
+    try expect(40 * std.time.ns_per_ms < app.now() - start);
     try expectEqual(1, Do.index(p));
     // Drawing it again does not make it wait longer.
     const due = p.moving.due.?;
@@ -9859,7 +9859,7 @@ test "rows of a browser with widgets of different heights" {
                 try expectEqual(model.heights[row], w.rect.h);
                 seen += 1;
             }
-            try expect(seen >= 4);
+            try expect(4 <= seen);
         }
     };
     try Check.places(b, &notes);

@@ -108,7 +108,7 @@ fn plainText(bytes: []const u8) []const u8 {
         const c = bytes[i];
         if (c < ' ' and std.mem.indexOfScalar(u8, "\n\r\t\x0c\x1b", c) == null) return "";
         const n = std.unicode.utf8ByteSequenceLength(c) catch return "";
-        if (i + n > bytes.len) break;
+        if (bytes.len < i + n) break;
         _ = std.unicode.utf8Decode(bytes[i..][0..n]) catch return "";
         i += n;
     }
@@ -135,7 +135,7 @@ fn draw(w: *Widget, c: *Canvas) Error!void {
     try c.pushClip(r);
     defer c.popClip();
     c.setStyle(w.style, .{});
-    if (p.info.len > 0) {
+    if (0 < p.info.len) {
         const line: i32 = @intFromFloat(w.style.get(.label_size) + w.style.get(.leading));
         c.font = w.style.get(.label_font);
         c.size = w.style.get(.label_size);
@@ -156,7 +156,7 @@ fn draw(w: *Widget, c: *Canvas) Error!void {
     var lines = std.mem.splitScalar(u8, p.text, '\n');
     // One by one, as there is only room for some of them.
     while (lines.next()) |text| : (y += line) {
-        if (y + line > r.bottom()) break;
+        if (r.bottom() < y + line) break;
         try label_text.drawText(c, std.mem.trimEnd(u8, text, "\r"), .init(r.x, y, r.w, line), .{ .raw_label = true, .align_left = true });
     }
 }

@@ -38,7 +38,7 @@ const Work = struct {
             number += 1;
         }
         _ = bar.setValue(@as(f64, @floatFromInt(number)) / end * 100);
-        if (number >= end) stop();
+        if (end <= number) stop();
     }
 
     fn stop() void {

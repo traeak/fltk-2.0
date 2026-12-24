@@ -24,14 +24,14 @@ pub const Rectangle = struct {
     pub fn aligned(outer: Rectangle, w: i32, h: i32, flags: Flags) Rectangle {
         var out: Rectangle = .sized(w, h);
         if (flags.align_left) {
-            out.x = if (flags.align_right and w > outer.w) outer.right() - w else outer.x;
+            out.x = if (flags.align_right and outer.w < w) outer.right() - w else outer.x;
         } else if (flags.align_right) {
             out.x = outer.right() - w;
         } else {
             out.x = outer.x + ((outer.w - w) >> 1);
         }
         if (flags.align_top) {
-            out.y = if (flags.align_bottom and h > outer.h) outer.bottom() - h else outer.y;
+            out.y = if (flags.align_bottom and outer.h < h) outer.bottom() - h else outer.y;
         } else if (flags.align_bottom) {
             out.y = outer.bottom() - h;
         } else {
@@ -61,7 +61,7 @@ pub const Rectangle = struct {
         return r.w <= 0 or r.h <= 0;
     }
     pub fn contains(r: Rectangle, x: i32, y: i32) bool {
-        return x >= r.x and y >= r.y and x < r.right() and y < r.bottom();
+        return r.x <= x and r.y <= y and x < r.right() and y < r.bottom();
     }
     pub fn eql(a: Rectangle, b: Rectangle) bool {
         return a.x == b.x and a.y == b.y and a.w == b.w and a.h == b.h;

@@ -55,7 +55,7 @@ fn look(w: *fltk.Widget, _: ?*anyopaque) void {
 fn step(_: *fltk.Widget, data: ?*anyopaque) void {
     if (data == null) pages.next() else pages.previous();
     const i = pages.value().?;
-    if (i > 0) back.widget.activate() else back.widget.deactivate();
+    if (0 < i) back.widget.activate() else back.widget.deactivate();
     if (i + 1 < pages.group.children.items.len) forward.widget.activate() else forward.widget.deactivate();
 }
 

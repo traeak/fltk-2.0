@@ -39,7 +39,7 @@ const Index = struct {
         const count = try int(u16, data, start);
         if (count == 0) return .{};
         const size = try int(u8, data, start + 2);
-        if (size < 1 or size > 4) return error.InvalidFont;
+        if (size < 1 or 4 < size) return error.InvalidFont;
         var i: Index = .{ .count = count, .offset_size = size };
         i.offsets = try slice(data, start + 3, (i.count + 1) * size);
         const at = start + 3 + i.offsets.len;
@@ -57,7 +57,7 @@ const Index = struct {
     }
 
     fn get(i: Index, n: usize) Error![]const u8 {
-        if (n >= i.count) return error.InvalidFont;
+        if (i.count <= n) return error.InvalidFont;
         const start = try i.offset(n);
         const end = try i.offset(n + 1);
         if (end < start) return error.InvalidFont;
@@ -68,7 +68,7 @@ const Index = struct {
     fn subroutine(i: Index, number: f32) Error![]const u8 {
         const bias: f32 = if (i.count < 1240) 107 else if (i.count < 33900) 1131 else 32768;
         const n = number + bias;
-        if (!(n >= 0 and n < 65536)) return error.InvalidFont;
+        if (!(0 <= n and n < 65536)) return error.InvalidFont;
         return i.get(@intFromFloat(n));
     }
 };
@@ -171,7 +171,7 @@ fn localFor(c: *const Cff, glyph: u32) Error!Index {
             var low: usize = 0;
             var high: usize = try int(u16, p.select, 1);
             // The last one that begins at the glyph or before.
-            while (high - low > 1) {
+            while (1 < high - low) {
                 const middle = (low + high) / 2;
                 if (try int(u16, p.select, 3 + 3 * middle) <= glyph) low = middle else high = middle;
             }
@@ -320,7 +320,7 @@ fn Machine(Sink: type) type {
 
         /// True if the glyph is complete.
         fn run(m: *Self, code: []const u8, depth: u32) Error!bool {
-            if (depth > 10) return error.InvalidFont;
+            if (10 < depth) return error.InvalidFont;
             var i: usize = 0;
             while (i < code.len) {
                 if (m.left == 0) return error.InvalidFont;
@@ -386,7 +386,7 @@ fn Machine(Sink: type) type {
                     },
                     26, 27 => {
                         var n = v.len % 4;
-                        var side: f32 = if (n > 0) v[0] else 0;
+                        var side: f32 = if (0 < n) v[0] else 0;
                         while (n + 4 <= v.len) : (n += 4) {
                             m.curve(if (b == 26) .{ side, v[n], v[n + 1], v[n + 2], 0, v[n + 3] } else .{ v[n], side, v[n + 1], v[n + 2], v[n + 3], 0 });
                             side = 0;
@@ -434,7 +434,7 @@ fn Machine(Sink: type) type {
                     const dy = v[1] + v[3] + v[5] + v[7] + v[9];
                     m.curve(v[0..6].*);
                     // It ends at the height, or else at the side, where it began.
-                    m.curve(if (@abs(dx) > @abs(dy)) .{ v[6], v[7], v[8], v[9], v[10], -dy } else .{ v[6], v[7], v[8], v[9], -dx, v[10] });
+                    m.curve(if (@abs(dy) < @abs(dx)) .{ v[6], v[7], v[8], v[9], v[10], -dy } else .{ v[6], v[7], v[8], v[9], -dx, v[10] });
                 },
             }
         }

@@ -93,8 +93,8 @@ fn measure(w: *const Widget) Error!Widget.Size {
     out.w += if (a.horizontal == .never) content.w else @min(content.w, default_view.w);
     out.h += if (a.vertical == .never) content.h else @min(content.h, default_view.h);
     // Those that may be needed count, so that showing one takes no room away.
-    if (a.vertical == .always or a.vertical == .automatic and content.h > default_view.h) out.w += Scrollbar.thickness;
-    if (a.horizontal == .always or a.horizontal == .automatic and content.w > default_view.w) out.h += Scrollbar.thickness;
+    if (a.vertical == .always or a.vertical == .automatic and default_view.h < content.h) out.w += Scrollbar.thickness;
+    if (a.horizontal == .always or a.horizontal == .automatic and default_view.w < content.w) out.h += Scrollbar.thickness;
     return out;
 }
 

@@ -128,7 +128,7 @@ pub fn hide(d: *HelpDialog) void {
 fn updateButtons(d: *HelpDialog) void {
     const size = d.view.group.widget.style.get(.text_size);
     for ([_]*Button{ d.back, d.forward, d.smaller, d.larger }, [_]bool{
-        d.current > 0, d.current + 1 < d.visits.items.len, size > smallest, size < largest,
+        0 < d.current, d.current + 1 < d.visits.items.len, smallest < size, size < largest,
     }) |b, on| if (on) b.widget.activate() else b.widget.deactivate();
 }
 
@@ -140,12 +140,12 @@ fn pageShown(_: *Widget, data: ?*anyopaque) void {
 fn visited(d: *HelpDialog) Error!void {
     d.found_end = 0;
     const title = d.view.title();
-    try d.window.widget().copyLabel(if (title.len > 0) title else texts.title);
+    try d.window.widget().copyLabel(if (0 < title.len) title else texts.title);
     if (d.is_moving) return;
     const name = try app.gpa.dupe(u8, d.view.name);
     errdefer app.gpa.free(name);
     try d.visits.ensureUnusedCapacity(app.gpa, 1);
-    if (d.visits.items.len > 0) {
+    if (0 < d.visits.items.len) {
         d.visits.items[d.current].at = d.view.previous_position;
         for (d.visits.items[d.current + 1 ..]) |v| app.gpa.free(v.name);
         d.visits.shrinkRetainingCapacity(d.current + 1);
@@ -178,7 +178,7 @@ fn pushed(w: *Widget, data: ?*anyopaque) void {
 
 fn push(d: *HelpDialog, w: *Widget) Error!void {
     if (w == &d.back.widget) {
-        if (d.current > 0) try d.go(d.current - 1);
+        if (0 < d.current) try d.go(d.current - 1);
     } else if (w == &d.forward.widget) {
         if (d.current + 1 < d.visits.items.len) try d.go(d.current + 1);
     } else {

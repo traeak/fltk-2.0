@@ -94,7 +94,7 @@ fn directoryClicked(_: *Widget, data: ?*anyopaque) void {
 fn goTo(f: *FileInput, directory: []const u8) Error!void {
     const old = f.text();
     const name = if (files.kindOf(app.io, old) == .directory) "" else std.fs.path.basename(old);
-    const between = if (directory.len > 0 and std.fs.path.isSep(directory[directory.len - 1])) "" else std.fs.path.sep_str;
+    const between = if (0 < directory.len and std.fs.path.isSep(directory[directory.len - 1])) "" else std.fs.path.sep_str;
     const new = try std.mem.concat(app.gpa, u8, &.{ directory, between, name });
     defer app.gpa.free(new);
     if (!std.mem.eql(u8, new, old)) try f.input.replace(0, old.len, new);

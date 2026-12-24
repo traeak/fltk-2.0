@@ -88,7 +88,7 @@ fn measure(w: *const Widget) Error!Size {
     var empty = center == null;
     // From the inside out.
     var i = g.children.items.len;
-    while (i > 0) {
+    while (0 < i) {
         i -= 1;
         const child = g.children.items[i];
         if (!child.visible() or child == center) continue;

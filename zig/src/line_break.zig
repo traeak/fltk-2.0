@@ -12,7 +12,7 @@ const std = @import("std");
 /// If a new line may begin with the character at this byte. False next to spaces, as those that
 /// wrap text know about them.
 pub fn allowed(text: []const u8, at: usize) bool {
-    if (at == 0 or at >= text.len) return false;
+    if (at == 0 or text.len <= at) return false;
     if (text[at] < 128 and text[at - 1] < 128) return false;
     const after = decode(text, at) orelse return false;
     if (isMark(after) or never(after)) return false;
@@ -24,7 +24,7 @@ pub fn allowed(text: []const u8, at: usize) bool {
         if (before == 0x200b) return true;
         // These hold together what is on both sides.
         if (before == 0x200d or never(before)) return false;
-        if (isMark(before) and i > 0) continue;
+        if (isMark(before) and 0 < i) continue;
         return between(before, after);
     }
 }
@@ -37,14 +37,14 @@ fn between(before: u21, after: u21) bool {
 
 fn decode(text: []const u8, at: usize) ?u21 {
     const len = std.unicode.utf8ByteSequenceLength(text[at]) catch return null;
-    if (len > text.len - at) return null;
+    if (text.len - at < len) return null;
     return std.unicode.utf8Decode(text[at..][0..len]) catch null;
 }
 
 /// Of the character that ends here.
 fn start(text: []const u8, end: usize) ?usize {
     for (1..5) |n| {
-        if (n > end) return null;
+        if (end < n) return null;
         if (text[end - n] & 0xc0 != 0x80) return end - n;
     }
     return null;

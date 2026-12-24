@@ -20,7 +20,7 @@ var text: *fltk.Input = undefined;
 
 fn sizeChanged(_: *fltk.Widget, _: ?*anyopaque) void {
     const n = std.fmt.parseFloat(f32, size.text()) catch return;
-    if (!(n >= 4 and n <= 100)) return;
+    if (!(4 <= n and n <= 100)) return;
     text.widget.setStyle(.text_size, n) catch |err| return fltk.app.fail(err);
     status.set(.left, "Size {d}{s}", .{ n, if (size.value() == null) ", not in the list" else "" }) catch |err| fltk.app.fail(err);
 }

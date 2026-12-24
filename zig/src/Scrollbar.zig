@@ -83,7 +83,7 @@ pub fn set(b: *Scrollbar, first: f64, shown: f64, total: f64) void {
 /// What a click beside the knob moves by.
 pub fn page(b: *const Scrollbar) f64 {
     const line = b.slider.number.line();
-    return if (b.shown > 2 * line) b.shown - line else line;
+    return if (2 * line < b.shown) b.shown - line else line;
 }
 
 fn measure(w: *const Widget) Widget.Error!Widget.Size {

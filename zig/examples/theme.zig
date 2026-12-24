@@ -79,7 +79,7 @@ pub fn main(process: std.process.Init) !void {
 
     var chosen: usize = 1;
     const args = try process.minimal.args.toSlice(process.arena.allocator());
-    if (args.len > 1 and !std.mem.startsWith(u8, args[1], "--")) {
+    if (1 < args.len and !std.mem.startsWith(u8, args[1], "--")) {
         var problem: Theme.Problem = .{};
         themes[3] = Theme.load(args[1], &problem) catch |err| {
             if (err == error.InvalidTheme) std.debug.print("{f}\n", .{problem});

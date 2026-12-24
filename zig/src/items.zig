@@ -177,7 +177,7 @@ fn measureItem(w: *const Widget) Error!Widget.Size {
     const s = w.style;
     const size = s.get(.text_size);
     var out: Widget.Size = .{ .w = 0, .h = 0 };
-    if (w.label.len > 0) {
+    if (0 < w.label.len) {
         out = try label_text.measureWith(s.get(.text_font), size, w.label, 0, w.flags);
         out.w += @intFromFloat(size / 2);
         out.h += @intFromFloat(s.get(.leading));

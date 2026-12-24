@@ -39,7 +39,7 @@ const Huffman = struct {
         var index: usize = 0;
         for (counts, 1..) |n, len| {
             h.offsets[len] = @as(i32, @intCast(index)) - @as(i32, @intCast(code));
-            if (code + n > @as(u32, 1) << @intCast(len)) return error.InvalidJpeg;
+            if (@as(u32, 1) << @intCast(len) < code + n) return error.InvalidJpeg;
             for (0..n) |_| {
                 if (len <= 9) {
                     const shift: u4 = @intCast(9 - len);
@@ -136,7 +136,7 @@ const Bits = struct {
             if (code < h.ends[len]) {
                 b.count -= @intCast(len);
                 const index = @as(i32, @intCast(code)) + h.offsets[len];
-                return if (index >= 0 and index < 256) h.values[@intCast(index)] else error.InvalidJpeg;
+                return if (0 <= index and index < 256) h.values[@intCast(index)] else error.InvalidJpeg;
             }
         }
         return error.InvalidJpeg;
@@ -203,7 +203,7 @@ const Decoder = struct {
             const m = d.marker() orelse break;
             d.readSegment(m) catch |err| {
                 // Shows what has come so far.
-                if (err != error.OutOfMemory and scans > 0) break;
+                if (err != error.OutOfMemory and 0 < scans) break;
                 return err;
             };
             if (m == 0xda) scans += 1;
@@ -232,7 +232,7 @@ const Decoder = struct {
             },
             0xee => {
                 const s = try d.segment();
-                if (s.len >= 12 and std.mem.startsWith(u8, s, "Adobe")) d.adobe = s[11];
+                if (12 <= s.len and std.mem.startsWith(u8, s, "Adobe")) d.adobe = s[11];
             },
             // Without loss, or with arithmetic coding.
             0xc3, 0xc5...0xc7, 0xc9...0xcb, 0xcd...0xcf => return error.UnsupportedJpeg,
@@ -243,7 +243,7 @@ const Decoder = struct {
     }
 
     fn readFrame(d: *Decoder, s: []const u8) Error!void {
-        if (d.components.len > 0 or s.len < 6) return error.InvalidJpeg;
+        if (0 < d.components.len or s.len < 6) return error.InvalidJpeg;
         if (s[0] != 8) return error.UnsupportedJpeg;
         d.height = std.mem.readInt(u16, s[1..3], .big);
         d.width = std.mem.readInt(u16, s[3..5], .big);
@@ -257,7 +257,7 @@ const Decoder = struct {
         for (all, 0..) |*c, i| {
             const b = s[6 + 3 * i ..][0..3];
             c.* = .{ .id = b[0], .h = b[1] >> 4, .v = b[1] & 15, .quant_index = b[2] };
-            if (c.h < 1 or c.h > 4 or c.v < 1 or c.v > 4 or c.quant_index > 3) return error.InvalidJpeg;
+            if (c.h < 1 or 4 < c.h or c.v < 1 or 4 < c.v or 3 < c.quant_index) return error.InvalidJpeg;
             d.most_h = @max(d.most_h, c.h);
             d.most_v = @max(d.most_v, c.v);
         }
@@ -281,11 +281,11 @@ const Decoder = struct {
 
     fn readHuffman(d: *Decoder, segment_: []const u8) Error!void {
         var s = segment_;
-        while (s.len > 0) {
-            if (s.len < 17 or s[0] & 15 > 3 or s[0] >> 4 > 1) return error.InvalidJpeg;
+        while (0 < s.len) {
+            if (s.len < 17 or 3 < s[0] & 15 or 1 < s[0] >> 4) return error.InvalidJpeg;
             var n: usize = 0;
             for (s[1..17]) |c| n += c;
-            if (n > 256 or s.len < 17 + n) return error.InvalidJpeg;
+            if (256 < n or s.len < 17 + n) return error.InvalidJpeg;
             const tables = if (s[0] >> 4 == 0) &d.dc_tables else &d.ac_tables;
             tables[s[0] & 15] = try .init(s[1..17], s[17..][0..n]);
             s = s[17 + n ..];
@@ -294,10 +294,10 @@ const Decoder = struct {
 
     fn readQuants(d: *Decoder, segment_: []const u8) Error!void {
         var s = segment_;
-        while (s.len > 0) {
+        while (0 < s.len) {
             const wide = s[0] >> 4 != 0;
             const len: usize = if (wide) 129 else 65;
-            if (s[0] & 15 > 3 or s.len < len) return error.InvalidJpeg;
+            if (3 < s[0] & 15 or s.len < len) return error.InvalidJpeg;
             var table: [64]u16 = undefined;
             for (zigzag, 0..) |to, i| table[to] = if (wide) std.mem.readInt(u16, s[1 + 2 * i ..][0..2], .big) else s[1 + i];
             d.quants[s[0] & 15] = table;
@@ -308,14 +308,14 @@ const Decoder = struct {
     fn readScan(d: *Decoder, s: []const u8) Error!void {
         if (s.len < 1 or d.components.len == 0) return error.InvalidJpeg;
         const n = s[0];
-        if (n < 1 or n > d.components.len or s.len < 4 + 2 * @as(usize, n)) return error.InvalidJpeg;
+        if (n < 1 or d.components.len < n or s.len < 4 + 2 * @as(usize, n)) return error.InvalidJpeg;
         const last = s[1 + 2 * @as(usize, n) ..];
         const scan: Scan = if (d.progressive)
             .{ .start = last[0], .end = last[1], .high = @intCast(last[2] >> 4), .low = @intCast(last[2] & 15) }
         else
             .{ .start = 0, .end = 63, .high = 0, .low = 0 };
-        if (scan.start > scan.end or scan.end > 63 or scan.low > 13) return error.InvalidJpeg;
-        if (d.progressive and ((scan.start == 0) != (scan.end == 0) or (scan.start > 0 and n > 1))) return error.InvalidJpeg;
+        if (scan.end < scan.start or 63 < scan.end or 13 < scan.low) return error.InvalidJpeg;
+        if (d.progressive and ((scan.start == 0) != (scan.end == 0) or (0 < scan.start and 1 < n))) return error.InvalidJpeg;
 
         var chosen: [4]*Component = undefined;
         for (chosen[0..n], 0..) |*to, i| {
@@ -327,9 +327,9 @@ const Decoder = struct {
             const c = to.*;
             c.dc_table = b[1] >> 4;
             c.ac_table = b[1] & 15;
-            if (c.dc_table > 3 or c.ac_table > 3) return error.InvalidJpeg;
+            if (3 < c.dc_table or 3 < c.ac_table) return error.InvalidJpeg;
             if (scan.start == 0 and scan.high == 0 and d.dc_tables[c.dc_table] == null) return error.InvalidJpeg;
-            if (scan.end > 0 and d.ac_tables[c.ac_table] == null) return error.InvalidJpeg;
+            if (0 < scan.end and d.ac_tables[c.ac_table] == null) return error.InvalidJpeg;
             if (c.quant == null) c.quant = d.quants[c.quant_index] orelse return error.InvalidJpeg;
         }
         d.readBlocks(scan, chosen[0..n]);
@@ -348,7 +348,7 @@ const Decoder = struct {
         d.reset(chosen);
         var is_bad = false;
         for (0..count) |i| {
-            if (d.interval > 0 and i > 0 and i % d.interval == 0) {
+            if (0 < d.interval and 0 < i and i % d.interval == 0) {
                 if (!bits.restart()) return;
                 d.reset(chosen);
                 is_bad = false;
@@ -389,7 +389,7 @@ const Decoder = struct {
 
     fn difference(d: *Decoder, bits: *Bits, c: *Component) Error!void {
         const n = try bits.symbol(&d.dc_tables[c.dc_table].?);
-        if (n > 15) return error.InvalidJpeg;
+        if (15 < n) return error.InvalidJpeg;
         c.dc +%= bits.signed(@intCast(n));
     }
 
@@ -404,7 +404,7 @@ const Decoder = struct {
             if (n == 0 and s != 0xf0) return;
             k += s >> 4;
             if (n == 0) continue;
-            if (k > 63) return error.InvalidJpeg;
+            if (63 < k) return error.InvalidJpeg;
             block[zigzag[k]] = @truncate(bits.signed(n));
         }
     }
@@ -417,7 +417,7 @@ const Decoder = struct {
     }
 
     fn readMore(d: *Decoder, bits: *Bits, scan: Scan, c: *Component, block: *[64]i16) Error!void {
-        if (d.empty > 0) {
+        if (0 < d.empty) {
             d.empty -= 1;
             return;
         }
@@ -433,7 +433,7 @@ const Decoder = struct {
             }
             k += skipped;
             if (n == 0) continue;
-            if (k > scan.end) return error.InvalidJpeg;
+            if (scan.end < k) return error.InvalidJpeg;
             block[zigzag[k]] = @truncate(bits.signed(n) << scan.low);
         }
     }
@@ -458,7 +458,7 @@ const Decoder = struct {
                 const v = &block[zigzag[k]];
                 if (v.* != 0) {
                     improve(bits, v, one);
-                } else if (skipped > 0) {
+                } else if (0 < skipped) {
                     skipped -= 1;
                 } else {
                     v.* = new;
@@ -477,7 +477,7 @@ const Decoder = struct {
 
     fn improve(bits: *Bits, v: *i16, one: i16) void {
         if (bits.take(1) == 0 or v.* & one != 0) return;
-        v.* +%= if (v.* > 0) one else -one;
+        v.* +%= if (0 < v.*) one else -one;
     }
 
     // Pixels
@@ -600,7 +600,7 @@ fn turnOf(segment: []const u8) ?Turn {
     if (s.len < 8) return null;
     const order: std.builtin.Endian = if (std.mem.startsWith(u8, s, "II")) .little else if (std.mem.startsWith(u8, s, "MM")) .big else return null;
     const start: usize = std.mem.readInt(u32, s[4..8], order);
-    if (start > s.len or s.len - start < 2) return null;
+    if (s.len < start or s.len - start < 2) return null;
     const count = std.mem.readInt(u16, s[start..][0..2], order);
     var rest = s[start + 2 ..];
     for (0..count) |_| {
@@ -608,7 +608,7 @@ fn turnOf(segment: []const u8) ?Turn {
         const is_short = std.mem.readInt(u16, rest[2..4], order) == 3;
         if (std.mem.readInt(u16, rest[0..2], order) == 0x112 and is_short) {
             const v = std.mem.readInt(u16, rest[8..10], order);
-            return if (v >= 1 and v <= 8) @fromBackingInt(@intCast(v)) else null;
+            return if (1 <= v and v <= 8) @fromBackingInt(@intCast(v)) else null;
         }
         rest = rest[12..];
     }
@@ -687,12 +687,12 @@ pub fn sizeOf(data: []const u8) ?image.Size {
             continue;
         }
         if (m == 0xda or m == 0xd9) return null;
-        if (m >= 0xc0 and m <= 0xcf and m != 0xc4 and m != 0xc8 and m != 0xcc) return (turn orelse Turn.none).apply(.{
+        if (0xc0 <= m and m <= 0xcf and m != 0xc4 and m != 0xc8 and m != 0xcc) return (turn orelse Turn.none).apply(.{
             .width = std.mem.readInt(u16, data[pos + 7 ..][0..2], .big),
             .height = std.mem.readInt(u16, data[pos + 5 ..][0..2], .big),
         });
         const len: usize = std.mem.readInt(u16, data[pos + 2 ..][0..2], .big);
-        if (m == 0xe1 and turn == null and len >= 2 and pos + 2 + len <= data.len) turn = turnOf(data[pos + 4 .. pos + 2 + len]);
+        if (m == 0xe1 and turn == null and 2 <= len and pos + 2 + len <= data.len) turn = turnOf(data[pos + 4 .. pos + 2 + len]);
         pos += 2 + len;
     }
     return null;

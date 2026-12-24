@@ -302,7 +302,7 @@ fn rowHeight(b: *const Browser, m: *const Mark, w: *Widget) Error!i32 {
     if (b.row_height) |h| return h;
     if (b.isPooled(m)) return b.pooledHeight();
     // From measureRows().
-    if (b.source == null and w.rect.h > 0) return w.rect.h;
+    if (b.source == null and 0 < w.rect.h) return w.rect.h;
     return @max(1, (try b.measureRow(w)).h);
 }
 
@@ -333,7 +333,7 @@ fn placeLive(b: *Browser) Error!void {
     var it = b.first_visible;
     while (it) |m| : (it = try b.next(m)) {
         const y = b.area.view.y + m.y - b.area.y;
-        if (y >= b.area.view.bottom()) break;
+        if (b.area.view.bottom() <= y) break;
         const v = try b.item(m);
         if (!b.isLive(v)) continue;
         const left = b.indent(&m);
@@ -403,7 +403,7 @@ fn fillPooled(b: *Browser, p: *Pooled) Error!void {
 fn checkPool(b: *Browser) void {
     const same = if (b.pool_source) |old| if (b.source) |new| old.context == new.context and old.vtable == new.vtable else false else b.source == null;
     if (!same) {
-        if (b.pool.items.len > 0) b.keepFocus(&b.items.widget);
+        if (0 < b.pool.items.len) b.keepFocus(&b.items.widget);
         for (b.pool.items) |p| p.widget.destroy();
         b.pool.clearRetainingCapacity();
         b.pool_source = b.source;
@@ -445,7 +445,7 @@ fn placePooled(b: *Browser) Error!void {
         var it = b.first_visible;
         while (it) |m| : (it = try b.next(m)) {
             const y = view.y + m.y - b.area.y;
-            if (y >= view.bottom()) break;
+            if (view.bottom() <= y) break;
             if (!b.isPooled(&m)) continue;
             const p = b.pooledFor(&m) orelse if (takes) try b.sparePooled() else continue;
             p.is_seen = true;
@@ -560,7 +560,7 @@ fn destroyItems(w: *Widget) void {
 }
 
 fn exists(b: *const Browser, m: *const Mark) bool {
-    for (m.path(), 0..) |i, level| if (i >= (b.rowsOf().children(m.path()[0..level]) orelse 0)) return false;
+    for (m.path(), 0..) |i, level| if ((b.rowsOf().children(m.path()[0..level]) orelse 0) <= i) return false;
     return true;
 }
 
@@ -743,7 +743,7 @@ fn layout(w: *Widget) Error!void {
     const high = @min(try b.heads.height(), inside.h);
     b.heads.strip = .init(inside.x, inside.y, inside.w, high);
     inside.setTop(inside.y + high);
-    if (b.heads.list.len > 0) b.extent.w = b.heads.leastWidth();
+    if (0 < b.heads.list.len) b.extent.w = b.heads.leastWidth();
     b.area.arrange(inside, b.extent);
     if (!b.area.view.isEmpty()) if (b.wanted_in_view) |wanted| {
         b.wanted_in_view = null;
@@ -834,7 +834,7 @@ fn rowAtMouse(b: *const Browser) Error!?Mark {
 fn onBox(b: *const Browser, m: *const Mark) bool {
     if (b.rowsOf().children(m.path()) == null) return false;
     const right = b.area.view.x - b.area.x + b.indent(m);
-    return app.current.x < right and app.current.x >= right - b.boxWidth();
+    return app.current.x < right and right - b.boxWidth() <= app.current.x;
 }
 
 // Events
@@ -893,7 +893,7 @@ fn handleEvent(b: *Browser, e: Event) Error!bool {
             if (!w.reallyVisible()) return false;
             var it = b.first_visible;
             while (it) |m| : (it = try b.next(m)) {
-                if (m.y >= b.area.y + b.area.view.h) break;
+                if (b.area.y + b.area.view.h <= m.y) break;
                 if (try b.liveWidget(&m)) |v| if (v.send(e)) return true;
             }
             return false;
@@ -1077,8 +1077,8 @@ fn handleKey(b: *Browser) Error!bool {
                 try b.toggle(c);
                 return true;
             }
-            if (key == .right and (inside orelse 0) > 0) to = try b.next(c);
-            if (key == .left and c.level > 0) to = try walk.locate(b.rowsOf(), .init(c.path()[0..c.level]));
+            if (key == .right and 0 < (inside orelse 0)) to = try b.next(c);
+            if (key == .left and 0 < c.level) to = try walk.locate(b.rowsOf(), .init(c.path()[0..c.level]));
             if (to == null) {
                 // Nothing to open or close here.
                 const line = b.area.vertical_bar.slider.number.line();
@@ -1133,7 +1133,7 @@ fn drawRows(b: *Browser, c: *Canvas) Error!void {
     var it = b.first_visible;
     while (it) |m| {
         const y = view.y + m.y - b.area.y;
-        if (y >= view.bottom()) break;
+        if (view.bottom() <= y) break;
         const v = try b.item(m);
         const h = try b.rowHeight(&m, v);
         const left = b.indent(&m);
@@ -1142,8 +1142,8 @@ fn drawRows(b: *Browser, c: *Canvas) Error!void {
         const is_current = if (b.current) |current| current.eql(&m) else false;
         {
             // Columns begin at the same place on all levels.
-            if (b.heads.widths.len > 0) b.heads.widths[0] -= left;
-            defer if (b.heads.widths.len > 0) {
+            if (0 < b.heads.widths.len) b.heads.widths[0] -= left;
+            defer if (0 < b.heads.widths.len) {
                 b.heads.widths[0] += left;
             };
             const outer = label_text.column_widths;

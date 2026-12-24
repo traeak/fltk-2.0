@@ -110,7 +110,7 @@ pub const Key = enum(u32) {
     }
     pub fn character(k: Key) ?u21 {
         const v: u32 = @backingInt(k);
-        return if (v >= ' ' and v < 0xff00) @intCast(v) else null;
+        return if (' ' <= v and v < 0xff00) @intCast(v) else null;
     }
 };
 
@@ -189,7 +189,7 @@ pub const State = struct {
     /// typing that.
     pub fn letter(s: *const State) ?u8 {
         const m = s.modifiers;
-        if (s.text.len == 1 and s.text[0] >= ' ' and s.text[0] < 127) return s.text[0];
+        if (s.text.len == 1 and ' ' <= s.text[0] and s.text[0] < 127) return s.text[0];
         if (!m.ctrl and !m.alt and !m.meta) return null;
         const c = s.key.character() orelse return null;
         return if (c < 127) @intCast(c) else null;

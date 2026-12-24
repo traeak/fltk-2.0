@@ -178,7 +178,7 @@ fn scaleOf(context: *anyopaque, handle: ?platform.Handle) f32 {
 /// It is zero if SDL does not know. And it may come from sizes that were rounded, like
 /// 1.498 for 1.5; the steps are those of Wayland.
 fn usable(v: f32) f32 {
-    return if (std.math.isFinite(v) and v >= 1) @round(v * 120) / 120 else 1;
+    return if (std.math.isFinite(v) and 1 <= v) @round(v * 120) / 120 else 1;
 }
 
 fn densityOf(display: sdl.DisplayId) f32 {
@@ -371,7 +371,7 @@ fn setLimits(context: *anyopaque, handle: platform.Handle, limits: platform.Size
 }
 
 fn isFixed(l: platform.SizeLimits) bool {
-    return l.max_w > 0 and l.max_h > 0 and l.max_w <= l.min_w and l.max_h <= l.min_h;
+    return 0 < l.max_w and 0 < l.max_h and l.max_w <= l.min_w and l.max_h <= l.min_h;
 }
 
 fn writeLimits(window: *sdl.Window, limits: platform.SizeLimits) void {
@@ -489,7 +489,7 @@ fn requestClipboard(_: *anyopaque, which: event.Clipboard) void {
     } orelse return;
     defer sdl.SDL_free(text);
     const bytes = std.mem.span(text);
-    if (bytes.len > 0) app.pasted(bytes);
+    if (0 < bytes.len) app.pasted(bytes);
 }
 
 // Menus
@@ -561,7 +561,7 @@ fn wait(context: *anyopaque, timeout_ns: ?u64) Error!void {
     // Rounded up, or else it would spin until the time is over.
     var ms: i32 = if (app.damaged) 0 else if (timeout_ns) |ns| std.math.lossyCast(i32, (ns +| 999_999) / 1_000_000) else -1;
     // Such a press is no event. With Wayland it cannot be found out at all.
-    if (b.grabbed and !b.is_wayland and (ms < 0 or ms > 25)) ms = 25;
+    if (b.grabbed and !b.is_wayland and (ms < 0 or 25 < ms)) ms = 25;
     defer b.checkButtons();
     var e: sdl.Event = undefined;
     if (!sdl.SDL_WaitEventTimeout(&e, ms)) return;
@@ -577,7 +577,7 @@ fn dispatch(b: *Sdl3, e: *const sdl.Event) void {
         return;
     }
     if (e.type == sdl.EVENT_QUIT) return b.closeAll();
-    if (e.type >= sdl.EVENT_DROP_FILE and e.type <= sdl.EVENT_DROP_POSITION)
+    if (sdl.EVENT_DROP_FILE <= e.type and e.type <= sdl.EVENT_DROP_POSITION)
         return b.dispatchDrop(&e.drop) catch |err| app.fail(err);
     const id = switch (e.type) {
         sdl.EVENT_WINDOW_FIRST...sdl.EVENT_WINDOW_LAST,
@@ -642,7 +642,7 @@ fn dispatch(b: *Sdl3, e: *const sdl.Event) void {
             // Freed when a menu or dialog waits for events.
             const text = b.gpa.dupe(u8, std.mem.span(e.text.text orelse return)) catch |err| return app.fail(err);
             defer b.gpa.free(text);
-            if (text.len > 0) app.dispatch(window, .{ .text = text });
+            if (0 < text.len) app.dispatch(window, .{ .text = text });
             return;
         },
         sdl.EVENT_MOUSE_MOTION => .{ .pointer_move = at(b.unitsOf(s), e.motion.x, e.motion.y) },
@@ -682,7 +682,7 @@ fn dispatchDrop(b: *Sdl3, e: *const sdl.DropEvent) error{OutOfMemory}!void {
         },
         // Each line comes separately.
         sdl.EVENT_DROP_TEXT => {
-            if (b.dropped_text.items.len > 0) try b.dropped_text.append(b.gpa, '\n');
+            if (0 < b.dropped_text.items.len) try b.dropped_text.append(b.gpa, '\n');
             try b.dropped_text.appendSlice(b.gpa, std.mem.span(e.data orelse return));
         },
         sdl.EVENT_DROP_COMPLETE => {
@@ -699,8 +699,8 @@ fn dispatchDrop(b: *Sdl3, e: *const sdl.DropEvent) error{OutOfMemory}!void {
             const over = b.find(e.window_id);
             const p = at(b.unitsOf(over), e.x, e.y);
             const window = if (over) |s| s.window else null;
-            const what: app.Dropped = if (paths.items.len > 0) .{ .files = paths.items } else .{ .text = text.items };
-            const is_something = paths.items.len > 0 or text.items.len > 0;
+            const what: app.Dropped = if (0 < paths.items.len) .{ .files = paths.items } else .{ .text = text.items };
+            const is_something = 0 < paths.items.len or 0 < text.items.len;
             // Without anything it only left the window.
             if (window == null or !is_something or !app.dropped(window.?, p.x, p.y, what)) app.dragLeave();
         },
@@ -721,7 +721,7 @@ fn closeAll(b: *Sdl3) void {
     while (true) {
         var next: ?*const Shown = null;
         for (b.shown.items) |*s| {
-            if (s.kind == .normal and s.id < last and (next == null or s.id > next.?.id)) next = s;
+            if (s.kind == .normal and s.id < last and (next == null or next.?.id < s.id)) next = s;
         }
         const s = next orelse return;
         last = s.id;
@@ -761,7 +761,7 @@ fn byteOf(text: []const u8, from_byte: usize, characters: i32) usize {
 fn trackKey(b: *Sdl3, e: *const sdl.Event) bool {
     if (e.type != sdl.EVENT_KEY_DOWN and e.type != sdl.EVENT_KEY_UP) return false;
     const code = e.key.scancode;
-    if (code >= b.held.capacity()) return e.key.repeat;
+    if (b.held.capacity() <= code) return e.key.repeat;
     if (e.type == sdl.EVENT_KEY_DOWN) {
         // It repeats sooner than that. After that it may have been released
         // without anyone telling.
@@ -786,7 +786,7 @@ fn dispatchKey(b: *Sdl3, window: *Window, e: *const sdl.KeyboardEvent, repeated:
         // and until then no shortcut should think that this is one.
         if (text.len == 0 and !command and isCharacter(e.key)) return;
         // On a Mac, alt types other characters.
-        if (text.len > 0 and @import("builtin").os.tag.isDarwin()) held.alt = false;
+        if (0 < text.len and @import("builtin").os.tag.isDarwin()) held.alt = false;
     }
     app.dispatch(window, .{ .key = .{
         .key = translate(e.key, held.num_lock, text),
@@ -816,7 +816,7 @@ fn takeText(b: *Sdl3, id: sdl.WindowId) error{OutOfMemory}![]u8 {
 }
 
 fn isCharacter(key: u32) bool {
-    return key >= ' ' and key != 127 and key < 0x20000000;
+    return ' ' <= key and key != 127 and key < 0x20000000;
 }
 
 fn translate(key: u32, num_lock: bool, text: []const u8) event.Key {
@@ -854,7 +854,7 @@ fn translate(key: u32, num_lock: bool, text: []const u8) event.Key {
         0x40000059...0x40000063 => number: {
             const i = key - 0x40000059;
             const cursor = [_]event.Key{ .end, .down, .page_down, .left, .clear, .right, .home, .up, .page_up, .insert, .delete };
-            break :number if (num_lock or text.len > 0) keypad("1234567890."[i]) else cursor[i];
+            break :number if (num_lock or 0 < text.len) keypad("1234567890."[i]) else cursor[i];
         },
         0x40000065, 0x40000076 => .menu,
         0x40000068...0x40000073 => @fromBackingInt(@intCast(first_f13 + key - 0x40000068)),

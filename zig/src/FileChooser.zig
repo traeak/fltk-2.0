@@ -295,7 +295,7 @@ pub fn create(parent: *Group, rect: Rectangle, options: Options) Error!*FileChoo
     try f.begin(options.directory);
     f.updateAccept();
     // Without what comes after the dot, to type another name.
-    if (options.name.len > 0) f.name.select(std.fs.path.stem(options.name).len, 0);
+    if (0 < options.name.len) f.name.select(std.fs.path.stem(options.name).len, 0);
     try parent.add(&g.widget);
     return f;
 }
@@ -319,7 +319,7 @@ fn handle(w: *Widget, e: Event) bool {
     const text = app.current.text;
     // Letters that nothing else takes are for the name, not for the buttons.
     if (e == .key and !f.name.widget.isFocused() and
-        text.len > 0 and text[0] > ' ' and text[0] != 127 and !m.ctrl and !m.alt and !m.meta and f.name.widget.takeFocus())
+        0 < text.len and ' ' < text[0] and text[0] != 127 and !m.ctrl and !m.alt and !m.meta and f.name.widget.takeFocus())
     {
         f.name.select(f.name.text().len, 0);
         return f.name.widget.send(.key);
@@ -369,7 +369,7 @@ fn favoriteName(buffer: *[20]u8, index: usize) []const u8 {
 
 fn addFavorite(f: *FileChooser, path: []const u8) Error!void {
     const name = std.fs.path.basename(path);
-    try f.addPlace(if (name.len > 0) name else path, path);
+    try f.addPlace(if (0 < name.len) name else path, path);
 }
 
 fn placeOf(w: *const Widget) *const Place {
@@ -463,10 +463,10 @@ const LastDirectory = struct {
     var len: usize = 0;
 
     fn get() ?[]const u8 {
-        return if (len > 0) buffer[0..len] else null;
+        return if (0 < len) buffer[0..len] else null;
     }
     fn set(path: []const u8) void {
-        if (path.len > buffer.len) return;
+        if (buffer.len < path.len) return;
         @memcpy(buffer[0..path.len], path);
         len = path.len;
     }
@@ -492,7 +492,7 @@ fn begin(f: *FileChooser, wanted: ?[]const u8) Error!void {
 
 /// The caller owns the result. Relative paths begin in the current directory.
 fn absolute(f: *const FileChooser, gpa: std.mem.Allocator, path: []const u8) error{OutOfMemory}![]u8 {
-    if (path.len > 0 and path[0] == '~' and (path.len == 1 or std.fs.path.isSep(path[1]))) if (files.home()) |home| {
+    if (0 < path.len and path[0] == '~' and (path.len == 1 or std.fs.path.isSep(path[1]))) if (files.home()) |home| {
         return std.fs.path.resolveAlloc(gpa, &.{ home, std.mem.trimStart(u8, path[1..], "/\\") });
     };
     return std.fs.path.resolveAlloc(gpa, &.{ f.directory, path });
@@ -838,7 +838,7 @@ fn typed(_: *Widget, data: ?*anyopaque) void {
 fn completeName(f: *FileChooser) Error!void {
     const text = f.name.text();
     const deleted = app.current.key == .backspace or app.current.key == .delete;
-    if (text.len > 0 and std.fs.path.isSep(text[text.len - 1]) and !deleted) {
+    if (0 < text.len and std.fs.path.isSep(text[text.len - 1]) and !deleted) {
         const path = try f.absolute(app.gpa, text);
         defer app.gpa.free(path);
         // Says nothing if not, as there may be more to come.
@@ -850,7 +850,7 @@ fn completeName(f: *FileChooser) Error!void {
     var first: ?usize = null;
     var common: []const u8 = "";
     var exact: ?usize = null;
-    if (text.len > 0) for (f.rows, 0..) |r, i| {
+    if (0 < text.len) for (f.rows, 0..) |r, i| {
         const name = r.entry.name;
         if (!std.mem.startsWith(u8, name, text)) continue;
         if (name.len == text.len) exact = i;
@@ -868,7 +868,7 @@ fn completeName(f: *FileChooser) Error!void {
     // To save, it would be wrong to turn a new name into an old one.
     if (deleted or f.kind == .save or f.name.cursor != text.len) return;
     // Not in the middle of a character.
-    while (common.len > text.len and common.len < f.rows[first.?].entry.name.len and f.rows[first.?].entry.name[common.len] & 0xc0 == 0x80) common.len -= 1;
+    while (text.len < common.len and common.len < f.rows[first.?].entry.name.len and f.rows[first.?].entry.name[common.len] & 0xc0 == 0x80) common.len -= 1;
     if (common.len <= text.len) return;
     const typed_len = text.len;
     try f.name.setText(common);
@@ -877,9 +877,9 @@ fn completeName(f: *FileChooser) Error!void {
 
 fn updateAccept(f: *FileChooser) void {
     const n = if (f.list.multiple) f.countSelected() else 0;
-    const several = n > 0 and f.name.text().len == 0;
+    const several = 0 < n and f.name.text().len == 0;
     const w = &f.accept_button.widget;
-    if (several or f.kind == .directory or f.name.text().len > 0) w.activate() else w.deactivate();
+    if (several or f.kind == .directory or 0 < f.name.text().len) w.activate() else w.deactivate();
     const label = if (several) std.fmt.bufPrint(&f.accept_text, "{s} ({d})", .{ f.accept_label, n }) catch f.accept_label else f.accept_label;
     // The text in there may have changed at the same place.
     w.setLabel("");

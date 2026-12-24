@@ -76,7 +76,7 @@ pub const Shape = struct {
         const image: *const png.Image = @ptrCast(@alignCast(data.?));
         c.color = .black;
         for (0..image.height) |y| for (0..image.width) |x| {
-            if (image.rgba[4 * (y * image.width + x) + 3] >= 128) c.fillRect(.init(@intCast(x), @intCast(y), 1, 1));
+            if (128 <= image.rgba[4 * (y * image.width + x) + 3]) c.fillRect(.init(@intCast(x), @intCast(y), 1, 1));
         };
     }
 };
@@ -339,7 +339,7 @@ pub fn setIcon(w: *Window, icon: ?*const png.Image) Error!void {
 fn sendIcon(w: *Window, h: platform.Handle) Error!void {
     const set = app.backend.vtable.setIcon orelse return;
     const icon = w.icon orelse default_icon orelse return;
-    if (icon.width > 0 and icon.height > 0) try set(app.backend.context, h, icon);
+    if (0 < icon.width and 0 < icon.height) try set(app.backend.context, h, icon);
 }
 
 pub fn titleChanged(w: *Window) void {

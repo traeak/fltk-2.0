@@ -61,7 +61,7 @@ const Target = struct {
 
     fn take(t: *Target, text: []const u8, files: []const []const u8) !void {
         var buffer: [80]u8 = undefined;
-        if (files.len > 0) {
+        if (0 < files.len) {
             try t.preview.setFile(files[0]);
             try t.widget.copyLabel(if (files.len == 1) std.fs.path.basename(files[0]) else std.fmt.bufPrint(&buffer, "{d} files", .{files.len}) catch unreachable);
         } else try t.widget.copyLabel(std.fmt.bufPrint(&buffer, "{d} characters", .{std.unicode.utf8CountCodepoints(text) catch text.len}) catch unreachable);

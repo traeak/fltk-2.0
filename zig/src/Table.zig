@@ -281,11 +281,11 @@ pub fn setSource(t: *Table, source: ?Source) Error!void {
 /// there still is a row with its number.
 pub fn rowsChanged(t: *Table) Error!void {
     const n = if (t.source) |s| s.vtable.rows(s.context) else 0;
-    if (t.editing) |e| if (e.row >= n) t.closeEditor();
+    if (t.editing) |e| if (n <= e.row) t.closeEditor();
     for (t.pool.items) |*p| p.is_filled = false;
     try t.selection.resize(app.gpa, n, false);
     t.setCount(n);
-    if (t.current) |row| if (row >= n) {
+    if (t.current) |row| if (n <= row) {
         t.current = null;
     };
 }
@@ -308,18 +308,18 @@ pub fn rowsInserted(t: *Table, at: usize, n: usize) Error!void {
     const start = @min(at, old);
     try t.selection.resize(app.gpa, old + n, false);
     var i = old;
-    while (i > start) {
+    while (start < i) {
         i -= 1;
         t.selection.setValue(i + n, t.selection.isSet(i));
     }
     t.selection.setRangeValue(.{ .start = start, .end = start + n }, false);
-    if (t.current) |*row| if (row.* >= start) {
+    if (t.current) |*row| if (start <= row.*) {
         row.* += n;
     };
-    if (t.editing) |*e| if (e.row >= start) {
+    if (t.editing) |*e| if (start <= e.row) {
         e.row += n;
     };
-    for (t.pool.items) |*p| if (p.row) |*row| if (row.* >= start) {
+    for (t.pool.items) |*p| if (p.row) |*row| if (start <= row.*) {
         row.* += n;
     };
     t.count = old + n;
@@ -331,18 +331,18 @@ pub fn rowsRemoved(t: *Table, at: usize, n: usize) Error!void {
     const old = t.count;
     const start = @min(at, old);
     const gone = @min(n, old - start);
-    if (t.editing) |*e| if (e.row >= start + gone) {
+    if (t.editing) |*e| if (start + gone <= e.row) {
         e.row -= gone;
-    } else if (e.row >= start) t.closeEditor();
-    for (t.pool.items) |*p| if (p.row) |*row| if (row.* >= start + gone) {
+    } else if (start <= e.row) t.closeEditor();
+    for (t.pool.items) |*p| if (p.row) |*row| if (start + gone <= row.*) {
         row.* -= gone;
-    } else if (row.* >= start) {
+    } else if (start <= row.*) {
         p.is_gone = true;
     };
     for (start + gone..old) |i| t.selection.setValue(i - gone, t.selection.isSet(i));
     t.selection.setRangeValue(.{ .start = old - gone, .end = old }, false);
-    if (t.current) |row| if (row >= start) {
-        if (row >= start + gone) {
+    if (t.current) |row| if (start <= row) {
+        if (start + gone <= row) {
             t.current = row - gone;
         } else {
             // The focus stays near. But if it is the selection then that is gone.
@@ -351,17 +351,17 @@ pub fn rowsRemoved(t: *Table, at: usize, n: usize) Error!void {
                 var i = at_place + 1;
                 const next = while (i < old) : (i += 1) {
                     const other = t.rowAt(i);
-                    if (other < start or other >= start + gone) break other;
+                    if (other < start or start + gone <= other) break other;
                 } else previous: {
                     i = at_place;
-                    while (i > 0) {
+                    while (0 < i) {
                         i -= 1;
                         const other = t.rowAt(i);
-                        if (other < start or other >= start + gone) break :previous other;
+                        if (other < start or start + gone <= other) break :previous other;
                     }
                     break :near null;
                 };
-                break :near if (next >= start) next - gone else next;
+                break :near if (start <= next) next - gone else next;
             };
         }
     };
@@ -412,12 +412,12 @@ const Keys = struct {
     texts: []const []const u8 = &.{},
 
     fn less(k: Keys, a: u32, b: u32) bool {
-        const order: std.math.Order = if (k.numbers.len > 0) numbers: {
+        const order: std.math.Order = if (0 < k.numbers.len) numbers: {
             const x = k.numbers[a];
             const y = k.numbers[b];
             if (std.math.isNan(x) != std.math.isNan(y)) return std.math.isNan(y);
             break :numbers if (std.math.isNan(x)) .eq else std.math.order(x, y);
-        } else if (k.texts.len > 0) texts: {
+        } else if (0 < k.texts.len) texts: {
             const x = k.texts[a];
             const y = k.texts[b];
             if ((x.len == 0) != (y.len == 0)) return y.len == 0;
@@ -432,13 +432,13 @@ const Keys = struct {
 fn sortRows(t: *Table) Error!void {
     const by = t.sorted;
     const how: Column.Sort = if (by) |s| (if (s.column < t.looks.len) t.looks[s.column].sort else .none) else .none;
-    const keeps = how == .none or t.source == null or t.count > std.math.maxInt(u32);
+    const keeps = how == .none or t.source == null or std.math.maxInt(u32) < t.count;
     const n = if (keeps) 0 else t.count;
     const order = try app.gpa.alloc(u32, n);
     errdefer app.gpa.free(order);
     const places = try app.gpa.alloc(u32, n);
     errdefer app.gpa.free(places);
-    if (n > 0) {
+    if (0 < n) {
         const s = t.source.?;
         var arena: std.heap.ArenaAllocator = .init(app.gpa);
         defer arena.deinit();
@@ -481,7 +481,7 @@ fn firstNumber(text: []const u8) f64 {
         end += 1;
         while (end < text.len and std.ascii.isDigit(text[end])) end += 1;
     }
-    if (start > 0 and text[start - 1] == '.') start -= 1;
+    if (0 < start and text[start - 1] == '.') start -= 1;
     // In "2020-10" it is no sign, but then that is not the first number.
     const is_negative = std.mem.endsWith(u8, text[0..start], "-") or std.mem.endsWith(u8, text[0..start], "\u{2212}");
     const v = std.fmt.parseFloat(f64, text[start..end]) catch return std.math.nan(f64);
@@ -510,14 +510,14 @@ fn walked(t: *const Table) Rows {
 /// Where a row is. Null if it is not shown.
 fn find(t: *const Table, row: usize) ?walk.Mark {
     const all = t.walked();
-    if (row >= t.count) return null;
+    if (t.count <= row) return null;
     const place = t.placeOfRow(row);
-    if (place >= t.shown) return null;
+    if (t.shown <= place) return null;
     if (all.uniform() != null) return try walk.locate(all, .init(&.{@intCast(place)}));
     // Not from the top, as it is probably near.
     var m = t.first_visible orelse try walk.first(all) orelse return null;
     while (m.indexes[0] < place) m = try walk.next(all, m) orelse return null;
-    while (m.indexes[0] > place) m = try walk.previous(all, m) orelse return null;
+    while (place < m.indexes[0]) m = try walk.previous(all, m) orelse return null;
     return if (m.indexes[0] == place) m else null;
 }
 
@@ -620,7 +620,7 @@ pub fn startEdit(t: *Table, row: usize, column: usize) Error!bool {
     if (!try t.stopEdit(true)) return false;
     const s = t.source orelse return false;
     const w = &t.group.widget;
-    if (s.vtable.edit == null or column >= t.looks.len or !t.looks[column].editable) return false;
+    if (s.vtable.edit == null or t.looks.len <= column or !t.looks[column].editable) return false;
     // The rows are only known after that.
     if (w.layout_damage.any()) try w.layout();
     const m = t.find(row) orelse return false;
@@ -774,7 +774,7 @@ fn editNext(t: *Table, back: bool) Error!void {
     var next = @as(i64, @intCast(place.column)) + step;
     // Not through a million rows that are read only.
     for (0..1000) |_| {
-        while (next >= 0 and next < columns) : (next += step) {
+        while (0 <= next and next < columns) : (next += step) {
             const column: usize = @intCast(next);
             const row = t.rowOf(m);
             if (!t.looks[column].editable or t.hasWidget(row, column) or (try s.vtable.cell(s.context, row, column)).read_only) continue;
@@ -919,7 +919,7 @@ fn measureWidgets(t: *Table) Error!void {
     var high: i32 = 0;
     for (t.looks, 0..) |look, column| {
         if (!look.widgets) continue;
-        const has_first = t.count > 0 and t.hasWidget(0, column);
+        const has_first = 0 < t.count and t.hasWidget(0, column);
         const p = (if (has_first) t.pooledFor(0, column) else null) orelse try t.sparePooled(column);
         if (has_first) {
             p.row = 0;
@@ -943,7 +943,7 @@ fn placeWidgets(t: *Table) Error!void {
     for ([_]bool{ false, true }) |takes| {
         var it = t.first_visible;
         while (it) |m| : (it = try walk.next(all, m)) {
-            if (m.y >= bottom) break;
+            if (bottom <= m.y) break;
             const row = t.rowOf(m);
             for (t.looks, 0..) |look, column| {
                 if (!look.widgets or !t.hasWidget(row, column)) continue;
@@ -1056,7 +1056,7 @@ fn focusRow(t: *Table, row: usize) Error!bool {
 /// To the next widget in the row.
 fn focusNext(t: *Table, place: Place, back: bool) Error!bool {
     var column = place.column;
-    while (if (back) column > 0 else column + 1 < t.looks.len) {
+    while (if (back) 0 < column else column + 1 < t.looks.len) {
         if (back) column -= 1 else column += 1;
         if (try t.focusWidget(place.row, column)) return true;
     }
@@ -1072,7 +1072,7 @@ pub fn isSelected(t: *const Table, row: usize) bool {
 
 /// True if this changed anything.
 pub fn setSelected(t: *Table, row: usize, on: bool) bool {
-    if (row >= t.count or t.isSelected(row) == on) return false;
+    if (t.count <= row or t.isSelected(row) == on) return false;
     if (!t.multiple) return t.selectOnly(if (on) row else null);
     t.selection.setValue(row, on);
     t.group.widget.redraw();
@@ -1120,7 +1120,7 @@ fn selectRange(t: *Table, a: usize, b: usize, on: bool) bool {
 /// The first selected row whose number is not lower than this. For going through all of them:
 /// `var it = t.nextSelected(0); while (it) |row| : (it = t.nextSelected(row + 1))`.
 pub fn nextSelected(t: *const Table, start: usize) ?usize {
-    if (!t.multiple) return if (t.current) |row| (if (row >= start) row else null) else null;
+    if (!t.multiple) return if (t.current) |row| (if (start <= row) row else null) else null;
     var row = start;
     const bits = @bitSizeOf(usize);
     while (row < t.count) {
@@ -1138,13 +1138,13 @@ pub fn selectedText(t: *const Table, gpa: std.mem.Allocator) Error![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(gpa);
     const s = t.source orelse return out.toOwnedSlice(gpa);
-    const is_sorted = t.order.len > 0 and t.order.len == t.count and t.multiple;
+    const is_sorted = 0 < t.order.len and t.order.len == t.count and t.multiple;
     var next = if (is_sorted) 0 else t.nextSelected(0) orelse t.count;
     while (next < t.count) : (next = if (is_sorted) next + 1 else t.nextSelected(next + 1) orelse t.count) {
         const row = if (is_sorted) t.rowAt(next) else next;
         if (!t.isSelected(row)) continue;
         for (0..t.looks.len) |column| {
-            if (column > 0) try out.append(gpa, '\t');
+            if (0 < column) try out.append(gpa, '\t');
             const start = out.items.len;
             try out.appendSlice(gpa, (try s.vtable.cell(s.context, row, column)).text);
             for (out.items[start..]) |*c| if (c.* == '\t' or c.* == '\n' or c.* == '\r') {
@@ -1160,7 +1160,7 @@ pub fn selectedText(t: *const Table, gpa: std.mem.Allocator) Error![]u8 {
 pub fn copy(t: *const Table, to: event.Clipboard) app.Error!void {
     const text = try t.selectedText(app.gpa);
     defer app.gpa.free(text);
-    if (text.len > 0) try app.copy(text, to);
+    if (0 < text.len) try app.copy(text, to);
 }
 
 // Places
@@ -1221,11 +1221,11 @@ fn measureRows(t: *Table) void {
     var y: i32 = 0;
     for (0..t.shown) |place| {
         const h = t.heightOf(t.rowAt(place));
-        if (h > highest - y) {
+        if (highest - y < h) {
             t.shown = place;
             break;
         }
-        if (h > 0 and y <= t.area.y) {
+        if (0 < h and y <= t.area.y) {
             t.first_visible = .init(&.{@intCast(place)});
             t.first_visible.?.y = y;
         }
@@ -1547,7 +1547,7 @@ fn drawRows(t: *Table, c: *Canvas) Error!void {
     var it = t.first_visible;
     while (it) |m| : (it = try walk.next(t.walked(), m)) {
         const y = view.y + m.y - t.area.y;
-        if (y >= view.bottom()) break;
+        if (view.bottom() <= y) break;
         const row = t.rowOf(m);
         const line: Rectangle = .init(view.x, y, view.w, t.heightOf(row));
         if (!c.isVisible(line)) continue;
@@ -1563,7 +1563,7 @@ fn drawRows(t: *Table, c: *Canvas) Error!void {
             for (t.heads.list, t.looks, 0..) |column, look, i| {
                 const r: Rectangle = .init(x, y, column.width, line.h);
                 x += column.width;
-                if (r.x >= view.right()) break;
+                if (view.right() <= r.x) break;
                 if (!c.isVisible(r)) continue;
                 const cell = try s.vtable.cell(s.context, row, i);
                 var color = base;

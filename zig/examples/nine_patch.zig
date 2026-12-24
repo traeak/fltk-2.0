@@ -24,7 +24,7 @@ fn paint(top: [3]f32, bottom: [3]f32) [size * size * 4]u8 {
             if (x == 0 or y == 0 or x == inner or y == inner) {
                 const along = if (y == 0) x else y;
                 // Red marks what is fixed, black (the top right corner) tiles.
-                p.* = if (x == inner) .{ 0, 0, 0, 255 } else if (along <= radius or along >= inner - radius) .{ 255, 0, 0, 255 } else .{ 0, 255, 0, 255 };
+                p.* = if (x == inner) .{ 0, 0, 0, 255 } else if (along <= radius or inner - radius <= along) .{ 255, 0, 0, 255 } else .{ 0, 255, 0, 255 };
                 continue;
             }
             const fx: f32 = @floatFromInt(x - 1);
@@ -55,10 +55,10 @@ fn paintBackground() [(period + 6) * (period + 6) * 4]u8 {
             const p = out[(y * all + x) * 4 ..][0..4];
             if (x == 0 or y == 0 or x == inner or y == inner) {
                 const along = if (y == 0) x else y;
-                p.* = if (along < 3 or (along > inner - 3 and along < inner)) .{ 255, 0, 0, 255 } else .{ 0, 0, 0, 255 };
+                p.* = if (along < 3 or (inner - 3 < along and along < inner)) .{ 255, 0, 0, 255 } else .{ 0, 0, 0, 255 };
                 continue;
             }
-            const on_edge = @min(x, y) < 3 or @max(x, y) > inner - 3;
+            const on_edge = @min(x, y) < 3 or inner - 3 < @max(x, y);
             // Threads that go over and below each other by turns.
             const tx = (x - 1) % period;
             const ty = (y - 1) % period;

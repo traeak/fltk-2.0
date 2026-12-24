@@ -230,7 +230,7 @@ const Parser = struct {
     fn parse(p: *Parser) Error!void {
         while (p.pos < p.source.len) {
             const rest = p.source[p.pos..];
-            if (rest[0] == '<' and rest.len > 1) switch (rest[1]) {
+            if (rest[0] == '<' and 1 < rest.len) switch (rest[1]) {
                 'a'...'z', 'A'...'Z', '/' => {
                     try p.element();
                     continue;
@@ -254,7 +254,7 @@ const Parser = struct {
             while (it.next()) |c| try p.character(c, false);
             p.pos += end;
         }
-        while (p.tables.items.len > 0) try p.endTable();
+        while (0 < p.tables.items.len) try p.endTable();
         try p.endBlock(0);
     }
 
@@ -303,7 +303,7 @@ const Parser = struct {
         var bytes: [4]u8 = undefined;
         const n = std.unicode.utf8Encode(if (code < ' ') ' ' else code, &bytes) catch unreachable;
         try p.text.appendSlice(p.arena, bytes[0..n]);
-        if (p.runs.items.len > p.flow.first) {
+        if (p.flow.first < p.runs.items.len) {
             const last = &p.runs.items[p.runs.items.len - 1];
             if (last.image == null and !last.is_break and last.link == p.state.link and std.meta.eql(last.look, p.state.look)) {
                 last.end = p.text.items.len;
@@ -337,7 +337,7 @@ const Parser = struct {
     fn endBlock(p: *Parser, space: f32) Error!void {
         const f = &p.flow;
         const n = p.runs.items.len;
-        if (n > f.first or f.marker != null) {
+        if (f.first < n or f.marker != null) {
             try p.addBlock(.{ .kind = .{ .text = .{ .first = f.first, .last = n, .marker = f.marker, .wraps = !p.state.preformatted } } });
         }
         f.first = p.runs.items.len;
@@ -417,7 +417,7 @@ const Parser = struct {
     fn endRow(p: *Parser) Error!void {
         try p.endCell();
         const t = &p.tables.items[p.tables.items.len - 1];
-        if (t.in_row and t.cells.items.len > 0) {
+        if (t.in_row and 0 < t.cells.items.len) {
             try t.rows.append(p.arena, .{ .cells = t.cells.items, .color = t.row_color });
             t.cells = .empty;
         }
@@ -440,7 +440,7 @@ const Parser = struct {
             for (row.cells) |c| n += c.span;
             table.columns = @max(table.columns, n);
         }
-        if (table.columns > 0) {
+        if (0 < table.columns) {
             table.least = try p.arena.alloc(f32, table.columns);
             table.most = try p.arena.alloc(f32, table.columns);
             const kept = try p.arena.create(Table);
@@ -477,14 +477,14 @@ const Parser = struct {
         const attributes = p.source[attributes_start..i];
         p.pos = @min(p.source.len, i + 1);
         var lower: [10]u8 = undefined;
-        if (name.len == 0 or name.len > lower.len) return;
+        if (name.len == 0 or lower.len < name.len) return;
         const tag = std.meta.stringToEnum(Tag, std.ascii.lowerString(&lower, name)) orelse return;
         if (closes) try p.close(tag) else try p.begin(tag, .{ .bytes = attributes });
     }
 
     fn followsEquals(before: []const u8) bool {
         const t = std.mem.trimEnd(u8, before, &std.ascii.whitespace);
-        return t.len > 0 and t[t.len - 1] == '=';
+        return 0 < t.len and t[t.len - 1] == '=';
     }
 
     /// The first element of the cell or page that is being read.
@@ -500,7 +500,7 @@ const Parser = struct {
     /// Ends the innermost one of these, unless one of the others is around it.
     fn endOpen(p: *Parser, wanted: []const Tag, not_past: []const Tag) Error!bool {
         var i = p.open.items.len;
-        while (i > p.bottom()) {
+        while (p.bottom() < i) {
             i -= 1;
             const o = p.open.items[i];
             if (std.mem.indexOfScalar(Tag, not_past, o.tag) != null) return false;
@@ -526,7 +526,7 @@ const Parser = struct {
         return switch (tag) {
             .p, .pre, .blockquote => 0.8,
             .h1, .h2, .h3, .h4, .h5, .h6 => 0.9,
-            .ul, .ol, .dl, .dir, .menu => if (around.lists > 0) 0 else 0.8,
+            .ul, .ol, .dl, .dir, .menu => if (0 < around.lists) 0 else 0.8,
             else => 0,
         };
     }
@@ -621,7 +621,7 @@ const Parser = struct {
                     var words = std.mem.tokenizeAny(u8, all, &std.ascii.whitespace);
                     var whole: std.ArrayList(u8) = .empty;
                     while (words.next()) |word| {
-                        if (whole.items.len > 0) try whole.append(p.arena, ' ');
+                        if (0 < whole.items.len) try whole.append(p.arena, ' ');
                         try whole.appendSlice(p.arena, word);
                     }
                     p.title = whole.items;
@@ -686,14 +686,14 @@ const Parser = struct {
                 p.flow.first = p.runs.items.len;
             },
             .table => if (p.tables.items.len < deepest_table) try p.beginTable(a),
-            .tr => if (p.tables.items.len > 0) {
+            .tr => if (0 < p.tables.items.len) {
                 try p.endRow();
                 const t = &p.tables.items[p.tables.items.len - 1];
                 t.in_row = true;
                 t.row_color = a.color("bgcolor");
                 t.row_align = a.alignment();
             },
-            .td, .th => if (p.tables.items.len > 0) try p.beginCell(a, tag == .th),
+            .td, .th => if (0 < p.tables.items.len) try p.beginCell(a, tag == .th),
             .caption => {},
         }
         switch (tag) {
@@ -706,9 +706,9 @@ const Parser = struct {
 
     fn close(p: *Parser, tag: Tag) Error!void {
         switch (tag) {
-            .table => if (p.tables.items.len > 0) try p.endTable(),
-            .tr => if (p.tables.items.len > 0) try p.endRow(),
-            .td, .th => if (p.tables.items.len > 0) try p.endCell(),
+            .table => if (0 < p.tables.items.len) try p.endTable(),
+            .tr => if (0 < p.tables.items.len) try p.endRow(),
+            .td, .th => if (0 < p.tables.items.len) try p.endCell(),
             // Many forget which heading it was.
             .h1, .h2, .h3, .h4, .h5, .h6 => _ = try p.endOpen(&.{ .h1, .h2, .h3, .h4, .h5, .h6 }, &.{}),
             .li => _ = try p.endOpen(&.{.li}, &.{ .ul, .ol, .dir, .menu }),
@@ -785,7 +785,7 @@ const Attributes = struct {
     fn color(a: Attributes, name: []const u8) ?Color {
         const v = std.mem.trim(u8, a.get(name) orelse return null, " ");
         var lower: [16]u8 = undefined;
-        if (v.len == 0 or v.len > lower.len) return null;
+        if (v.len == 0 or lower.len < v.len) return null;
         // Two digits would be an index.
         if (v.len < 3) return null;
         const l = std.ascii.lowerString(&lower, v);
@@ -805,7 +805,7 @@ const Attributes = struct {
         const v = a.get("dir") orelse return null;
         const map = std.StaticStringMap(Direction).initComptime(.{ .{ "ltr", .left_to_right }, .{ "rtl", .right_to_left }, .{ "auto", .automatic } });
         var lower: [4]u8 = undefined;
-        return if (v.len > lower.len) null else map.get(std.ascii.lowerString(&lower, v));
+        return if (lower.len < v.len) null else map.get(std.ascii.lowerString(&lower, v));
     }
 
     fn length(a: Attributes, name: []const u8) ?Length {
@@ -824,10 +824,10 @@ const longest_entity = 10;
 fn entity(text: []const u8) ?struct { code: u21, len: usize } {
     const end = std.mem.indexOfScalar(u8, text[0..@min(text.len, longest_entity + 1)], ';') orelse return null;
     const name = text[1..end];
-    if (name.len > 1 and name[0] == '#') {
+    if (1 < name.len and name[0] == '#') {
         const is_hex = name[1] == 'x' or name[1] == 'X';
         const n = std.fmt.parseInt(u32, name[if (is_hex) 2 else 1..], if (is_hex) 16 else 10) catch return null;
-        const bad = n == 0 or n > 0x10ffff or (n >= 0xd800 and n < 0xe000);
+        const bad = n == 0 or 0x10ffff < n or (0xd800 <= n and n < 0xe000);
         return .{ .code = if (bad) 0xfffd else @intCast(n), .len = end + 1 };
     }
     return .{ .code = entities.get(name) orelse return null, .len = end + 1 };
@@ -952,7 +952,7 @@ test "bad HTML" {
         // All runs in order, inside of the text.
         var at: usize = 0;
         for (d.runs) |r| {
-            try testing.expect(r.start >= at and r.end >= r.start and r.end <= d.text.len);
+            try testing.expect(at <= r.start and r.start <= r.end and r.end <= d.text.len);
             at = r.end;
         }
     }

@@ -77,7 +77,7 @@ pub fn isAtEnd(m: *const MovingImage) bool {
         .forever => null,
         .times => |n| n,
     };
-    return m.rounds > wanted orelse return false;
+    return (wanted orelse return false) < m.rounds;
 }
 
 /// Back to the first frame.
@@ -112,7 +112,7 @@ pub fn untilNext(m: *MovingImage) ?i96 {
 }
 
 pub fn isDue(m: *const MovingImage) bool {
-    return app.now() >= m.due orelse return false;
+    return (m.due orelse return false) <= app.now();
 }
 
 /// Shows the next frame, now that the time is over. False if there is none; then the last one stays.

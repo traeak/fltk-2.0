@@ -227,7 +227,7 @@ const Layout = struct {
                 .literal, .shortcut => stop.at + 1,
                 .command, .end => stop.next,
             };
-            for (p.chars) |*c| if (c.at >= stop.at and c.at < end) {
+            for (p.chars) |*c| if (stop.at <= c.at and c.at < end) {
                 c.class = .BN;
             };
             at = @max(stop.next, at + 1);
@@ -316,12 +316,12 @@ const Layout = struct {
         while (true) {
             const stop = l.nextSpecial(text[0..end], pos);
             const run = text[start..stop.at];
-            if (l.flags.align_wrap and run.len > 0) {
+            if (l.flags.align_wrap and 0 < run.len) {
                 const fits = x + try l.c.textWidth(std.mem.trimEnd(u8, run, " ")) <= left + width;
-                if (!fits and (break_at != null or l.segments.items.len > first)) {
+                if (!fits and (break_at != null or first < l.segments.items.len)) {
                     const cut = break_at orelse start;
                     const keep = std.mem.trimEnd(u8, text[start..cut], " ");
-                    if (keep.len > 0) x += try l.addText(keep, x, y + line.ascent - rise, line);
+                    if (0 < keep.len) x += try l.addText(keep, x, y + line.ascent - rise, line);
                     y = try l.alignLine(first, left, y, width, x);
                     first = l.segments.items.len;
                     x = left;
@@ -336,7 +336,7 @@ const Layout = struct {
                 break_at = stop.next;
                 continue;
             }
-            if (run.len > 0) x += try l.addText(run, x, y + line.ascent - rise, line);
+            if (0 < run.len) x += try l.addText(run, x, y + line.ascent - rise, line);
             break_at = null;
             start = stop.next;
             pos = stop.next;
@@ -383,7 +383,7 @@ const Layout = struct {
             }
             if (end < start) break;
         }
-        if (l.segments.items.len > first) {
+        if (first < l.segments.items.len) {
             _ = try l.alignLine(first, left, y, width, x);
         } else {
             l.max_y = @max(l.max_y, y + line.spacing);
@@ -401,7 +401,7 @@ const Layout = struct {
         var i = from;
         while (i < text.len) : (i += 1) {
             const next = i + 1;
-            if (l.flags.align_wrap and i > from and line_break.allowed(text, i)) return .{ .at = i, .next = i, .kind = .space };
+            if (l.flags.align_wrap and from < i and line_break.allowed(text, i)) return .{ .at = i, .next = i, .kind = .space };
             switch (text[i]) {
                 ' ' => if (l.flags.align_wrap) {
                     var after = next;
@@ -438,7 +438,7 @@ const Layout = struct {
     fn interpret(l: *Layout, word: []const u8) Meaning {
         if (findShape(word)) |shape| return .{ .shape = shape };
         const argument = word[1..];
-        const signed = argument.len > 0 and (argument[0] == '+' or argument[0] == '-');
+        const signed = 0 < argument.len and (argument[0] == '+' or argument[0] == '-');
         switch (word[0]) {
             'n' => return .{ .command = .normal },
             'b' => return .{ .command = .bold },
@@ -491,7 +491,7 @@ const Layout = struct {
 
     /// Returns the width.
     fn addText(l: *Layout, text: []const u8, x: f32, y: f32, line: Line) Error!f32 {
-        const inside = l.levels.len > 0 and @intFromPtr(text.ptr) >= @intFromPtr(l.source.ptr) and @intFromPtr(text.ptr) < @intFromPtr(l.source.ptr) + l.source.len;
+        const inside = 0 < l.levels.len and @intFromPtr(l.source.ptr) <= @intFromPtr(text.ptr) and @intFromPtr(text.ptr) < @intFromPtr(l.source.ptr) + l.source.len;
         const levels: []const u8 = if (inside) l.levels[@intFromPtr(text.ptr) - @intFromPtr(l.source.ptr) ..][0..text.len] else &.{};
         var total: f32 = 0;
         var start: usize = 0;
@@ -525,7 +525,7 @@ const Layout = struct {
         for (list) |i| {
             const s = &line[i];
             if (s.is_under or s.item == .command) continue;
-            if (i > 0 and line[i - 1].is_under) line[i - 1].x += x - s.x;
+            if (0 < i and line[i - 1].is_under) line[i - 1].x += x - s.x;
             s.x = x;
             x += s.width;
         }
@@ -535,7 +535,7 @@ const Layout = struct {
     fn alignLine(l: *Layout, first: usize, x: f32, y: f32, w: f32, right: f32) Error!f32 {
         l.max_x = @max(l.max_x, right);
         const spare = w - (right - x);
-        if (l.levels.len > 0) try l.putInOrder(l.segments.items[first..], x);
+        if (0 < l.levels.len) try l.putInOrder(l.segments.items[first..], x);
         var dx: f32 = 0;
         if (l.flags.align_right) {
             dx = if (l.flags.align_left) @min(spare, 0) else spare;
@@ -543,7 +543,7 @@ const Layout = struct {
             dx = spare / 2;
         }
         // Do not run into the column to the left.
-        if (x > 0 or l.column != null) dx = @max(dx, 0);
+        if (0 < x or l.column != null) dx = @max(dx, 0);
         const line = l.segments.items[first..];
         var ascent: f32 = 0;
         for (line) |s| ascent = @max(ascent, s.ascent);

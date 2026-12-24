@@ -305,7 +305,7 @@ pub fn setOnly(w: *Widget) void {
     const all = group.children.items;
     const me = group.find(w).?;
     var i = me;
-    while (i > 0 and all[i - 1].type == .radio) : (i -= 1) _ = all[i - 1].setState(false);
+    while (0 < i and all[i - 1].type == .radio) : (i -= 1) _ = all[i - 1].setState(false);
     i = me + 1;
     while (i < all.len and all[i].type == .radio) : (i += 1) _ = all[i].setState(false);
 }
@@ -457,7 +457,7 @@ pub fn redrawHighlight(w: *Widget) void {
 fn drawDefault(w: *Widget, c: *Canvas) Error!void {
     w.flags.highlight = false;
     if (w.style.get(.box) == &boxes.none.symbol) {
-        const shows_label = w.label.len > 0 and !w.flags.labelOutside();
+        const shows_label = 0 < w.label.len and !w.flags.labelOutside();
         if (w.image == null and !shows_label) return;
         try w.drawBackground(c);
     } else {
@@ -506,8 +506,8 @@ pub fn drawLabelIn(w: *Widget, c: *Canvas, area: Rectangle, given: Flags) Error!
     if (w.image) |image| {
         var size = image.measure(.{ .w = r.w, .h = r.h });
         if (flags.resize_fit) {
-            if (size.w > 0 and size.h > 0 and (flags.resize_fill or size.w > r.w or size.h > r.h)) {
-                if (@as(i64, size.w) * r.h > @as(i64, size.h) * r.w) {
+            if (0 < size.w and 0 < size.h and (flags.resize_fill or r.w < size.w or r.h < size.h)) {
+                if (@as(i64, size.h) * r.w < @as(i64, size.w) * r.h) {
                     size = .{ .w = r.w, .h = @intCast(@divTrunc(@as(i64, size.h) * r.w, size.w)) };
                 } else {
                     size = .{ .w = @intCast(@divTrunc(@as(i64, size.w) * r.h, size.h)), .h = r.h };
@@ -516,7 +516,7 @@ pub fn drawLabelIn(w: *Widget, c: *Canvas, area: Rectangle, given: Flags) Error!
         } else if (flags.resize_fill) {
             size = .{ .w = r.w, .h = r.h };
         }
-        if (w.label.len > 0 and !flags.any(.position_mask) and !flags.align_center and !flags.align_inside) {
+        if (0 < w.label.len and !flags.any(.position_mask) and !flags.align_center and !flags.align_inside) {
             // Center the image above the label, or next to it if that is too high.
             const line: i32 = @intFromFloat(w.style.get(.label_size) + w.style.get(.leading) + 0.5);
             const above = (r.h - size.h - line) >> 1;
@@ -525,7 +525,7 @@ pub fn drawLabelIn(w: *Widget, c: *Canvas, area: Rectangle, given: Flags) Error!
                 const text = try label_text.measure(c, w.label, r.w - size.w, flags);
                 beside = (r.w - size.w - text.w) >> 1;
             }
-            if (beside >= 0) {
+            if (0 <= beside) {
                 r.setLeft(r.x + beside);
                 flags.align_left = true;
             } else {
@@ -554,8 +554,8 @@ pub fn drawLabelIn(w: *Widget, c: *Canvas, area: Rectangle, given: Flags) Error!
     }
 
     if (w.label.len == 0 or flags.labelOutside() or r.w <= 0) return;
-    if (flags.align_left and r.w > 9) r = .init(r.x + 3, r.y, r.w - 6, r.h);
-    if (flags.align_right and r.w > 9) r.w -= 6;
+    if (flags.align_left and 9 < r.w) r = .init(r.x + 3, r.y, r.w - 6, r.h);
+    if (flags.align_right and 9 < r.w) r.w -= 6;
     try w.style.get(.label_type).draw(c, w.label, r, flags);
 }
 
@@ -748,7 +748,7 @@ pub fn testOwnShortcut(w: *const Widget) bool {
         if (same and m.shift == s.shift and now.key == s.key) return true;
         // Such as '+', which needs shift on some keyboards but not on others.
         if (same and now.text.len == 1 and !std.ascii.isAlphabetic(now.text[0]) and
-            now.text[0] > ' ' and @backingInt(s.key) == now.text[0]) return true;
+            ' ' < now.text[0] and @backingInt(s.key) == now.text[0]) return true;
     }
     return false;
 }

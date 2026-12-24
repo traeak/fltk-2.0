@@ -68,7 +68,7 @@ pub fn parsePieces(
     // Interior pixels start at byte offset 4 and we skip the last pixel too.
     const interior_start: usize = 4;
     const interior_end: usize = border_data.len - 4;
-    if (interior_start >= interior_end) return allocator.dupe(Piece, &.{});
+    if (interior_end <= interior_start) return allocator.dupe(Piece, &.{});
 
     const first_rgba: [4]u8 = border_data[interior_start..][0..4].*;
     var cur_kind = matchKind(first_rgba, fixed_rgba, tile_rgba);

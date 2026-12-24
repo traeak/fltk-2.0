@@ -267,7 +267,7 @@ pub fn setText(d: *TextDisplay, new: []const u8) Error!void {
 /// Adds to the end, as for a log. If the end could be seen then it still can
 /// be. Does not call back.
 pub fn append(d: *TextDisplay, new: []const u8) Error!void {
-    const at_end = d.area.y + d.area.view.h >= d.area.content.h;
+    const at_end = d.area.content.h <= d.area.y + d.area.view.h;
     try d.buffer.insert(d.buffer.len(), new);
     if (at_end and d.wanted == .nothing) d.wanted = .end;
 }
@@ -329,7 +329,7 @@ fn edited(d: *TextDisplay, at: usize) void {
     // Beside what was typed, also where the direction changes. Not after the space that a row
     // is divided at.
     const line = d.buffer.lineAt(at);
-    if (at > d.buffer.lineStart(line) and shape.isNeeded(d.buffer.lineText(line))) {
+    if (d.buffer.lineStart(line) < at and shape.isNeeded(d.buffer.lineText(line))) {
         const last = d.buffer.byte(at - 1);
         d.at_row_end = last != ' ' and last != '\t';
     }
@@ -366,9 +366,9 @@ fn textChanged(context: *anyopaque, c: TextBuffer.Change) void {
     d.highlighted = .{ c.moved(d.highlighted[0]), c.moved(d.highlighted[1]) };
     d.keepTop();
     if (d.top) |*t| {
-        if (t.line > c.line + c.lines_removed) {
+        if (c.line + c.lines_removed < t.line) {
             t.line = t.line - c.lines_removed + c.lines_inserted;
-        } else if (t.line > c.line) t.* = .{ .line = c.line, .offset = 0 };
+        } else if (c.line < t.line) t.* = .{ .line = c.line, .offset = 0 };
     }
     d.moveStates(c);
     if (d.counted_with) |*k| {
@@ -376,7 +376,7 @@ fn textChanged(context: *anyopaque, c: TextBuffer.Change) void {
     }
     if (d.wraps) {
         const all = &d.row_counts;
-        const ok = all.items.len > c.line + c.lines_removed and !d.looks_differ;
+        const ok = c.line + c.lines_removed < all.items.len and !d.looks_differ;
         if (ok) {
             all.items[c.line] = 0;
             if (all.addManyAt(app.gpa, c.line + 1, c.lines_inserted)) |new| {
@@ -442,7 +442,7 @@ fn gutterWidth(d: *const TextDisplay, lines: usize) Error!i32 {
     if (!d.line_numbers) return 0;
     var digits: f32 = 3;
     var n = lines;
-    while (n >= 1000) : (n /= 10) digits += 1;
+    while (1000 <= n) : (n /= 10) digits += 1;
     return @as(i32, @intFromFloat(@ceil(digits * try digitWidth(&d.group.widget)))) + 8;
 }
 
@@ -470,7 +470,7 @@ fn updateLooks(d: *TextDisplay) Error!void {
     const font = s.get(.text_font);
     const size = s.get(.text_size);
     d.line_height = d.rowHeight();
-    if (d.looks.len > 0 and d.looks[0].font == font and d.looks[0].size == size) return;
+    if (0 < d.looks.len and d.looks[0].font == font and d.looks[0].size == size) return;
     d.keepTop();
     const new = try app.gpa.alloc(Look, d.styles.len + 1);
     errdefer app.gpa.free(new);
@@ -497,16 +497,16 @@ fn updateLooks(d: *TextDisplay) Error!void {
 /// Keeps what is still known about the states after a change.
 fn moveStates(d: *TextDisplay, c: TextBuffer.Change) void {
     if (d.known <= c.line + 1 and d.maybe[1] == 0) return;
-    if (d.known >= d.maybe[1]) d.maybe = .{ 0, d.known };
+    if (d.maybe[1] <= d.known) d.maybe = .{ 0, d.known };
     const Moved = struct {
         fn of(change: TextBuffer.Change, i: usize) usize {
             const next = change.line + 1 + change.lines_inserted;
-            return if (i > change.line + change.lines_removed) i - change.lines_removed + change.lines_inserted else next;
+            return if (change.line + change.lines_removed < i) i - change.lines_removed + change.lines_inserted else next;
         }
     };
     d.known = @min(d.known, c.line + 1);
     const count = d.states.items.len;
-    if (count > c.line + 1) splice: {
+    if (c.line + 1 < count) splice: {
         const gone = @min(c.lines_removed, count - c.line - 1);
         const new = d.states.addManyAt(app.gpa, c.line + 1, c.lines_inserted) catch {
             d.known = 0;
@@ -537,7 +537,7 @@ fn stateOf(d: *TextDisplay, line: usize) Error!u32 {
     while (d.known <= line) {
         const i = d.known;
         const state = try d.style(h, i - 1, d.buffer.lineText(i - 1));
-        if (i >= d.maybe[0] and i < d.maybe[1] and d.states.items[i] == state) {
+        if (d.maybe[0] <= i and i < d.maybe[1] and d.states.items[i] == state) {
             d.known = d.maybe[1];
             d.maybe = .{ 0, 0 };
         } else {
@@ -600,7 +600,7 @@ const Line = struct {
     }
 
     fn styleAt(l: *const Line, at: usize) u8 {
-        if (at >= l.styles.len) return 0;
+        if (l.styles.len <= at) return 0;
         const s = l.styles[at];
         return if (s < l.d.looks.len) s else 0;
     }
@@ -610,7 +610,7 @@ const Line = struct {
         if (l.styles.len == 0) return .{ 0, l.bytes.len };
         const look = &l.d.looks[l.styleAt(at)];
         var start = at;
-        while (start > 0 and !l.isFontEdge(start, look, &l.d.looks[l.styleAt(start - 1)])) start -= 1;
+        while (0 < start and !l.isFontEdge(start, look, &l.d.looks[l.styleAt(start - 1)])) start -= 1;
         var end = at + 1;
         while (end < l.bytes.len and !l.isFontEdge(end, look, &l.d.looks[l.styleAt(end)])) end += 1;
         return .{ start, end };
@@ -639,8 +639,8 @@ const Line = struct {
                 last = w.pos;
                 continue;
             }
-            if (c.at > start and line_break.allowed(l.bytes, c.at)) last = c.at;
-            if (w.x > limit and c.at > start) return last orelse c.at;
+            if (start < c.at and line_break.allowed(l.bytes, c.at)) last = c.at;
+            if (limit < w.x and start < c.at) return last orelse c.at;
         }
         return l.bytes.len;
     }
@@ -663,7 +663,7 @@ const Walker = struct {
 
     fn next(w: *Walker) Error!?Character {
         const bytes = w.line.bytes;
-        if (w.pos >= bytes.len) return null;
+        if (bytes.len <= w.pos) return null;
         const first = bytes[w.pos];
         const look = &w.line.d.looks[w.line.styleAt(w.pos)];
         var c: Character = .{ .at = w.pos, .x = w.x, .shown = .itself };
@@ -681,7 +681,7 @@ const Walker = struct {
             w.x += look.ascii[first];
             w.pos += 1;
         } else {
-            if (w.pos >= w.run[1]) w.run = w.line.fontRun(w.pos);
+            if (w.run[1] <= w.pos) w.run = w.line.fontRun(w.pos);
             var at = w.pos - w.run[0];
             w.x += try app.fonts.widthAt(look.font, look.size, bytes[w.run[0]..w.run[1]], &at);
             w.pos = w.run[0] + at;
@@ -732,7 +732,7 @@ fn prepareBytes(d: *TextDisplay, line: usize) Error!Line {
 // Rows
 
 fn wrapLimit(d: *const TextDisplay) f32 {
-    if (d.wrap_columns > 0) return d.looks[0].ascii['0'] * @as(f32, @floatFromInt(d.wrap_columns)) + 0.5;
+    if (0 < d.wrap_columns) return d.looks[0].ascii['0'] * @as(f32, @floatFromInt(d.wrap_columns)) + 0.5;
     return @floatFromInt(@max(1, d.area.view.w - 2 * margin));
 }
 
@@ -742,7 +742,7 @@ fn countRows(d: *TextDisplay, line: usize, limit: f32) Error!u32 {
         const bytes = (try d.prepareBytes(line)).bytes;
         if (@as(f32, @floatFromInt(bytes.len)) * d.looks[0].widest <= limit) {
             const plain = for (bytes) |c| {
-                if (c < ' ' or c >= 127) break false;
+                if (c < ' ' or 127 <= c) break false;
             } else true;
             if (plain) return 1;
         }
@@ -816,7 +816,7 @@ pub fn lineOfRow(d: *const TextDisplay, row: usize) Row {
     if (all.len < 2) return .{ .line = 0, .index = 0 };
     var low: usize = 0;
     var high = all.len - 1;
-    while (high - low > 1) {
+    while (1 < high - low) {
         const middle = low + (high - low) / 2;
         if (all[middle] <= row) low = middle else high = middle;
     }
@@ -880,7 +880,7 @@ fn placeInLine(d: *TextDisplay, line: usize, l: *const Line, spot: Spot) Error!P
     var end = l.bytes.len;
     if (d.wraps) while (true) {
         end = try l.rowEnd(start, d.counted_for);
-        if (end >= l.bytes.len or column < end or (spot.ends and column == end)) break;
+        if (l.bytes.len <= end or column < end or (spot.ends and column == end)) break;
         start = end;
         row += 1;
     };
@@ -933,7 +933,7 @@ fn placeAtMouse(d: *TextDisplay) Error!Spot {
     const y = app.current.y - d.area.view.y + d.area.y;
     if (y < 0) return .{ .at = 0 };
     const row: usize = @intCast(@divTrunc(y, d.line_height));
-    if (row >= d.rowCount()) return .{ .at = d.buffer.len() };
+    if (d.rowCount() <= row) return .{ .at = d.buffer.len() };
     return d.spotIn(row, @floatFromInt(app.current.x - d.area.view.x - margin + d.area.x));
 }
 
@@ -950,7 +950,7 @@ fn textRect(d: *TextDisplay) Error!Rectangle {
 
 fn contentSize(d: *const TextDisplay) Widget.Size {
     var width = d.widest;
-    if (d.wraps) width = if (d.wrap_columns > 0) d.counted_for else 0;
+    if (d.wraps) width = if (0 < d.wrap_columns) d.counted_for else 0;
     return .{
         // One more for the cursor at the end.
         .w = @as(i32, @intFromFloat(@min(width, 1e9))) + 2 * margin + 1,
@@ -1002,7 +1002,7 @@ fn layout(w: *Widget) Error!void {
                     // Shows some more beside it.
                     const beside = @min(20, @divTrunc(v.w, 4));
                     if (x - beside < d.area.x) target.?[0] = @max(0, x - beside);
-                    if (x + 2 * margin + beside > d.area.x + v.w) target.?[0] = x + 2 * margin + beside - v.w;
+                    if (d.area.x + v.w < x + 2 * margin + beside) target.?[0] = x + 2 * margin + beside - v.w;
                     target.?[1] = @min(@max(d.area.y, y + d.line_height - v.h), y);
                 },
             }
@@ -1078,7 +1078,7 @@ fn drawText(d: *TextDisplay, c: *Canvas) Error!void {
     defer c.popClip();
     c.color = colors.background;
     c.fillRect(v);
-    if (gutter > 0) {
+    if (0 < gutter) {
         c.color = w.style.get(.button_color);
         c.fillRect(.init(whole.x, v.y, gutter, v.h));
     }
@@ -1095,7 +1095,7 @@ fn drawText(d: *TextDisplay, c: *Canvas) Error!void {
     var y = v.y + d.pixels(row) - d.area.y;
     const lines = d.buffer.lineCount();
     while (at.line < lines and y < v.bottom()) : (at.line += 1) {
-        if (gutter > 0 and y + d.line_height > v.y) {
+        if (0 < gutter and v.y < y + d.line_height) {
             var buffer: [24]u8 = undefined;
             const number = std.fmt.bufPrint(&buffer, "{d}", .{at.line + 1}) catch unreachable;
             c.color = w.style.get(.label_color).lerp(w.style.get(.button_color), 0.3);
@@ -1111,7 +1111,7 @@ fn drawText(d: *TextDisplay, c: *Canvas) Error!void {
         var start: usize = 0;
         while (true) {
             const end = if (d.wraps) try l.rowEnd(start, d.counted_for) else l.bytes.len;
-            if (y + d.line_height > v.y) {
+            if (v.y < y + d.line_height) {
                 try d.drawRow(c, &l, start, end, base, y, colors, .behind);
                 if (block) if (cursor) |p| if (p.row == row) d.drawCursor(c, p, y, true, colors.text.lerp(colors.background, 0.6));
                 try d.drawRow(c, &l, start, end, base, y, colors, .text);
@@ -1119,7 +1119,7 @@ fn drawText(d: *TextDisplay, c: *Canvas) Error!void {
             }
             y += d.line_height;
             row += 1;
-            if (end >= l.bytes.len or y >= v.bottom()) break;
+            if (l.bytes.len <= end or v.bottom() <= y) break;
             start = end;
         }
     }
@@ -1141,8 +1141,8 @@ fn cursorRect(d: *const TextDisplay, x: f32, y: i32, block: bool) Rectangle {
 const Kind = enum { normal, marked, selected, composed, chosen };
 
 fn kindAt(d: *const TextDisplay, at: usize) Kind {
-    if (at >= @min(d.cursor, d.mark) and at < @max(d.cursor, d.mark)) return .selected;
-    if (at >= d.highlighted[0] and at < d.highlighted[1]) return .marked;
+    if (@min(d.cursor, d.mark) <= at and at < @max(d.cursor, d.mark)) return .selected;
+    if (d.highlighted[0] <= at and at < d.highlighted[1]) return .marked;
     return .normal;
 }
 
@@ -1165,7 +1165,7 @@ fn drawRow(d: *TextDisplay, c: *Canvas, l: *const Line, start: usize, end: usize
     var w = l.walk(start);
     var next = if (start < end) try w.next() else null;
     while (next) |run| {
-        if (run.x > last) return;
+        if (last < run.x) return;
         const number = l.styleAt(run.at);
         const kind = l.kindAt(base, run.at);
         var run_end = w.pos;
@@ -1205,7 +1205,7 @@ const Parts = struct {
 fn drawPart(d: *TextDisplay, c: *Canvas, l: *const Line, p: shape.Row.Part, base: usize, left: f32, y: i32, colors: Colors, what: Paint) Error!void {
     const number = l.styleAt(p.at);
     const kind = l.kindAt(base, p.at);
-    const s: TextStyle = if (number > 0) d.styles[number - 1] else .{};
+    const s: TextStyle = if (0 < number) d.styles[number - 1] else .{};
     const x0: i32 = @intFromFloat(@min(left + p.x, 1e9));
     const width = @as(i32, @intFromFloat(@min(left + p.x + p.w, 1e9))) - x0;
     if (what == .behind) {
@@ -1398,7 +1398,7 @@ fn edgeAtMouse(d: *const TextDisplay) f64 {
     const v = d.area.view;
     const y = app.current.y;
     const edge = @min(d.line_height, @divTrunc(v.h, 4));
-    return if (y < v.y + edge) -1 else if (y >= v.bottom() - edge) 1 else 0;
+    return if (y < v.y + edge) -1 else if (v.bottom() - edge <= y) 1 else 0;
 }
 
 fn scrollForDrop(d: *TextDisplay) Error!void {
@@ -1421,7 +1421,7 @@ fn drop(d: *TextDisplay, at: usize) Error!void {
     if (!moves) {
         d.buffer.endStep();
         try d.edit(at, at, new);
-    } else if (at < start or at > end) {
+    } else if (at < start or end < at) {
         // One change, so that it is undone at once.
         const between = if (at < start) d.buffer.slice(at, start) else d.buffer.slice(end, at);
         const parts: [2][]const u8 = if (at < start) .{ new, between } else .{ between, new };
@@ -1439,7 +1439,7 @@ fn pushed(d: *TextDisplay) Error!void {
     const spot = try d.placeAtMouse();
     const at = spot.at;
     const m = app.current.modifiers;
-    const on_selected = at >= @min(d.cursor, d.mark) and at < @max(d.cursor, d.mark);
+    const on_selected = @min(d.cursor, d.mark) <= at and at < @max(d.cursor, d.mark);
     d.drag_from = if (on_selected and app.current.clicks == 0 and !m.shift and !m.ctrl and !m.alt and !m.meta) at else null;
     if (d.drag_from != null) return;
     if (m.shift) {
@@ -1464,12 +1464,12 @@ fn dragged(d: *TextDisplay) Error!void {
     const v = d.area.view;
     const y = app.current.y;
     const x = app.current.x;
-    if (y < v.y or y >= v.bottom()) {
+    if (y < v.y or v.bottom() <= y) {
         d.wanted = .nothing;
         const past: f64 = @floatFromInt(if (y < v.y) y - v.y else y - v.bottom() + 1);
         d.area.scrollBy(0, past);
         try w.addTimeout(0.05);
-    } else if (x < v.x or x >= v.right()) try w.addTimeout(0.05);
+    } else if (x < v.x or v.right() <= x) try w.addTimeout(0.05);
 }
 
 /// Keeps what was selected first.
@@ -1497,7 +1497,7 @@ fn moveBeside(d: *TextDisplay, right: bool) Error!bool {
     var end = l.bytes.len;
     if (d.wraps) while (true) {
         end = try l.rowEnd(start, d.counted_for);
-        if (end >= l.bytes.len or column < end or (d.at_row_end and column == end)) break;
+        if (l.bytes.len <= end or column < end or (d.at_row_end and column == end)) break;
         start = end;
     };
     const row = (try l.rowOf(start, end)).?;
@@ -1515,7 +1515,7 @@ fn moveBeside(d: *TextDisplay, right: bool) Error!bool {
         spot = .{ .at = base + l.real(found.at), .ends = found.ends and !over };
     } else if (forward) {
         spot.at = if (end < l.bytes.len) base + l.real(end) else @min(b.len(), base + l.real(end) + 1);
-    } else if (start > 0) {
+    } else if (0 < start) {
         const space = l.bytes[start - 1] == ' ' or l.bytes[start - 1] == '\t';
         spot = if (space) .{ .at = base + l.real(start - 1) } else .{ .at = base + l.real(start), .ends = true };
     } else spot.at = base -| 1;
@@ -1530,7 +1530,7 @@ fn moveRows(d: *TextDisplay, by: i64) Error!void {
     const x = d.wanted_x orelse here.x;
     const row = @as(i64, @intCast(here.row)) + by;
     const last: i64 = @intCast(d.rowCount() - 1);
-    const spot: Spot = if (row < 0) .{ .at = 0 } else if (row > last) .{ .at = d.buffer.len() } else try d.spotIn(@intCast(row), x);
+    const spot: Spot = if (row < 0) .{ .at = 0 } else if (last < row) .{ .at = d.buffer.len() } else try d.spotIn(@intCast(row), x);
     d.move(spot.at);
     d.at_row_end = spot.ends;
     d.wanted_x = x;
@@ -1560,13 +1560,13 @@ fn handleKey(d: *TextDisplay) app.Error!bool {
     const plain = !m.meta and m.ctrl == m.alt;
     const b = d.buffer;
     // Control and alt together are how some keyboards type characters.
-    if (plain and typed.len > 0 and typed[0] >= ' ' and typed[0] != 127) {
+    if (plain and 0 < typed.len and ' ' <= typed[0] and typed[0] != 127) {
         if (d.editable) try d.typeText(typed);
         return d.editable;
     }
     const command = if (@import("builtin").os.tag.isDarwin()) m.meta else m.ctrl;
     if (app.current.key.character()) |c| {
-        if (!command or m.alt or c >= 128) return false;
+        if (!command or m.alt or 128 <= c) return false;
         switch (c) {
             'a' => d.select(b.len(), 0),
             'c' => try d.copy(.clipboard),

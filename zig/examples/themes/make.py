@@ -42,7 +42,7 @@ def box(name, top, bottom, edge, radius=8, width=2, side=40, inset=None, clear=F
         for x in range(side + 2):
             if x in (0, side + 1) or y in (0, side + 1):
                 along = x if y == 0 else y
-                row.append(tile if (x, y) == (side + 1, 0) else fixed if along <= inset or along > side - inset else stretch)
+                row.append(tile if (x, y) == (side + 1, 0) else fixed if along <= inset or side - inset < along else stretch)
                 continue
             px, py = x - 0.5, y - 0.5
             dx = max(radius - px, px - (side - radius), 0)

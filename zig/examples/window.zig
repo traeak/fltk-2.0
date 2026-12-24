@@ -28,7 +28,7 @@ fn paintIcon() void {
         const dx = @as(f32, @floatFromInt(x)) - 31.5;
         const dy = @as(f32, @floatFromInt(y)) - 31.5;
         const r = @sqrt(dx * dx + dy * dy);
-        const color: [3]u8 = if (r > 14 and r < 25) .{ 30, 70, 190 } else .{ 250, 200, 40 };
+        const color: [3]u8 = if (14 < r and r < 25) .{ 30, 70, 190 } else .{ 250, 200, 40 };
         const alpha = std.math.clamp(32 - r, 0, 1) * 255;
         pixels[4 * (y * side + x) ..][0..4].* = color ++ .{@as(u8, @intFromFloat(alpha))};
     };

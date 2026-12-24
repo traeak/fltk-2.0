@@ -231,7 +231,7 @@ pub const Fonts = struct {
             }
             for (candidates, &f.paths, ranks) |names, *slot, *rank| {
                 for (names, 0..) |name, i| {
-                    if (i >= rank.*) break;
+                    if (rank.* <= i) break;
                     if (!std.ascii.eqlIgnoreCase(name, entry.basename)) continue;
                     const full = try std.fs.path.join(f.gpa, &.{ path, entry.path });
                     if (slot.*) |old| f.gpa.free(old);
@@ -339,18 +339,18 @@ pub const Fonts = struct {
 
     /// For most text, as this is done a lot. Null if it is not that simple, or not known yet.
     fn quickKerning(f: *const Fonts, font: Font, text: []const u8, at: usize) ?i16 {
-        if (text[at] >= 128) return null;
+        if (128 <= text[at]) return null;
         if (!isSpaced(font)) return 0;
         const table = f.ascii_pairs[@backingInt(font)] orelse return null;
         const near: [4]u8 = .{
-            if (at > 0) text[at - 1] else ' ',
+            if (0 < at) text[at - 1] else ' ',
             text[at],
             if (at + 1 < text.len) text[at + 1] else ' ',
             if (at + 2 < text.len) text[at + 2] else ' ',
         };
         var kerning: i16 = 0;
         for (near[0..3], near[1..4], 0..) |a, b, i| {
-            if (a >= 128 or b >= 128) return null;
+            if (128 <= a or 128 <= b) return null;
             if (a <= ' ' or b <= ' ' or a == 127 or b == 127) continue;
             const p = table[@as(usize, a - first_ascii) * ascii_count + (b - first_ascii)];
             if (!p.is_known or p.is_exchanged) return null;
@@ -379,7 +379,7 @@ pub const Fonts = struct {
     }
 
     fn rememberPair(f: *Fonts, key: PairKey, new: Pair) error{OutOfMemory}!void {
-        if (f.pairs.count() >= most_pairs) f.pairs.clearRetainingCapacity();
+        if (most_pairs <= f.pairs.count()) f.pairs.clearRetainingCapacity();
         try f.pairs.put(f.gpa, key, new);
     }
 
@@ -401,7 +401,7 @@ pub const Fonts = struct {
     /// Between what ends at this byte and what comes next in the text. It belongs to the first of
     /// them.
     pub fn spaceAfter(f: *Fonts, font: Font, size: f32, text: []const u8, end: usize) error{OutOfMemory}!f32 {
-        if (end == 0 or end >= text.len or text[end] <= ' ' or text[end - 1] <= ' ' or !isSpaced(font)) return 0;
+        if (end == 0 or text.len <= end or text[end] <= ' ' or text[end - 1] <= ' ' or !isSpaced(font)) return 0;
         const at = complex.previous(text, end);
         const a = complex.codeAt(text, at);
         const b = complex.codeAt(text, end);
@@ -446,12 +446,12 @@ pub const Fonts = struct {
         var count: usize = 1;
         var start = at;
         var first = c;
-        while (start > 0) {
+        while (0 < start) {
             const p = complex.previous(text, start);
             const before = complex.codeAt(text, p);
             if (!(try f.pair(font, before, first)).is_exchanged) break;
             count += 1;
-            if (count > complex.longest) return null;
+            if (complex.longest < count) return null;
             start = p;
             first = before;
         }
@@ -461,7 +461,7 @@ pub const Fonts = struct {
         while (it.next()) |after| {
             if (!(try f.pair(font, last, after)).is_exchanged) break;
             count += 1;
-            if (count > complex.longest) return null;
+            if (complex.longest < count) return null;
             end = it.pos;
             last = after;
         }
@@ -497,13 +497,13 @@ pub const Fonts = struct {
     fn lookOf(f: *Fonts, font: Font, text: []const u8, p: complex.Piece, starts_word: bool) error{OutOfMemory}!?Look {
         const bytes = text[p.start..p.end];
         var key: [512]u8 = undefined;
-        if (bytes.len >= key.len) return null;
+        if (key.len <= bytes.len) return null;
         key[0] = @as(u8, @backingInt(font)) | @as(u8, @intFromBool(starts_word)) << 4;
         @memcpy(key[1..][0..bytes.len], bytes);
         const name = key[0 .. bytes.len + 1];
         if (f.looks.get(name)) |known| return known;
         {
-            if (f.looks.count() >= most_looks) f.forgetLooks();
+            if (most_looks <= f.looks.count()) f.forgetLooks();
             const new = try f.findLook(font, bytes, p.script, starts_word);
             errdefer if (new) |l| f.gpa.free(l.glyphs);
             const copy = try f.gpa.dupe(u8, name);
@@ -618,7 +618,7 @@ pub const Fonts = struct {
         for ([_]f32{ left, right, top, bottom }) |v| if (!(@abs(v) < 1e6)) return error.InvalidFont;
         if (right <= left or bottom <= top) return .{};
         // The header of a broken font could claim any size.
-        if (right - left > 16384 or bottom - top > 16384) return error.InvalidFont;
+        if (16384 < right - left or 16384 < bottom - top) return error.InvalidFont;
         const w: u32 = @intFromFloat(right - left);
         const h: u32 = @intFromFloat(bottom - top);
         try f.raster.reset(f.gpa, w, h);
@@ -650,10 +650,10 @@ pub const Codepoints = struct {
     pos: usize = 0,
 
     pub fn next(it: *Codepoints) ?u21 {
-        if (it.pos >= it.bytes.len) return null;
+        if (it.bytes.len <= it.pos) return null;
         const first = it.bytes[it.pos];
         const len = std.unicode.utf8ByteSequenceLength(first) catch 1;
-        if (len > 1 and it.pos + len <= it.bytes.len) {
+        if (1 < len and it.pos + len <= it.bytes.len) {
             if (std.unicode.utf8Decode(it.bytes[it.pos..][0..len])) |c| {
                 it.pos += len;
                 return c;

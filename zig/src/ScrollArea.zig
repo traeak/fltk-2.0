@@ -123,8 +123,8 @@ pub fn arrange(a: *ScrollArea, all: Rectangle, size: Widget.Size) void {
             @max(0, all.w - if (down) Scrollbar.thickness else 0),
             @max(0, all.h - if (across) Scrollbar.thickness else 0),
         );
-        down = down or (a.vertical == .automatic and size.h > a.view.h);
-        across = across or (a.horizontal == .automatic and size.w > a.view.w);
+        down = down or (a.vertical == .automatic and a.view.h < size.h);
+        across = across or (a.horizontal == .automatic and a.view.w < size.w);
     }
     const v = a.view;
     a.content = .{

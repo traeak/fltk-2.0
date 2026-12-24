@@ -199,7 +199,7 @@ pub fn load(v: *HelpView, whole: []const u8) app.Error!void {
         try v.replacePage(page.items, file, "");
     }
     v.previous_position = came_from;
-    if (target.len > 0) _ = v.showTarget(target);
+    if (0 < target.len) _ = v.showTarget(target);
     v.group.widget.doCallback();
 }
 
@@ -236,11 +236,11 @@ fn resolve(base: []const u8, link: []const u8) Error![]u8 {
         if (!std.mem.startsWith(u8, base[after..], "//")) break :root after;
         break :root std.mem.indexOfScalarPos(u8, base, after + 2, '/') orelse base.len;
     } else 0;
-    if (link.len > 0 and link[0] == '/') return std.mem.concat(app.gpa, u8, &.{ base[0..root], link });
+    if (0 < link.len and link[0] == '/') return std.mem.concat(app.gpa, u8, &.{ base[0..root], link });
     if (scheme(base) == null and std.fs.path.isAbsolute(link)) return app.gpa.dupe(u8, link);
     const separators = if (std.fs.path.sep == '\\') "/\\" else "/";
     const end = if (std.mem.lastIndexOfAny(u8, base[root..], separators)) |i| root + i + 1 else root;
-    const between = if (end == root and root > 0) "/" else "";
+    const between = if (end == root and 0 < root) "/" else "";
     return std.mem.concat(app.gpa, u8, &.{ base[0..end], between, link });
 }
 
@@ -353,7 +353,7 @@ pub fn position(v: *const HelpView) usize {
     if (v.wanted) |t| if (t == .top) return t.top;
     if (v.area.y <= 0) return 0;
     return for (v.lines.items) |l| {
-        if (margin + l.y + l.h > v.area.y) break l.start;
+        if (v.area.y < margin + l.y + l.h) break l.start;
     } else 0;
 }
 
@@ -377,7 +377,7 @@ pub fn find(v: *HelpView, text: []const u8, start: usize) ?usize {
     const all = v.document.text;
     v.group.widget.redraw();
     v.found = .{ 0, 0 };
-    if (text.len == 0 or start >= all.len) return null;
+    if (text.len == 0 or all.len <= start) return null;
     const at = std.ascii.findIgnoreCasePos(all, start, text) orelse return null;
     v.found = .{ at, at + text.len };
     v.wanted = .{ .seen = at };
@@ -389,7 +389,7 @@ pub fn find(v: *HelpView, text: []const u8, start: usize) ?usize {
 fn lineAt(v: *const HelpView, at: usize) ?Line {
     var best: ?Line = null;
     for (v.lines.items) |l| {
-        if (l.start > at) break;
+        if (at < l.start) break;
         best = l;
     }
     return best;
@@ -445,23 +445,23 @@ const Tokens = struct {
             }
             if (r.image) |i| {
                 t.at = r.end;
-                const w: f32 = if (t.v.pictures[i].image()) |p| @floatFromInt(p.width) else if (r.end > r.start)
+                const w: f32 = if (t.v.pictures[i].image()) |p| @floatFromInt(p.width) else if (r.start < r.end)
                     try t.v.textWidth(r.look, t.v.document.text[r.start..r.end]) + 8
                 else
                     0;
                 return .{ .start = r.start, .end = r.end, .w = w, .kind = .image };
             }
-            if (from_index >= r.end) {
+            if (r.end <= from_index) {
                 t.run += 1;
                 continue;
             }
             const text = t.v.document.text[from_index..r.end];
             const is_space = text[0] == ' ';
             const all = t.v.document.text;
-            const levels: []const u8 = if (t.v.levels.len > 0) t.v.levels[from_index..r.end] else &.{};
-            const level = if (levels.len > 0) levels[0] else 0;
+            const levels: []const u8 = if (0 < t.v.levels.len) t.v.levels[from_index..r.end] else &.{};
+            const level = if (0 < levels.len) levels[0] else 0;
             // In only one direction, but that does not make it the end of a word.
-            const same = if (levels.len > 0) std.mem.indexOfNone(u8, levels, &.{level}) orelse text.len else text.len;
+            const same = if (0 < levels.len) std.mem.indexOfNone(u8, levels, &.{level}) orelse text.len else text.len;
             const n = @min(same, if (!t.wraps) text.len else if (is_space) 1 else for (1..same) |i| {
                 if (text[i] == ' ' or line_break.allowed(all, from_index + i)) break i;
             } else text.len);
@@ -534,7 +534,7 @@ fn widths(v: *HelpView, blocks: []const html.Block) Error!Widths {
 
 /// Between the edge of a cell and its content.
 fn inset(t: *const html.Table) f32 {
-    return @floatFromInt(@as(u32, t.padding) + @intFromBool(t.border > 0));
+    return @floatFromInt(@as(u32, t.padding) + @intFromBool(0 < t.border));
 }
 
 fn measureTable(v: *HelpView, t: *html.Table) Error!void {
@@ -547,7 +547,7 @@ fn measureTable(v: *HelpView, t: *html.Table) Error!void {
         var first: usize = 0;
         for (row.cells) |cell| {
             defer first += cell.span;
-            if ((cell.span > 1) != wide) continue;
+            if ((1 < cell.span) != wide) continue;
             var w = try v.widths(cell.blocks);
             w.least += 2 * inset(t);
             w.most += 2 * inset(t);
@@ -586,7 +586,7 @@ fn pixels(x: f32) i32 {
 fn place(v: *HelpView, blocks: []const html.Block, x: f32, top: i32, width: f32) Error!i32 {
     var y = top;
     for (blocks, 0..) |b, i| {
-        if (i > 0) y += pixels(b.before * v.laid.size);
+        if (0 < i) y += pixels(b.before * v.laid.size);
         const indent = b.indent * v.laid.size;
         const left = x + indent;
         const room = @max(1, width - indent);
@@ -622,8 +622,8 @@ fn placeTable(v: *HelpView, t: *html.Table, alignment: ?html.Align, x: f32, top:
     defer app.gpa.free(ends);
     var end: f32 = 0;
     for (ends, t.least, t.most) |*e, a, b| {
-        end += if (total >= most)
-            b + (total - most) * (if (most > 0) b / most else 0)
+        end += if (most <= total)
+            b + (total - most) * (if (0 < most) b / most else 0)
         else
             a + (b - a) * (total - least) / (most - least);
         e.* = end;
@@ -644,7 +644,7 @@ fn placeTable(v: *HelpView, t: *html.Table, alignment: ?html.Align, x: f32, top:
         var bottom = y;
         var first: usize = 0;
         for (row.cells) |cell| {
-            const from_x = left + if (first > 0) ends[first - 1] else 0;
+            const from_x = left + if (0 < first) ends[first - 1] else 0;
             const to_x = left + ends[first + cell.span - 1];
             const in = inset(t);
             const cell_bottom = try v.place(cell.blocks, from_x + in, y + pixels(in), @max(1, to_x - from_x - 2 * in));
@@ -659,7 +659,7 @@ fn placeTable(v: *HelpView, t: *html.Table, alignment: ?html.Align, x: f32, top:
         }
         first = 0;
         for (row.cells) |cell| {
-            const from_x = pixels(left + if (first > 0) ends[first - 1] else 0);
+            const from_x = pixels(left + if (0 < first) ends[first - 1] else 0);
             const r: Rectangle = .init(from_x, y, pixels(left + ends[first + cell.span - 1]) - from_x, bottom - y);
             first += cell.span;
             if (cell.color != null) {
@@ -667,7 +667,7 @@ fn placeTable(v: *HelpView, t: *html.Table, alignment: ?html.Align, x: f32, top:
                 next_shade += 1;
             }
             // Neighbors share a line.
-            if (t.border > 0) try v.shades.append(app.gpa, .{ .r = .init(r.x, r.y, r.w + 1, r.h + 1), .color = .gray50, .is_frame = true });
+            if (0 < t.border) try v.shades.append(app.gpa, .{ .r = .init(r.x, r.y, r.w + 1, r.h + 1), .color = .gray50, .is_frame = true });
         }
         y = bottom;
     }
@@ -684,8 +684,8 @@ fn placeTable(v: *HelpView, t: *html.Table, alignment: ?html.Align, x: f32, top:
 fn placeText(v: *HelpView, b: html.Block, indented: f32, top: i32, width: f32) Error!i32 {
     const t = b.kind.text;
     const runs = v.document.runs;
-    const end = if (t.last > t.first) runs[t.last - 1].end else if (t.marker) |m| runs[m].end else 0;
-    const is_rtl = v.levels.len > 0 and v.levels[end] & 1 != 0;
+    const end = if (t.first < t.last) runs[t.last - 1].end else if (t.marker) |m| runs[m].end else 0;
+    const is_rtl = 0 < v.levels.len and v.levels[end] & 1 != 0;
     const alignment: html.Align = b.alignment orelse if (is_rtl) .right else .left;
     // What is left free is at the other side.
     const left = if (is_rtl) indented - b.indent * v.laid.size else indented;
@@ -711,8 +711,8 @@ fn placeText(v: *HelpView, b: html.Block, indented: f32, top: i32, width: f32) E
             x = 0;
             continue;
         }
-        if (token.kind == .image or (token.may_begin and x > 0)) may_break = v.pieces.items.len;
-        if (token.kind != .space and t.wraps and x + token.w > width and may_break > first) {
+        if (token.kind == .image or (token.may_begin and 0 < x)) may_break = v.pieces.items.len;
+        if (token.kind != .space and t.wraps and width < x + token.w and first < may_break) {
             const from_x = if (may_break < v.pieces.items.len) v.pieces.items[may_break].x else x;
             y = try v.endLine(alignment, is_rtl, t.marker, left, y, width, first, may_break, runs[run]);
             for (v.pieces.items[may_break..]) |*p| p.x -= from_x;
@@ -723,7 +723,7 @@ fn placeText(v: *HelpView, b: html.Block, indented: f32, top: i32, width: f32) E
         x += token.w;
         if (token.kind != .word) may_break = v.pieces.items.len;
     }
-    if (v.pieces.items.len > first) y = try v.endLine(alignment, is_rtl, t.marker, left, y, width, first, v.pieces.items.len, runs[v.pieces.items[first].run]);
+    if (first < v.pieces.items.len) y = try v.endLine(alignment, is_rtl, t.marker, left, y, width, first, v.pieces.items.len, runs[v.pieces.items[first].run]);
     return y;
 }
 
@@ -731,7 +731,7 @@ fn placeText(v: *HelpView, b: html.Block, indented: f32, top: i32, width: f32) E
 fn endLine(v: *HelpView, alignment: html.Align, is_rtl: bool, marker: ?usize, left: f32, y: i32, width: f32, first: usize, last: usize, like: html.Run) Error!i32 {
     const all = v.pieces.items[first..last];
     // The bullet or number stays beside the text.
-    const line = if (all.len > 0 and marker == all[0].run) all[1..] else all;
+    const line = if (0 < all.len and marker == all[0].run) all[1..] else all;
     try v.putInOrder(line, is_rtl);
     var ascent: i32 = 0;
     var descent: i32 = 0;
@@ -764,7 +764,7 @@ fn endLine(v: *HelpView, alignment: html.Align, is_rtl: bool, marker: ?usize, le
         .y = y,
         .h = ascent + descent,
         .baseline = y + ascent,
-        .start = if (all.len > 0) all[0].start else like.start,
+        .start = if (0 < all.len) all[0].start else like.start,
         .first = first,
         .last = last,
     });
@@ -776,7 +776,7 @@ fn putInOrder(v: *HelpView, line: []Piece, is_rtl: bool) Error!void {
     if (v.levels.len == 0) return;
     // The spaces at the end go over the edge.
     var n = line.len;
-    while (n > 0 and std.mem.eql(u8, v.document.text[line[n - 1].start..line[n - 1].end], " ")) n -= 1;
+    while (0 < n and std.mem.eql(u8, v.document.text[line[n - 1].start..line[n - 1].end], " ")) n -= 1;
     const levels = try app.gpa.alloc(u8, n);
     defer app.gpa.free(levels);
     const order = try app.gpa.alloc(u32, n);
@@ -846,10 +846,10 @@ fn layout(w: *Widget) Error!void {
             .top => |at| v.area.y = if (at == 0) 0 else if (v.lineAt(at)) |l| margin + l.y else 0,
             .seen => |at| if (v.lineAt(at)) |l| {
                 const view = v.area.view;
-                if (margin + l.y < v.area.y or margin + l.y + l.h > v.area.y + view.h) v.area.y = margin + l.y - @divTrunc(view.h, 3);
+                if (margin + l.y < v.area.y or v.area.y + view.h < margin + l.y + l.h) v.area.y = margin + l.y - @divTrunc(view.h, 3);
                 for (v.pieces.items[l.first..l.last]) |p| if (p.start <= at and at < p.end) {
                     const x = margin + pixels(p.x);
-                    if (x < v.area.x or x + pixels(p.w) > v.area.x + view.w) v.area.x = x - @divTrunc(view.w, 3);
+                    if (x < v.area.x or v.area.x + view.w < x + pixels(p.w)) v.area.x = x - @divTrunc(view.w, 3);
                 };
             },
         }
@@ -926,7 +926,7 @@ fn drawPage(v: *HelpView, c: *Canvas) Error!void {
     const marked = w.style.get(.selection_color);
     const marked_text = w.style.get(.selection_text_color).contrast(marked);
     for (v.lines.items) |l| {
-        if (l.y + l.h + dy <= view.y or l.y + dy >= view.bottom()) continue;
+        if (l.y + l.h + dy <= view.y or view.bottom() <= l.y + dy) continue;
         // Letters may be a bit higher than their line.
         if (!c.isVisible(.init(view.x, l.y + dy - 8, view.w, l.h + 16))) continue;
         for (v.pieces.items[l.first..l.last]) |p| {
@@ -934,7 +934,7 @@ fn drawPage(v: *HelpView, c: *Canvas) Error!void {
             const x = p.x + @as(f32, @floatFromInt(dx));
             const left = pixels(x);
             const right = pixels(x + p.w);
-            if (right <= view.x or left >= view.right()) continue;
+            if (right <= view.x or view.right() <= left) continue;
             if (r.image) |i| if (v.pictures[i].image()) |picture| {
                 const at: Rectangle = .init(left, l.baseline + dy - @as(i32, @intCast(picture.height)), @intCast(picture.width), @intCast(picture.height));
                 v.pictures[i].place = at;
@@ -964,7 +964,7 @@ fn drawPage(v: *HelpView, c: *Canvas) Error!void {
             // What was found, on top of that.
             const from_index = @max(p.start, v.found[0]);
             const to_index = @min(p.end, v.found[1]);
-            if (from_index >= to_index) continue;
+            if (to_index <= from_index) continue;
             var before = x;
             var after = x;
             var at = p.start;
@@ -991,9 +991,9 @@ fn linkAtMouse(v: *const HelpView) ?usize {
     const x: f32 = @floatFromInt(app.current.x - view.x - margin + v.area.x);
     const y = app.current.y - view.y - margin + v.area.y;
     for (v.lines.items) |l| {
-        if (y < l.y or y >= l.y + l.h) continue;
+        if (y < l.y or l.y + l.h <= y) continue;
         for (v.pieces.items[l.first..l.last]) |p| {
-            if (x >= p.x and x < p.x + p.w) return v.document.runs[p.run].link orelse continue;
+            if (p.x <= x and x < p.x + p.w) return v.document.runs[p.run].link orelse continue;
         }
     }
     return null;
@@ -1041,7 +1041,7 @@ fn handle(w: *Widget, e: Event) bool {
 fn goTo(v: *HelpView, link: usize) app.Error!void {
     const href = v.document.links[link];
     const file, const target = splitName(href);
-    const whole = if (file.len > 0) try resolve(v.name, href) else null;
+    const whole = if (0 < file.len) try resolve(v.name, href) else null;
     defer if (whole) |n| app.gpa.free(n);
     if (whole) |n| if (!std.mem.eql(u8, splitName(n)[0], v.name)) return v.load(n);
     // In the same page.

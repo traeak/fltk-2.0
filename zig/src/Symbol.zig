@@ -57,8 +57,8 @@ pub fn drawFocus(s: *const Symbol, c: *Canvas, area: Rectangle) Canvas.Error!voi
     if (!c.flags.focused) return;
     var r = s.inset(c.flags, area);
     if (r.w <= 3 or r.h <= 3) return;
-    if (r.w > 12) r = .init(r.x + 1, r.y, r.w - 2, r.h);
-    if (r.h > 15) r = .init(r.x, r.y + 1, r.w, r.h - 2);
+    if (12 < r.w) r = .init(r.x + 1, r.y, r.w - 2, r.h);
+    if (15 < r.h) r = .init(r.x, r.y + 1, r.w, r.h - 2);
     c.focusRect(r);
 }
 

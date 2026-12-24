@@ -127,7 +127,7 @@ fn keyTarget(m: *const ColorMap) ?u8 {
         .up => i - across,
         else => i + across,
     };
-    return if (to < 0 or to > 255) m.index else @intCast(to);
+    return if (to < 0 or 255 < to) m.index else @intCast(to);
 }
 
 /// This may call back, so do nothing after it.

@@ -54,7 +54,7 @@ pub const Script = enum(u8) {
         return s == .arabic or s == .syriac or s == .nko;
     }
     fn isIndic(s: Script) bool {
-        return @backingInt(s) >= @backingInt(Script.devanagari);
+        return @backingInt(Script.devanagari) <= @backingInt(s);
     }
     /// The newer way to write a font for it comes first.
     fn tags(s: Script) []const [4]u8 {
@@ -96,7 +96,7 @@ pub fn scriptOf(c: u21) ?Script {
         0xe81...0xece, 0xedc...0xedf => return .lao,
         0x900...0xd7f => {
             // Dandas and digits.
-            if (c & 0x7f >= 0x64 and c & 0x7f <= 0x6f) return null;
+            if (0x64 <= c & 0x7f and c & 0x7f <= 0x6f) return null;
             if (indicOf(c)[1] == .X) return null;
             return @fromBackingInt(@intCast(@backingInt(Script.devanagari) + ((c - 0x900) >> 7)));
         },
@@ -112,7 +112,7 @@ fn isIn(c: u21, classes: []const bidi.Class) bool {
 pub fn isNeeded(text: []const u8) bool {
     for (text, 0..) |b, i| {
         // U+0580 to U+0FFF, and Hebrew letters with marks.
-        if (b < 0xd6 or (b > 0xe0 and b != 0xef)) continue;
+        if (b < 0xd6 or (0xe0 < b and b != 0xef)) continue;
         var it: Codepoints = .{ .bytes = text, .pos = i };
         if (scriptOf(it.next().?) != null) return true;
     }
@@ -134,7 +134,7 @@ pub fn joinsLast(j: tables.Joining) bool {
 fn indicOf(c: u21) tables.IndicRange {
     if (c == zwnj) return .{ c, .ZWNJ, .END };
     if (c == zwj) return .{ c, .ZWJ, .END };
-    if (c < 0x900 or c > 0xd7f) return .{ c, .X, .END };
+    if (c < 0x900 or 0xd7f < c) return .{ c, .X, .END };
     return bidi.rangeOf(tables.IndicRange, &tables.indic, c);
 }
 
@@ -171,7 +171,7 @@ pub fn pieceAt(text: []const u8, at: usize) ?Piece {
     const s = script orelse return null;
     var end = it.pos;
     for (0..longest) |_| {
-        if (end >= text.len) break;
+        if (text.len <= end) break;
         const after = codeAt(text, end);
         if (after != zwj and after != zwnj and scriptOf(after) != s) break;
         if (isBoundary(s, text, end, after)) break;
@@ -195,7 +195,7 @@ pub fn codeAt(text: []const u8, at: usize) u21 {
 
 pub fn previous(text: []const u8, end: usize) usize {
     var p = end - 1;
-    while (p > 0 and end - p < 4 and text[p] & 0xc0 == 0x80) p -= 1;
+    while (0 < p and end - p < 4 and text[p] & 0xc0 == 0x80) p -= 1;
     var it: Codepoints = .{ .bytes = text, .pos = p };
     _ = it.next();
     return if (it.pos == end) p else end - 1;
@@ -226,7 +226,7 @@ fn isBoundary(script: Script, text: []const u8, at: usize, next: u21) bool {
             var p = previous(text, at);
             var last = indicOf(codeAt(text, p))[1];
             if ((last == .Repha or last == .CS) and kind != .V) return false;
-            if (last == .ZWJ and p > 0) {
+            if (last == .ZWJ and 0 < p) {
                 p = previous(text, p);
                 last = indicOf(codeAt(text, p))[1];
             }
@@ -234,8 +234,8 @@ fn isBoundary(script: Script, text: []const u8, at: usize, next: u21) bool {
             // A virama after a vowel sign ends the syllable.
             p = previous(text, p);
             last = indicOf(codeAt(text, p))[1];
-            if (kind == .V) return last != .Ra or (p > 0 and !isBoundary(script, text, p, codeAt(text, p)));
-            while ((last == .N or last == .ZWJ or last == .ZWNJ) and p > 0) {
+            if (kind == .V) return last != .Ra or (0 < p and !isBoundary(script, text, p, codeAt(text, p)));
+            while ((last == .N or last == .ZWJ or last == .ZWNJ) and 0 < p) {
                 p = previous(text, p);
                 last = indicOf(codeAt(text, p))[1];
             }
@@ -248,7 +248,7 @@ fn isBoundary(script: Script, text: []const u8, at: usize, next: u21) bool {
         .M, .MPst => |next_kind| {
             var p = previous(text, at);
             var last = indicOf(codeAt(text, p))[1];
-            while ((last == .ZWJ or last == .ZWNJ) and p > 0) {
+            while ((last == .ZWJ or last == .ZWNJ) and 0 < p) {
                 p = previous(text, p);
                 last = indicOf(codeAt(text, p))[1];
             }
@@ -550,7 +550,7 @@ const Shaper = struct {
             // A vowel sign that has a ring, which goes on the letter, below the marks for tones.
             0xe33, 0xeb3 => if (s.has(c - 0xe33 + 0xe4d) and s.has(c - 1)) {
                 var at = chars.items.len;
-                while (at > 0 and isAbove(chars.items[at - 1].code)) at -= 1;
+                while (0 < at and isAbove(chars.items[at - 1].code)) at -= 1;
                 try chars.insert(s.arena, at, .{ .code = c - 0xe33 + 0xe4d, .cluster = cluster });
                 return chars.append(s.arena, .{ .code = c - 1, .cluster = cluster });
             },
@@ -744,7 +744,7 @@ const Shaper = struct {
             g.position = @backingInt(known[2]);
         }
         try s.stage(s.gsub, &.{ .{ .tag = "locl" }, .{ .tag = "ccmp" } }, false);
-        const is_syllable = s.glyphs.items.len > 0 and !is(s.glyphs.items[0], &.{ .X, .Symbol });
+        const is_syllable = 0 < s.glyphs.items.len and !is(s.glyphs.items[0], &.{ .X, .Symbol });
         if (is_syllable) try s.orderBefore(r, old);
         for ([_]Asked{
             .{ .tag = "nukt" },
@@ -788,7 +788,7 @@ const Shaper = struct {
             } else if (try s.would("pstf", both[0..2]) or try s.would("pstf", both[1..3]) or
                 try s.would("pref", both[0..2]) or try s.would("pref", both[1..3])) setPosition(g, .POST_C);
         };
-        if (s.script == .kannada and end >= 3 and is(list[0], &.{.Ra}) and is(list[1], &.{.H}) and is(list[2], &.{.ZWJ}))
+        if (s.script == .kannada and 3 <= end and is(list[0], &.{.Ra}) and is(list[1], &.{.H}) and is(list[2], &.{.ZWJ}))
             std.mem.swap(Glyph, &list[1], &list[2]);
 
         // The main consonant is the last one that is not written below or after another.
@@ -800,7 +800,7 @@ const Shaper = struct {
                 limit = 1;
                 has_reph = true;
             }
-        } else if (end >= 3 and try s.hasFeature(s.gsub.?, "rphf") and
+        } else if (3 <= end and try s.hasFeature(s.gsub.?, "rphf") and
             (if (r.reph_by == .implicit) !isJoiner(list[2]) else category(list[2]) == .ZWJ))
         {
             const three = [3]u16{ list[0].id, list[1].id, list[2].id };
@@ -815,14 +815,14 @@ const Shaper = struct {
         }
         var i = end;
         var seen_below = false;
-        while (i > limit) {
+        while (limit < i) {
             i -= 1;
             if (isConsonant(list[i])) {
                 const p = position(list[i]);
                 base = i;
                 if (p != .BELOW_C and (p != .POST_C or seen_below)) break;
                 if (p == .BELOW_C) seen_below = true;
-            } else if (i > 0 and category(list[i]) == .ZWJ and category(list[i - 1]) == .H) break;
+            } else if (0 < i and category(list[i]) == .ZWJ and category(list[i - 1]) == .H) break;
         }
         if (has_reph and base == 0 and limit <= 2) has_reph = false;
 
@@ -833,8 +833,8 @@ const Shaper = struct {
         // Older fonts want the virama after the consonants that are below the main one.
         if (old and base < end) for (base + 1..end) |k| if (category(list[k]) == .H) {
             var j = end - 1;
-            while (j > k) : (j -= 1) if (isConsonant(list[j]) or (s.script == .kannada and category(list[j]) == .H)) break;
-            if (category(list[j]) != .H and j > k) std.mem.rotate(Glyph, list[k .. j + 1], 1);
+            while (k < j) : (j -= 1) if (isConsonant(list[j]) or (s.script == .kannada and category(list[j]) == .H)) break;
+            if (category(list[j]) != .H and k < j) std.mem.rotate(Glyph, list[k .. j + 1], 1);
             break;
         };
 
@@ -845,13 +845,13 @@ const Shaper = struct {
                 setPosition(g, last);
                 if (category(g.*) == .H and last == .PRE_M) {
                     var j = k;
-                    while (j > 0) : (j -= 1) if (position(list[j - 1]) != .PRE_M) {
+                    while (0 < j) : (j -= 1) if (position(list[j - 1]) != .PRE_M) {
                         g.position = list[j - 1].position;
                         break;
                     };
                 }
             } else if (position(g.*) != .SMVD) {
-                if (category(g.*) == .MPst and k > 0 and category(list[k - 1]) == .SM) list[k - 1].position = g.position;
+                if (category(g.*) == .MPst and 0 < k and category(list[k - 1]) == .SM) list[k - 1].position = g.position;
                 last = position(g.*);
             }
         }
@@ -918,7 +918,7 @@ const Shaper = struct {
         for (1..end) |k| if (isJoiner(list[k])) {
             const separates = category(list[k]) == .ZWNJ;
             var j = k;
-            while (j > 0) {
+            while (0 < j) {
                 j -= 1;
                 if (separates) list[j].mask &= ~@as(u32, Bit.half);
                 if (isConsonant(list[j])) break;
@@ -966,22 +966,22 @@ const Shaper = struct {
                     }
                 }
             }
-            if (base > 0 and @backingInt(position(list[base])) > @backingInt(Position.BASE_C)) base -= 1;
+            if (0 < base and @backingInt(Position.BASE_C) < @backingInt(position(list[base]))) base -= 1;
             break;
         }
-        if (base == end and base > 0 and is(list[base - 1], &.{.ZWJ})) base -= 1;
-        if (base < end) while (base > 0 and is(list[base], &.{ .N, .H })) {
+        if (base == end and 0 < base and is(list[base - 1], &.{.ZWJ})) base -= 1;
+        if (base < end) while (0 < base and is(list[base], &.{ .N, .H })) {
             base -= 1;
         };
 
         // Vowel signs at the left go before the main consonant, but after a visible virama.
-        if (end > 1 and base > 0) {
+        if (1 < end and 0 < base) {
             var to = if (base == end) base -| 2 else base - 1;
             if (!slides) {
                 while (true) {
-                    while (to > 0 and !is(list[to], &.{ .M, .MPst, .H })) to -= 1;
+                    while (0 < to and !is(list[to], &.{ .M, .MPst, .H })) to -= 1;
                     if (isHalant(list[to]) and position(list[to]) != .PRE_M) {
-                        if (to + 1 < end and category(list[to + 1]) == .ZWJ and to > 0) {
+                        if (to + 1 < end and category(list[to + 1]) == .ZWJ and 0 < to) {
                             to -= 1;
                             continue;
                         }
@@ -989,9 +989,9 @@ const Shaper = struct {
                     break;
                 }
             }
-            if (to > 0 and position(list[to]) != .PRE_M) {
+            if (0 < to and position(list[to]) != .PRE_M) {
                 var i = to;
-                while (i > 0) : (i -= 1) if (position(list[i - 1]) == .PRE_M) {
+                while (0 < i) : (i -= 1) if (position(list[i - 1]) == .PRE_M) {
                     if (i - 1 < base and base <= to) base -= 1;
                     std.mem.rotate(Glyph, list[i - 1 .. to + 1], 1);
                     if (to == 0) break;
@@ -1000,20 +1000,20 @@ const Shaper = struct {
             }
         }
 
-        if (end > 1 and position(list[0]) == .RA_TO_BECOME_REPH and (category(list[0]) == .Repha) != isLigature(list[0])) {
+        if (1 < end and position(list[0]) == .RA_TO_BECOME_REPH and (category(list[0]) == .Repha) != isLigature(list[0])) {
             const to = placeOfReph(list, base, r.reph);
             std.mem.rotate(Glyph, list[0 .. to + 1], 1);
-            if (base > 0 and base <= to) base -= 1;
+            if (0 < base and base <= to) base -= 1;
         }
 
         // A consonant that is written before the main one, but spoken after it.
         if (try_pref and base + 1 < end) for (base + 1..end) |i| if (list[i].mask & Bit.pref != 0) {
             if (isLigature(list[i])) {
                 var to = base;
-                if (!slides) while (to > 0 and !is(list[to - 1], &.{ .M, .MPst, .H })) {
+                if (!slides) while (0 < to and !is(list[to - 1], &.{ .M, .MPst, .H })) {
                     to -= 1;
                 };
-                if (to > 0 and isHalant(list[to - 1]) and isJoiner(list[to])) to += 1;
+                if (0 < to and isHalant(list[to - 1]) and isJoiner(list[to])) to += 1;
                 if (to < i) std.mem.rotate(Glyph, list[to .. i + 1], i - to);
                 if (to <= base and base < i) base += 1;
             }
@@ -1025,7 +1025,7 @@ const Shaper = struct {
     fn placeOfReph(list: []const Glyph, base: usize, wanted: Position) usize {
         const end = list.len;
         const after_halant = for (1..end) |i| {
-            if (i >= base) break null;
+            if (base <= i) break null;
             if (isHalant(list[i])) break if (i + 1 < base and isJoiner(list[i + 1])) i + 1 else i;
         } else null;
         if (after_halant) |i| return i;
@@ -1033,13 +1033,13 @@ const Shaper = struct {
             var to = base;
             while (to + 1 < end) : (to += 1) {
                 const p = position(list[to + 1]);
-                if (wanted == .AFTER_MAIN and @backingInt(p) > @backingInt(Position.AFTER_MAIN)) break;
+                if (wanted == .AFTER_MAIN and @backingInt(Position.AFTER_MAIN) < @backingInt(p)) break;
                 if (wanted == .AFTER_SUB and (p == .POST_C or p == .AFTER_POST or p == .SMVD)) break;
             }
             if (to < end) return to;
         }
         var to = end - 1;
-        while (to > 0 and position(list[to]) == .SMVD) to -= 1;
+        while (0 < to and position(list[to]) == .SMVD) to -= 1;
         if (isHalant(list[to])) for (list[@min(base + 1, to)..to]) |g| if (is(g, &.{ .M, .MPst })) {
             to -|= 1;
         };
@@ -1073,7 +1073,7 @@ const Shaper = struct {
     fn center(s: *Shaper, i: usize) void {
         const list = s.glyphs.items;
         var k = i;
-        while (k > 0) {
+        while (0 < k) {
             k -= 1;
             if (list[k].kind == .mark) continue;
             const box = (s.font.bounds(list[i].id) catch null) orelse return;
@@ -1126,7 +1126,7 @@ const Shaper = struct {
                 const start = i;
                 var sum: f32 = 0;
                 while (i < out.items.len and out.items[i].cluster == out.items[start].cluster) : (i += 1) sum += out.items[i].advance;
-                if (sum < 0 and start > 0) {
+                if (sum < 0 and 0 < start) {
                     const last = out.items[start - 1].cluster;
                     for (out.items[start..i]) |*g| g.cluster = last;
                 }

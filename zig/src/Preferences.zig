@@ -82,7 +82,7 @@ pub const Group = struct {
         var length = path.len + 2;
         var up: ?*const Group = g;
         while (up) |u| : (up = u.parent) length += if (u.parent != null) u.name.len + 1 else 0;
-        if (length > 127) return error.InvalidName;
+        if (127 < length) return error.InvalidName;
         parts.reset();
         while (parts.next()) |name| at = at.inner(name) orelse new: {
             const made: *Group = try .create(g.gpa, at, name);
@@ -229,18 +229,18 @@ pub const Group = struct {
 };
 
 fn isGroupName(name: []const u8) bool {
-    return name.len > 0 and !std.mem.eql(u8, name, ".") and isLine(name) and std.mem.indexOfAny(u8, name, "/]") == null;
+    return 0 < name.len and !std.mem.eql(u8, name, ".") and isLine(name) and std.mem.indexOfAny(u8, name, "/]") == null;
 }
 
 /// It begins a line, and ends at the colon.
 fn isEntryName(name: []const u8) bool {
-    return name.len > 0 and isLine(name) and std.mem.indexOfScalar(u8, name, ':') == null and
+    return 0 < name.len and isLine(name) and std.mem.indexOfScalar(u8, name, ':') == null and
         std.mem.indexOfScalar(u8, "[+;#", name[0]) == null;
 }
 
 fn isLine(name: []const u8) bool {
     // FLTK 2 has no room for longer ones.
-    if (name.len > 100) return false;
+    if (100 < name.len) return false;
     return for (name) |c| {
         if (c < ' ' or c == 127) break false;
     } else true;
@@ -284,7 +284,7 @@ fn decode(value: []u8) []u8 {
                 '0'...'7' => {
                     var code: u32 = c - '0';
                     var digits: usize = 1;
-                    while (digits < 3 and i < value.len and value[i] >= '0' and value[i] <= '7') : (digits += 1) {
+                    while (digits < 3 and i < value.len and '0' <= value[i] and value[i] <= '7') : (digits += 1) {
                         code = code * 8 + (value[i] - '0');
                         i += 1;
                     }
@@ -458,7 +458,7 @@ fn replace(p: *Preferences, bytes: []const u8) !void {
 pub fn dataDirectory(p: *const Preferences, gpa: std.mem.Allocator) SaveError![]u8 {
     const end = std.fs.path.extension(p.path).len;
     // Or else it would be the file itself.
-    const path = if (end > 0) try gpa.dupe(u8, p.path[0 .. p.path.len - end]) else try std.mem.concat(gpa, u8, &.{ p.path, ".d" });
+    const path = if (0 < end) try gpa.dupe(u8, p.path[0 .. p.path.len - end]) else try std.mem.concat(gpa, u8, &.{ p.path, ".d" });
     errdefer gpa.free(path);
     std.Io.Dir.cwd().createDirPath(p.io, path) catch |err| return saveError(err);
     return path;

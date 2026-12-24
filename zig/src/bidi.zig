@@ -38,7 +38,7 @@ pub fn classOf(c: u21) Class {
 pub fn rangeOf(comptime T: type, list: []const T, c: u21) T {
     var low: usize = 0;
     var high = list.len;
-    while (high - low > 1) {
+    while (1 < high - low) {
         const middle = low + (high - low) / 2;
         if (list[middle][0] <= c) low = middle else high = middle;
     }
@@ -266,9 +266,9 @@ const Resolver = struct {
                     } else overflow_isolates += 1;
                 },
                 .PDI => {
-                    if (overflow_isolates > 0) {
+                    if (0 < overflow_isolates) {
                         overflow_isolates -= 1;
-                    } else if (valid_isolates > 0) {
+                    } else if (0 < valid_isolates) {
                         overflow_embeddings = 0;
                         while (!stack[depth].isolate) depth -= 1;
                         depth -= 1;
@@ -278,9 +278,9 @@ const Resolver = struct {
                     if (stack[depth].override) |o| now.* = o;
                 },
                 .PDF => if (overflow_isolates == 0) {
-                    if (overflow_embeddings > 0) {
+                    if (0 < overflow_embeddings) {
                         overflow_embeddings -= 1;
-                    } else if (!top.isolate and depth > 0) depth -= 1;
+                    } else if (!top.isolate and 0 < depth) depth -= 1;
                 },
                 .B => {
                     c.level = r.base;
@@ -385,7 +385,7 @@ const Resolver = struct {
             }
             var end = k;
             while (end < list.len and now[list[end]] == .ET) end += 1;
-            const number = (k > 0 and now[list[k - 1]] == .EN) or (end < list.len and now[list[end]] == .EN);
+            const number = (0 < k and now[list[k - 1]] == .EN) or (end < list.len and now[list[end]] == .EN);
             for (list[k..end]) |i| now[i] = if (number) .EN else .ON;
             k = end;
         }
@@ -417,7 +417,7 @@ const Resolver = struct {
                 continue;
             }
             var d = depth;
-            while (d > 0) {
+            while (0 < d) {
                 d -= 1;
                 if (stack[d].closes != plain(b[0])) continue;
                 try pairs.append(r.arena, .{ stack[d].k, @intCast(k) });
@@ -513,7 +513,7 @@ fn isBlank(c: Class) bool {
 /// Returns where these spaces start.
 pub fn trimmedLen(line: []const Char) usize {
     var n = line.len;
-    while (n > 0 and isBlank(line[n - 1].class)) n -= 1;
+    while (0 < n and isBlank(line[n - 1].class)) n -= 1;
     return n;
 }
 
@@ -528,7 +528,7 @@ pub fn order(levels: []const u8, out: []u32) void {
         if (level & 1 != 0) lowest_odd = @min(lowest_odd, level);
     }
     var level = highest;
-    while (level >= lowest_odd) : (level -= 1) {
+    while (lowest_odd <= level) : (level -= 1) {
         var i: usize = 0;
         while (i < levels.len) {
             if (levels[i] < level) {
@@ -536,7 +536,7 @@ pub fn order(levels: []const u8, out: []u32) void {
                 continue;
             }
             const first = i;
-            while (i < levels.len and levels[i] >= level) i += 1;
+            while (i < levels.len and level <= levels[i]) i += 1;
             // Only whole parts were reversed so far, so they are still in the same place.
             std.mem.reverse(u32, out[first..i]);
         }

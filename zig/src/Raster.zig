@@ -37,12 +37,12 @@ pub fn line(r: *Raster, a: Point, b: Point) void {
     if (dx != 0) {
         var t0 = (0 - a.x) / dx;
         var t1 = (w - a.x) / dx;
-        if (t0 > t1) std.mem.swap(f32, &t0, &t1);
-        if (t0 > 0 and t0 < 1) {
+        if (t1 < t0) std.mem.swap(f32, &t0, &t1);
+        if (0 < t0 and t0 < 1) {
             cuts[n] = t0;
             n += 1;
         }
-        if (t1 > 0 and t1 < 1) {
+        if (0 < t1 and t1 < 1) {
             cuts[n] = t1;
             n += 1;
         }
@@ -60,7 +60,7 @@ fn edge(r: *Raster, a: Point, b: Point) void {
     const dir: f32 = if (a.y < b.y) 1 else -1;
     const p = if (a.y < b.y) a else b;
     const q = if (a.y < b.y) b else a;
-    if (q.y <= 0 or p.y >= @as(f32, @floatFromInt(r.height))) return;
+    if (q.y <= 0 or @as(f32, @floatFromInt(r.height)) <= p.y) return;
     const dxdy = (q.x - p.x) / (q.y - p.y);
     const limit: f32 = @floatFromInt(r.width);
     var x = p.x;

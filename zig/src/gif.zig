@@ -108,7 +108,7 @@ pub const Frames = struct {
                 '!' => {
                     const kind = try byteAt(data, pos + 1);
                     pos += 2;
-                    if (kind == 0xf9 and try byteAt(data, pos) >= 4) {
+                    if (kind == 0xf9 and 4 <= try byteAt(data, pos)) {
                         const flags = try byteAt(data, pos + 1);
                         delay = @as(u16, try byteAt(data, pos + 3)) << 8 | try byteAt(data, pos + 2);
                         transparent = if (flags & 1 != 0) try byteAt(data, pos + 4) else null;
@@ -140,7 +140,7 @@ pub const Frames = struct {
         };
         pos += 10;
         const own = try colors(data, &pos, flags);
-        const table = if (own.len > 0) own else f.global;
+        const table = if (0 < own.len) own else f.global;
         const w = place.w;
         const h = place.h;
         const i = &f.image;
@@ -152,9 +152,9 @@ pub const Frames = struct {
             if ((image.Size{ .width = i.width, .height = i.height }).isTooLarge()) return error.UnsupportedGif;
         }
         if (w == 0 or h == 0) return error.InvalidGif;
-        if (w * h > image.most_pixels) return error.UnsupportedGif;
+        if (image.most_pixels < w * h) return error.UnsupportedGif;
         const least = try byteAt(data, pos);
-        if (least < 1 or least > 8) return error.InvalidGif;
+        if (least < 1 or 8 < least) return error.InvalidGif;
 
         const pixels = try f.gpa.alloc(u8, w * h);
         defer f.gpa.free(pixels);
@@ -181,7 +181,7 @@ pub const Frames = struct {
             .keep => {},
             .clear => {
                 const right = @min(i.width, f.place.left + f.place.w);
-                if (f.place.left >= right) return;
+                if (right <= f.place.left) return;
                 for (f.place.top..@max(f.place.top, @min(i.height, f.place.top + f.place.h))) |y| {
                     @memset(i.rgba[4 * (y * i.width + f.place.left) .. 4 * (y * i.width + right)], 0);
                 }
@@ -196,9 +196,9 @@ pub const Frames = struct {
         var at: usize = 0;
         while (at < pixels.len) : (at += place.w) {
             const y = place.top + rows.next();
-            if (y >= i.height) continue;
+            if (i.height <= y) continue;
             for (pixels[at..@min(at + place.w, pixels.len)], place.left..) |index, x| {
-                if (x >= i.width) break;
+                if (i.width <= x) break;
                 if (index == transparent) continue;
                 const c = 3 * @as(usize, index);
                 // Black, if it is not in the table.
@@ -244,7 +244,7 @@ const Rows = struct {
         const y = r.y;
         const steps = [4]usize{ 8, 8, 4, 2 };
         r.y += if (r.interlaced) steps[r.pass] else 1;
-        while (r.interlaced and r.y >= r.height and r.pass < 3) {
+        while (r.interlaced and r.height <= r.y and r.pass < 3) {
             r.pass += 1;
             r.y = ([4]usize{ 0, 4, 2, 1 })[r.pass];
         }
@@ -264,11 +264,11 @@ const Bits = struct {
     fn next(b: *Bits, n: u4) ?u16 {
         while (b.count < n) {
             if (b.left == 0) {
-                if (b.pos >= b.data.len or b.data[b.pos] == 0) return null;
+                if (b.data.len <= b.pos or b.data[b.pos] == 0) return null;
                 b.left = b.data[b.pos];
                 b.pos += 1;
             }
-            if (b.pos >= b.data.len) return null;
+            if (b.data.len <= b.pos) return null;
             b.buffer |= @as(u32, b.data[b.pos]) << b.count;
             b.count += 8;
             b.pos += 1;
@@ -307,13 +307,13 @@ fn unpack(data: []const u8, least: u4, out: []u8) usize {
         if (code == clear + 1) break;
         const p = previous orelse {
             // The first one stands for itself.
-            if (code > clear) break;
+            if (clear < code) break;
             out[n] = @intCast(code);
             n += 1;
             previous = code;
             continue;
         };
-        if (code > known or (code == known and known == 4096)) break;
+        if (known < code or (code == known and known == 4096)) break;
         // The one that is about to be made is the previous one with its own first
         // pixel at the end.
         const is_new = code == known;
@@ -321,11 +321,11 @@ fn unpack(data: []const u8, least: u4, out: []u8) usize {
         var c = if (is_new) p else code;
         var i = if (is_new) len - 1 else len;
         var first: u8 = undefined;
-        while (i > 0) {
+        while (0 < i) {
             i -= 1;
             first = last[c];
             if (n + i < out.len) out[n + i] = first;
-            if (i > 0) c = before[c];
+            if (0 < i) c = before[c];
         }
         if (is_new and n + len - 1 < out.len) out[n + len - 1] = first;
         n = @min(out.len, n + len);

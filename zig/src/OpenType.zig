@@ -72,7 +72,7 @@ fn u16At(data: []const u8, at: usize) TrueType.Error!u16 {
 fn follow(data: []const u8, at: usize) TrueType.Error![]const u8 {
     const offset = try u16At(data, at);
     if (offset == 0) return &.{};
-    if (offset > data.len) return error.InvalidFont;
+    if (data.len < offset) return error.InvalidFont;
     return data[offset..];
 }
 
@@ -94,7 +94,7 @@ fn covered(table: []const u8, glyph: u16) TrueType.Error!?u16 {
             const at = 4 + 6 * middle;
             if (glyph < try u16At(table, at)) {
                 high = middle;
-            } else if (glyph > try u16At(table, at + 2)) {
+            } else if (try u16At(table, at + 2) < glyph) {
                 low = middle + 1;
             } else return (try u16At(table, at + 4)) +% (glyph - try u16At(table, at));
         },
@@ -108,7 +108,7 @@ fn classOf(table: []const u8, glyph: u16) TrueType.Error!u16 {
     switch (try u16At(table, 0)) {
         1 => {
             const first = try u16At(table, 2);
-            if (glyph < first or glyph - first >= try u16At(table, 4)) return 0;
+            if (glyph < first or try u16At(table, 4) <= glyph - first) return 0;
             return u16At(table, 6 + 2 * @as(usize, glyph - first));
         },
         2 => {
@@ -119,7 +119,7 @@ fn classOf(table: []const u8, glyph: u16) TrueType.Error!u16 {
                 const at = 4 + 6 * middle;
                 if (glyph < try u16At(table, at)) {
                     high = middle;
-                } else if (glyph > try u16At(table, at + 2)) {
+                } else if (try u16At(table, at + 2) < glyph) {
                     low = middle + 1;
                 } else return u16At(table, at + 4);
             }
@@ -136,7 +136,7 @@ pub fn kindOf(o: *const OpenType, glyph: u16) Kind {
 }
 
 pub fn hasKinds(o: *const OpenType) bool {
-    return o.gdef.len > 6 and (u16At(o.gdef, 4) catch 0) != 0;
+    return 6 < o.gdef.len and (u16At(o.gdef, 4) catch 0) != 0;
 }
 
 /// The features of one script.
@@ -151,12 +151,12 @@ pub const Script = struct {
     /// feature.
     pub fn find(s: Script, tag: *const [4]u8, list: *std.ArrayList(Lookup), gpa: Allocator, mask: u32) Error!bool {
         const features = try follow(s.table, 6);
-        const count = if (s.language.len > 0) try u16At(s.language, 4) else 0;
+        const count = if (0 < s.language.len) try u16At(s.language, 4) else 0;
         var found = false;
         for (0..@as(usize, count) + 1) |i| {
             // The first one is what the language always needs.
             const index: usize = if (s.language.len == 0) break else try u16At(s.language, if (i == 0) 2 else 4 + 2 * i);
-            if (index == 0xffff or index >= try u16At(features, 0)) continue;
+            if (index == 0xffff or try u16At(features, 0) <= index) continue;
             const record = try TrueType.slice(features, 2 + 6 * index, 6);
             if (!std.mem.eql(u8, record[0..4], tag)) continue;
             const feature = try follow(features, 2 + 6 * index + 4);
@@ -209,7 +209,7 @@ pub fn isInLigature(o: *const OpenType, lookups: []const Lookup, a: u16, b: u16)
     // A broken font could be endless.
     var left: usize = 200_000;
     for (lookups) |l| {
-        if (l.index >= try u16At(list, 0)) continue;
+        if (try u16At(list, 0) <= l.index) continue;
         const lookup = try follow(list, 2 + 2 * @as(usize, l.index));
         if (lookup.len == 0) continue;
         for (0..try u16At(lookup, 4)) |i| {
@@ -219,7 +219,7 @@ pub fn isInLigature(o: *const OpenType, lookups: []const Lookup, a: u16, b: u16)
             if (kind == 7) {
                 kind = try u16At(sub, 2);
                 const offset = try TrueType.int(u32, sub, 4);
-                if (offset > sub.len) return error.InvalidFont;
+                if (sub.len < offset) return error.InvalidFont;
                 sub = sub[offset..];
             }
             if (kind != 4 or sub.len == 0) continue;
@@ -282,7 +282,7 @@ pub const Machine = struct {
     /// Sets the flags, too.
     fn open(m: *Machine, index: u16) TrueType.Error!Data {
         const list = try follow(m.table, 8);
-        if (list.len == 0 or index >= try u16At(list, 0)) return error.InvalidFont;
+        if (list.len == 0 or try u16At(list, 0) <= index) return error.InvalidFont;
         const bytes = try follow(list, 2 + 2 * @as(usize, index));
         m.flags = try u16At(bytes, 2);
         m.filter = if (m.flags & 0x10 != 0) try u16At(bytes, 6 + 2 * @as(usize, try u16At(bytes, 4))) else 0;
@@ -295,7 +295,7 @@ pub const Machine = struct {
         m.sees_joiners = l.sees_joiners;
         if (!m.places and try m.kindOfLookup(data) == 8) {
             var i = m.glyphs.items.len;
-            while (i > 0) {
+            while (0 < i) {
                 i -= 1;
                 if (i < m.glyphs.items.len and m.glyphs.items[i].mask & l.mask != 0 and try m.mayUse(i)) _ = try m.applyAt(data, i, 0);
             }
@@ -332,7 +332,7 @@ pub const Machine = struct {
         m.mask = everywhere;
         // All of them have to take part, and nothing else around them.
         const next = try m.applyAt(data, 0, 0) orelse return false;
-        return next >= list.items.len;
+        return list.items.len <= next;
     }
 
     /// Returns where to go on if this did something.
@@ -345,7 +345,7 @@ pub const Machine = struct {
             if (kind == @as(u16, if (m.places) 9 else 7)) {
                 kind = try u16At(sub, 2);
                 const offset = try TrueType.int(u32, sub, 4);
-                if (offset > sub.len) return error.InvalidFont;
+                if (sub.len < offset) return error.InvalidFont;
                 sub = sub[offset..];
             }
             if (sub.len == 0) continue;
@@ -366,9 +366,9 @@ pub const Machine = struct {
                 if (m.flags & 8 != 0) return false;
                 if (m.flags & 0x10 != 0) {
                     const sets = try follow(m.font.gdef, 12);
-                    if (sets.len == 0 or m.filter >= try u16At(sets, 2)) return false;
+                    if (sets.len == 0 or try u16At(sets, 2) <= m.filter) return false;
                     const offset = try TrueType.int(u32, sets, 4 + 4 * @as(usize, m.filter));
-                    if (offset > sets.len) return error.InvalidFont;
+                    if (sets.len < offset) return error.InvalidFont;
                     return try covered(sets[offset..], g.id) != null;
                 }
                 if (m.flags & 0xff00 != 0) return try classOf(try follow(m.font.gdef, 10), g.id) == m.flags >> 8;
@@ -404,7 +404,7 @@ pub const Machine = struct {
             m.steps -= 1;
             if (forward) {
                 i += 1;
-                if (i >= m.glyphs.items.len) return null;
+                if (m.glyphs.items.len <= i) return null;
             } else {
                 if (i == 0) return null;
                 i -= 1;
@@ -428,7 +428,7 @@ pub const Machine = struct {
 
     /// Glyphs that follow each other, the first of which is known.
     fn input(m: *Machine, i: usize, count: usize, context: anytype) Error!?Places {
-        if (count == 0 or count > 64) return null;
+        if (count == 0 or 64 < count) return null;
         var p: Places = .{ .len = count };
         p.at[0] = i;
         const first = m.glyphs.items[i];
@@ -489,14 +489,14 @@ pub const Machine = struct {
             },
             2 => {
                 const n = try covered(try follow(sub, 2), g.id) orelse return null;
-                if (n >= try u16At(sub, 4)) return null;
+                if (try u16At(sub, 4) <= n) return null;
                 const new = try follow(sub, 6 + 2 * @as(usize, n));
                 const count = try u16At(new, 0);
                 if (count == 0) {
                     _ = m.glyphs.orderedRemove(i);
                     return i;
                 }
-                if (m.glyphs.items.len + count > most_glyphs) return error.InvalidFont;
+                if (most_glyphs < m.glyphs.items.len + count) return error.InvalidFont;
                 const old = g.*;
                 for (1..count) |_| try m.glyphs.insert(m.gpa, i + 1, old);
                 for (m.glyphs.items[i..][0..count], 0..) |*to, k| {
@@ -514,7 +514,7 @@ pub const Machine = struct {
             },
             3 => {
                 const n = try covered(try follow(sub, 2), g.id) orelse return null;
-                if (n >= try u16At(sub, 4)) return null;
+                if (try u16At(sub, 4) <= n) return null;
                 const set = try follow(sub, 6 + 2 * @as(usize, n));
                 if (try u16At(set, 0) == 0) return null;
                 m.setGlyph(g, try u16At(set, 2));
@@ -522,7 +522,7 @@ pub const Machine = struct {
             },
             4 => {
                 const n = try covered(try follow(sub, 2), g.id) orelse return null;
-                if (n >= try u16At(sub, 4)) return null;
+                if (try u16At(sub, 4) <= n) return null;
                 const set = try follow(sub, 6 + 2 * @as(usize, n));
                 for (0..try u16At(set, 0)) |k| {
                     const l = try follow(set, 2 + 2 * k);
@@ -545,7 +545,7 @@ pub const Machine = struct {
                 if (!try m.around(i, false, before, Coverages{ .table = sub, .at = 6 })) return null;
                 if (!try m.around(i, true, after, Coverages{ .table = sub, .at = after_at + 2 })) return null;
                 const new_at = after_at + 2 + 2 * @as(usize, after);
-                if (n >= try u16At(sub, new_at)) return null;
+                if (try u16At(sub, new_at) <= n) return null;
                 m.setGlyph(g, try u16At(sub, new_at + 2 + 2 * @as(usize, n)));
                 return i + 1;
             },
@@ -562,7 +562,7 @@ pub const Machine = struct {
         var total: u32 = 0;
         for (p.at[0..p.len], 0..) |at, k| {
             total += partsOf(list[at]);
-            if (k > 0 and list[at].kind != .mark) {
+            if (0 < k and list[at].kind != .mark) {
                 marks = false;
                 on_base = false;
             }
@@ -599,7 +599,7 @@ pub const Machine = struct {
             c.* = onPart(c.*, if (is_ligature) m.ligatures else c.ligature, so_far - last_parts + @min(c.part, last_parts));
         };
         var k = p.len;
-        while (k > 1) {
+        while (1 < k) {
             k -= 1;
             _ = m.glyphs.orderedRemove(p.at[k]);
         }
@@ -607,7 +607,7 @@ pub const Machine = struct {
     }
 
     fn partsOf(g: Glyph) u32 {
-        return if (g.kind == .ligature and g.parts > 0) g.parts else 1;
+        return if (g.kind == .ligature and 0 < g.parts) g.parts else 1;
     }
 
     fn onPart(g: Glyph, ligature: u16, part: u32) Glyph {
@@ -634,7 +634,7 @@ pub const Machine = struct {
                     set_index = try classOf(classes[1].?, id);
                     sets_at = if (chained) 10 else 6;
                 }
-                if (set_index >= try u16At(sub, sets_at)) return null;
+                if (try u16At(sub, sets_at) <= set_index) return null;
                 const set = try follow(sub, sets_at + 2 + 2 * set_index);
                 if (set.len == 0) return null;
                 for (0..try u16At(set, 0)) |k| {
@@ -684,7 +684,7 @@ pub const Machine = struct {
     fn useOthers(m: *Machine, found: Places, rule: []const u8, at: usize, count: usize, depth: u32) Error!usize {
         var p = found;
         var end = p.at[p.len - 1] + 1;
-        if (depth >= deepest) return end;
+        if (deepest <= depth) return end;
         const flags = m.flags;
         const filter = m.filter;
         defer {
@@ -693,20 +693,20 @@ pub const Machine = struct {
         }
         for (0..count) |k| {
             const which: usize = try u16At(rule, at + 4 * k);
-            if (which >= p.len) continue;
+            if (p.len <= which) continue;
             const from = p.at[which];
             const len = m.glyphs.items.len;
-            if (from >= len) continue;
+            if (len <= from) continue;
             const data = m.open(try u16At(rule, at + 4 * k + 2)) catch continue;
             if (!try m.mayUse(from)) continue;
             _ = try m.applyAt(data, from, depth + 1) orelse continue;
             const now = m.glyphs.items.len;
             if (now == len) continue;
             // What comes after it has moved.
-            if (now > len) {
+            if (len < now) {
                 const more = now - len;
                 end += more;
-                if (p.len + more > p.at.len) break;
+                if (p.at.len < p.len + more) break;
                 std.mem.copyBackwards(usize, p.at[which + 1 + more .. p.len + more], p.at[which + 1 .. p.len]);
                 for (0..more) |n| p.at[which + 1 + n] = p.at[which] + 1 + n;
                 p.len += more;
@@ -760,7 +760,7 @@ pub const Machine = struct {
                 if (try u16At(sub, 0) == 1) {
                     try m.addValue(sub, 6, format, i);
                 } else {
-                    if (n >= try u16At(sub, 6)) return null;
+                    if (try u16At(sub, 6) <= n) return null;
                     try m.addValue(sub, 8 + n * valueSize(format), format, i);
                 }
                 return i + 1;
@@ -773,7 +773,7 @@ pub const Machine = struct {
                 const sizes = [2]usize{ valueSize(formats[0]), valueSize(formats[1]) };
                 const table: []const u8, const at: usize = switch (try u16At(sub, 0)) {
                     1 => pair: {
-                        if (n >= try u16At(sub, 8)) return null;
+                        if (try u16At(sub, 8) <= n) return null;
                         const set = try follow(sub, 10 + 2 * n);
                         const size = 2 + sizes[0] + sizes[1];
                         var low: usize = 0;
@@ -790,7 +790,7 @@ pub const Machine = struct {
                         const a: usize = try classOf(try follow(sub, 8), id);
                         const b: usize = try classOf(try follow(sub, 10), second);
                         const counts = [2]usize{ try u16At(sub, 12), try u16At(sub, 14) };
-                        if (a >= counts[0] or b >= counts[1]) return null;
+                        if (counts[0] <= a or counts[1] <= b) return null;
                         break :at 16 + (a * counts[1] + b) * (sizes[0] + sizes[1]);
                     } },
                     else => return null,
@@ -843,16 +843,16 @@ pub const Machine = struct {
                 const k: usize = try covered(try follow(sub, 4), b.id) orelse return null;
                 const classes: usize = try u16At(sub, 6);
                 const marks = try follow(sub, 8);
-                if (n >= try u16At(marks, 0)) return null;
+                if (try u16At(marks, 0) <= n) return null;
                 const class: usize = try u16At(marks, 2 + 4 * n);
-                if (class >= classes) return null;
+                if (classes <= class) return null;
                 var table = try follow(sub, 10);
                 var row = k;
                 if (kind == 5) {
                     table = try follow(table, 2 + 2 * k);
                     const parts = try u16At(table, 0);
                     if (parts == 0) return null;
-                    row = if (b.ligature != 0 and b.ligature == g.ligature and g.part > 0) @min(parts, g.part) - 1 else parts - 1;
+                    row = if (b.ligature != 0 and b.ligature == g.ligature and 0 < g.part) @min(parts, g.part) - 1 else parts - 1;
                 }
                 const there = try follow(table, 2 + 2 * (row * classes + class));
                 if (there.len == 0) return null;
@@ -871,12 +871,12 @@ pub const Machine = struct {
 
     fn baseBefore(m: *Machine, i: usize) ?usize {
         var k = i;
-        while (k > 0) {
+        while (0 < k) {
             k -= 1;
             const g = m.glyphs.items[k];
             if (g.kind == .mark or g.isIgnorable()) continue;
             // Of several that come from one character the first one counts.
-            if (g.is_multiplied and g.part > 0 and k > 0) {
+            if (g.is_multiplied and 0 < g.part and 0 < k) {
                 const before = m.glyphs.items[k - 1];
                 if (before.is_multiplied and before.kind != .mark and before.ligature == g.ligature and before.part + 1 == g.part) continue;
             }
@@ -896,7 +896,7 @@ pub const Machine = struct {
         const same = if (a.ligature == b.ligature)
             a.ligature == 0 or a.part == b.part
         else
-            (a.ligature > 0 and a.part == 0) or (b.ligature > 0 and b.part == 0);
+            (0 < a.ligature and a.part == 0) or (0 < b.ligature and b.part == 0);
         return if (same) k else null;
     }
 };

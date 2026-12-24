@@ -27,7 +27,7 @@ turned: f64 = 0,
 
 pub fn line(v: *const Valuator) f64 {
     if (v.line_size) |size| return size;
-    if (v.step >= 1) return v.step;
+    if (1 <= v.step) return v.step;
     return @max(v.step, @min(1, @abs(v.maximum - v.minimum) / 50));
 }
 
@@ -59,7 +59,7 @@ pub fn wheelTarget(v: *Valuator, by: f64) f64 {
 /// at the beginning it can stay there.
 pub fn rounded(v: *const Valuator, wanted: f64) f64 {
     var to = wanted;
-    if (v.step > 0) {
+    if (0 < v.step) {
         // Dividing by the whole number gives the exact 0.3 instead of 3 * 0.1.
         const parts = @round(1 / v.step);
         to = if (v.step < 1 and @abs(parts * v.step - 1) < 0.001)
@@ -71,8 +71,8 @@ pub fn rounded(v: *const Valuator, wanted: f64) f64 {
     }
     const low = @min(v.minimum, v.maximum);
     const high = @max(v.minimum, v.maximum);
-    if (to < low and v.previous >= low) return low;
-    if (to > high and v.previous <= high) return high;
+    if (to < low and low <= v.previous) return low;
+    if (high < to and v.previous <= high) return high;
     return to;
 }
 
@@ -153,7 +153,7 @@ pub fn format(v: *const Valuator, buffer: *Buffer) []const u8 {
     if (v.step == 0) return formatShort(v.value, buffer);
     var digits: usize = 0;
     var scaled = v.step;
-    while (digits < 8 and @abs(scaled - @round(scaled)) > 1e-6 * scaled) : (digits += 1) scaled *= 10;
+    while (digits < 8 and 1e-6 * scaled < @abs(scaled - @round(scaled))) : (digits += 1) scaled *= 10;
     // Avoids "-0".
     const value = if (@abs(v.value) * std.math.pow(f64, 10, @floatFromInt(digits)) < 0.5) 0 else v.value;
     return std.fmt.bufPrint(buffer, "{[v]d:.[digits]}", .{ .v = value, .digits = digits }) catch unreachable;
@@ -163,7 +163,7 @@ pub fn format(v: *const Valuator, buffer: *Buffer) []const u8 {
 pub fn formatShort(value: f64, buffer: *Buffer) []const u8 {
     if (value == 0 or !std.math.isFinite(value)) return std.fmt.bufPrint(buffer, "{d}", .{value}) catch unreachable;
     const size = @floor(@log10(@abs(value)));
-    if (size > 14 or size < -9) return std.fmt.bufPrint(buffer, "{e:.5}", .{value}) catch unreachable;
+    if (14 < size or size < -9) return std.fmt.bufPrint(buffer, "{e:.5}", .{value}) catch unreachable;
     const scale = std.math.pow(f64, 10, @max(0, 5 - size));
     return std.fmt.bufPrint(buffer, "{d}", .{@round(value * scale) / scale}) catch unreachable;
 }

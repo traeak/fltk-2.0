@@ -18,7 +18,7 @@ const builtin = @import("builtin");
 pub fn match(name: []const u8, pattern: []const u8) bool {
     var s = name;
     var p = pattern;
-    while (p.len > 0) {
+    while (0 < p.len) {
         const c = p[0];
         p = p[1..];
         switch (c) {
@@ -55,7 +55,7 @@ pub fn match(name: []const u8, pattern: []const u8) bool {
             '}' => {},
             else => {
                 var wanted = c;
-                if (c == '\\' and p.len > 0) {
+                if (c == '\\' and 0 < p.len) {
                     wanted = p[0];
                     p = p[1..];
                 }
@@ -68,13 +68,13 @@ pub fn match(name: []const u8, pattern: []const u8) bool {
 }
 
 fn inSet(c: u8, set: []const u8) bool {
-    const reverse = set.len > 1 and (set[0] == '^' or set[0] == '!');
+    const reverse = 1 < set.len and (set[0] == '^' or set[0] == '!');
     const all = if (reverse) set[1..] else set;
     var found = false;
     var i: usize = 0;
     while (i < all.len) {
         if (i + 2 < all.len and all[i + 1] == '-') {
-            if (c >= all[i] and c <= all[i + 2]) found = true;
+            if (all[i] <= c and c <= all[i + 2]) found = true;
             i += 3;
         } else {
             if (c == all[i]) found = true;
@@ -197,7 +197,7 @@ pub fn fromAddresses(arena: std.mem.Allocator, text: []const u8) error{OutOfMemo
         if (decoded.len == 0 or std.mem.indexOfScalar(u8, decoded, 0) != null) return null;
         try all.append(arena, decoded);
     }
-    return if (all.items.len > 0) all.items else null;
+    return if (0 < all.items.len) all.items else null;
 }
 
 test "addresses of files" {
@@ -264,7 +264,7 @@ pub fn localTime(seconds: i64) ?LocalTime {
         };
     }
     // The end of the year 9999.
-    if (seconds < 0 or seconds > 253402300799) return null;
+    if (seconds < 0 or 253402300799 < seconds) return null;
     const e: std.time.epoch.EpochSeconds = .{ .secs = @intCast(seconds) };
     const day = e.getEpochDay().calculateYearDay();
     const month = day.calculateMonthDay();
